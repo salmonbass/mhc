@@ -192,6 +192,237 @@ export async function fetchAniEmbedReleases(page = 1): Promise<AniEmbedReleaseIt
   }));
 }
 
+export const ANILIST_GENRES = [
+  'Action',
+  'Adventure',
+  'Comedy',
+  'Drama',
+  'Ecchi',
+  'Fantasy',
+  'Horror',
+  'Mahou Shoujo',
+  'Mecha',
+  'Music',
+  'Mystery',
+  'Psychological',
+  'Romance',
+  'Sci-Fi',
+  'Slice of Life',
+  'Sports',
+  'Supernatural',
+  'Thriller',
+] as const;
+
+export const POPULAR_ANIME_THEMES = [
+  'Isekai',
+  'Shounen',
+  'Seinen',
+  'Shoujo',
+  'School',
+  'Magic',
+  'Military',
+  'Cyberpunk',
+  'Dark Fantasy',
+  'Time Manipulation',
+  'Martial Arts',
+  'Space',
+  'Post-Apocalyptic',
+  'Survival',
+  'Samurai',
+  'Vampire',
+  'Idol',
+  'Cute Girls Doing Cute Things',
+  'Video Games',
+  'Parody',
+  'Historical',
+  'Anti-Hero',
+  'Found Family',
+  'Tragedy',
+] as const;
+
+export interface AniListTag {
+  name: string;
+  category: string;
+  isAdult?: boolean;
+}
+
+export interface AnimeFilterParams {
+  genres?: string[];
+  tags?: string[];
+  formats?: string[];
+  status?: 'RELEASED' | 'RELEASING' | 'FINISHED' | 'NOT_YET_RELEASED' | 'ALL';
+  minScore?: number;
+  era?: 'ALL' | '2020s' | '2010s' | '2000s' | 'CLASSIC';
+  episodeLength?: 'ALL' | 'SHORT' | 'STANDARD' | 'LONG';
+  sort?: 'POPULARITY_DESC' | 'SCORE_DESC' | 'TRENDING_DESC' | 'START_DATE_DESC' | 'FAVOURITES_DESC';
+}
+
+export async function fetchAniListTags(): Promise<AniListTag[]> {
+  const query = `
+    query AllMediaTags {
+      MediaTagCollection {
+        name
+        category
+        isAdult
+      }
+    }
+  `;
+  const data = await queryAniList<{ MediaTagCollection: AniListTag[] }>(
+    query,
+    {},
+    'anilist:media_tags'
+  );
+  return (data.MediaTagCollection || [])
+    .filter((tag) => !tag.isAdult && Boolean(tag.name))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function buildFilterVariables(filters: AnimeFilterParams, page: number, perPage: number) {
+  const vars: Record<string, unknown> = {
+    page,
+    perPage,
+    sort: [filters.sort || 'POPULARITY_DESC'],
+  };
+
+  if (filters.genres && filters.genres.length > 0) {
+    vars.genreIn = filters.genres;
+  }
+  if (filters.tags && filters.tags.length > 0) {
+    vars.tagIn = filters.tags;
+  }
+  if (filters.formats && filters.formats.length > 0) {
+    vars.formatIn = filters.formats;
+  } else {
+    vars.formatNotIn = ['MUSIC'];
+  }
+
+  if (filters.status === 'RELEASING' || filters.status === 'FINISHED' || filters.status === 'NOT_YET_RELEASED') {
+    vars.status = filters.status;
+  } else if (filters.status !== 'ALL') {
+    vars.statusNot = 'NOT_YET_RELEASED';
+  }
+
+  if (filters.minScore && filters.minScore > 0) {
+    vars.averageScoreGreater = Math.max(0, filters.minScore - 1);
+  }
+
+  if (filters.era === '2020s') {
+    vars.startDateGreater = 20191231;
+  } else if (filters.era === '2010s') {
+    vars.startDateGreater = 20091231;
+    vars.startDateLesser = 20200101;
+  } else if (filters.era === '2000s') {
+    vars.startDateGreater = 19991231;
+    vars.startDateLesser = 20100101;
+  } else if (filters.era === 'CLASSIC') {
+    vars.startDateLesser = 20000101;
+  }
+
+  if (filters.episodeLength === 'SHORT') {
+    vars.episodesGreater = 0;
+    vars.episodesLesser = 14;
+  } else if (filters.episodeLength === 'STANDARD') {
+    vars.episodesGreater = 13;
+    vars.episodesLesser = 27;
+  } else if (filters.episodeLength === 'LONG') {
+    vars.episodesGreater = 26;
+  }
+
+  return vars;
+}
+
+export async function fetchFilteredAnime(
+  filters: AnimeFilterParams,
+  page = 1,
+  perPage = 25
+): Promise<{ items: AniListMedia[]; hasNextPage: boolean; lastPage: number }> {
+  const query = `
+    query FilteredAnime(
+      $page: Int,
+      $perPage: Int,
+      $sort: [MediaSort],
+      $genreIn: [String],
+      $tagIn: [String],
+      $formatIn: [MediaFormat],
+      $formatNotIn: [MediaFormat],
+      $status: MediaStatus,
+      $statusNot: MediaStatus,
+      $averageScoreGreater: Int,
+      $startDateGreater: FuzzyDateInt,
+      $startDateLesser: FuzzyDateInt,
+      $episodesGreater: Int,
+      $episodesLesser: Int
+    ) {
+      Page(page: $page, perPage: $perPage) {
+        pageInfo {
+          hasNextPage
+          lastPage
+        }
+        media(
+          type: ANIME,
+          isAdult: false,
+          genre_in: $genreIn,
+          tag_in: $tagIn,
+          format_in: $formatIn,
+          format_not_in: $formatNotIn,
+          status: $status,
+          status_not: $statusNot,
+          averageScore_greater: $averageScoreGreater,
+          startDate_greater: $startDateGreater,
+          startDate_lesser: $startDateLesser,
+          episodes_greater: $episodesGreater,
+          episodes_lesser: $episodesLesser,
+          sort: $sort
+        ) {
+          ${MEDIA_FIELDS}
+        }
+      }
+    }
+  `;
+
+  const variables = buildFilterVariables(filters, page, perPage);
+  const cacheKey = `filtered:${JSON.stringify(variables)}`;
+  const data = await queryAniList<{
+    Page: {
+      pageInfo: { hasNextPage: boolean; lastPage: number };
+      media: AniListMedia[];
+    };
+  }>(query, variables, cacheKey);
+
+  return {
+    items: data.Page.media || [],
+    hasNextPage: Boolean(data.Page.pageInfo?.hasNextPage),
+    lastPage: Math.max(1, Number(data.Page.pageInfo?.lastPage || 1)),
+  };
+}
+
+export async function fetchRandomFilteredAnime(
+  filters: AnimeFilterParams,
+  excludeId?: number
+): Promise<AniListMedia | null> {
+  const firstPage = await fetchFilteredAnime(filters, 1, 50);
+  if (firstPage.items.length === 0) {
+    return null;
+  }
+
+  let pool = firstPage.items;
+  if (firstPage.hasNextPage) {
+    const maxSamplePage = Math.min(Math.max(firstPage.lastPage, 2), 8);
+    const randomPage = 1 + Math.floor(Math.random() * maxSamplePage);
+    if (randomPage > 1) {
+      const sampled = await fetchFilteredAnime(filters, randomPage, 50).catch(() => null);
+      if (sampled && sampled.items.length > 0) {
+        pool = sampled.items;
+      }
+    }
+  }
+
+  const filteredPool =
+    excludeId && pool.length > 1 ? pool.filter((item) => item.id !== excludeId) : pool;
+  const pickIndex = Math.floor(Math.random() * filteredPool.length);
+  return filteredPool[pickIndex] || pool[0] || null;
+}
+
 export async function fetchDiscoverAnime(
   sort: Exclude<DiscoverSort, 'ANIEMBED_RELEASES'> = 'TRENDING_DESC',
   page = 1,
