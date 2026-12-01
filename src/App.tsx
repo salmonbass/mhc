@@ -8,6 +8,12 @@ import { WatchlistView } from './components/WatchlistView';
 import { useMalSync } from './hooks/useMalSync';
 import { useWatchlist } from './hooks/useWatchlist';
 import { fetchAnimeById, resolveAnimeFromReference } from './lib/anilist';
+import {
+  getSavedEpisodeSeconds,
+  loadSavedTheaterSession,
+  recordRecentlyWatched,
+  saveActiveTheaterSession,
+} from './lib/storage';
 import type {
   AniListMedia,
   NavTab,
@@ -40,6 +46,7 @@ export default function App() {
     upsertEntry,
     trackMedia,
     updateEpisodeProgress,
+    updatePlaybackProgress,
     removeEntry,
     updatePreferences,
     importEntries,
@@ -87,15 +94,51 @@ export default function App() {
     }
   }, [theme]);
 
-  const [activeTab, setActiveTab] = useState<NavTab>('watchlist');
+  const [initialSavedTheater] = useState(() => loadSavedTheaterSession());
+  const [activeTab, setActiveTab] = useState<NavTab>(() =>
+    initialSavedTheater?.activeTab === 'theater' && initialSavedTheater.session
+      ? 'theater'
+      : 'watchlist'
+  );
   const [watchlistSearch, setWatchlistSearch] = useState('');
-  const [theaterSession, setTheaterSession] = useState<TheaterSession | null>(null);
+  const [theaterSession, setTheaterSession] = useState<TheaterSession | null>(() => {
+    const s = initialSavedTheater?.session;
+    if (!s || initialSavedTheater?.activeTab !== 'theater') return null;
+    const savedSec = getSavedEpisodeSeconds(s.anilistId, s.episode);
+    return {
+      ...s,
+      startSeconds: savedSec >= 5 ? savedSec : s.startSeconds || 0,
+    };
+  });
   const [streamOriginTab, setStreamOriginTab] = useState<NavTab | null>(null);
   const [editingEntry, setEditingEntry] = useState<WatchlistEntry | null>(null);
   const [malModalOpen, setMalModalOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    saveActiveTheaterSession(activeTab, theaterSession);
+  }, [activeTab, theaterSession]);
+
+  // If cloud entries load after restore and have a newer saved timestamp for the active session, apply it
+  useEffect(() => {
+    if (!theaterSession || theaterSession.startSeconds >= 5) return;
+    const entry = entryMap.get(theaterSession.anilistId);
+    if (!entry) return;
+    const cloudSec = getSavedEpisodeSeconds(
+      theaterSession.anilistId,
+      theaterSession.episode,
+      entry
+    );
+    if (cloudSec >= 5) {
+      setTheaterSession((cur) =>
+        cur && cur.anilistId === theaterSession.anilistId && cur.episode === theaterSession.episode && cur.startSeconds < 5
+          ? { ...cur, startSeconds: cloudSec }
+          : cur
+      );
+    }
+  }, [entryMap, theaterSession]);
 
   const navigateToTab = useCallback(
     (nextTab: NavTab) => {
@@ -133,26 +176,32 @@ export default function App() {
       : '';
 
   const handleWatchEntry = (entry: WatchlistEntry, episode: number) => {
+    const targetEp = Math.max(1, episode);
+    const savedSec = getSavedEpisodeSeconds(entry.anilistId, targetEp, entry);
+    recordRecentlyWatched(entry.anilistId, targetEp);
     setStreamOriginTab(activeTab !== 'theater' ? activeTab : null);
     setTheaterSession({
       anilistId: entry.anilistId,
-      episode: Math.max(1, episode),
+      episode: targetEp,
       lang: entry.preferredLang || preferences.preferredLang,
       autoplay: preferences.autoplay,
-      startSeconds: 0,
+      startSeconds: savedSec,
     });
     setActiveTab('theater');
   };
 
   const handleWatchMedia = (media: AniListMedia, episode = 1) => {
     const tracked = entryMap.get(media.id);
+    const targetEp = Math.max(1, episode);
+    const savedSec = getSavedEpisodeSeconds(media.id, targetEp, tracked);
+    recordRecentlyWatched(media.id, targetEp);
     setStreamOriginTab(activeTab !== 'theater' ? activeTab : null);
     setTheaterSession({
       anilistId: media.id,
-      episode: Math.max(1, episode),
+      episode: targetEp,
       lang: tracked?.preferredLang || preferences.preferredLang,
       autoplay: preferences.autoplay,
-      startSeconds: 0,
+      startSeconds: savedSec,
       media,
     });
     setActiveTab('theater');
@@ -211,6 +260,8 @@ export default function App() {
     episode: number,
     media?: AniListMedia
   ) => {
+    recordRecentlyWatched(anilistId, episode);
+    await updatePlaybackProgress(anilistId, episode, 0, 0, true);
     const existing = entryMap.get(anilistId);
     if (existing) {
       const nextEp = Math.max(existing.currentEpisode, episode);
@@ -604,11 +655,13 @@ export default function App() {
               session={theaterSession}
               entries={entries}
               entryMap={entryMap}
+              userName={user?.displayName || ''}
               defaultLang={preferences.preferredLang}
               defaultAutoplay={preferences.autoplay}
               onUpdateSession={handleUpdateTheaterSession}
               onWatchEntry={handleWatchEntry}
               onMarkEpisodeWatched={handleMarkEpisodeWatched}
+              onSavePlaybackProgress={updatePlaybackProgress}
               onUpdateEntry={handleUpsertAndSync}
               onTrackMedia={handleTrackFromTheater}
               onGoDiscover={() => navigateToTab('discover')}

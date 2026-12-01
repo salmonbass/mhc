@@ -62,7 +62,18 @@ export interface WatchlistEntry {
   genres: string[];
   nextAiringEpisode: number;
   nextAiringAt: number;
+  resumeEpisode?: number;
+  resumeSeconds?: number;
+  resumeDuration?: number;
   createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface EpisodeProgressRecord {
+  anilistId: number;
+  episode: number;
+  seconds: number;
+  duration: number;
   updatedAtMs: number;
 }
 

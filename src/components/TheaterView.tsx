@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ExternalLink,
   Play,
   Plus,
@@ -15,27 +17,32 @@ import {
   checkAniEmbedAvailability,
   fetchAnimeById,
   getDisplayTitle,
-  parseAnimeReference,
-  resolveAnimeFromReference,
   stripHtmlTags,
 } from '../lib/anilist';
-import { WATCH_STATUS_LABELS } from '../lib/storage';
+import {
+  formatTimestamp,
+  getSavedEpisodeSeconds,
+  loadEpisodeProgressMap,
+  loadRecentlyWatchedMap,
+  recordRecentlyWatched,
+  WATCH_STATUS_LABELS,
+} from '../lib/storage';
 import type {
   AniEmbedCheckResult,
   AniListMedia,
   AudioTrack,
+  EpisodeProgressRecord,
   TheaterSession,
   WatchStatus,
   WatchlistEntry,
 } from '../types/anime';
 import { AnimePoster } from './AnimePoster';
 
-const THEATER_LOBBY_ART = '/src/assets/images/cinema_screening_backdrop_1796098682619.jpg';
-
 interface TheaterViewProps {
   session: TheaterSession | null;
   entries: WatchlistEntry[];
   entryMap: Map<number, WatchlistEntry>;
+  userName?: string;
   defaultLang: AudioTrack;
   defaultAutoplay: boolean;
   onUpdateSession: (next: TheaterSession | null) => void;
@@ -45,6 +52,13 @@ interface TheaterViewProps {
     anilistId: number,
     episode: number,
     media?: AniListMedia
+  ) => Promise<void>;
+  onSavePlaybackProgress?: (
+    anilistId: number,
+    episode: number,
+    seconds: number,
+    duration: number,
+    flushNow?: boolean
   ) => Promise<void>;
   onUpdateEntry: (entry: WatchlistEntry) => Promise<void>;
   onTrackMedia: (media: AniListMedia, status?: WatchStatus) => Promise<void>;
@@ -57,11 +71,11 @@ export function TheaterView({
   session,
   entries,
   entryMap,
-  defaultLang,
-  defaultAutoplay,
+  userName,
   onUpdateSession,
   onWatchEntry,
   onMarkEpisodeWatched,
+  onSavePlaybackProgress,
   onUpdateEntry,
   onTrackMedia,
   onGoDiscover,
@@ -74,14 +88,23 @@ export function TheaterView({
   const [checkingEmbed, setCheckingEmbed] = useState(false);
   const [forceLoadIframe, setForceLoadIframe] = useState(false);
 
-  const [manualIdInput, setManualIdInput] = useState('');
-  const [manualEpInput, setManualEpInput] = useState('1');
-  const [manualError, setManualError] = useState<string | null>(null);
+  const [expandContinue, setExpandContinue] = useState(false);
   const [jumpEpisodeInput, setJumpEpisodeInput] = useState('');
   const [startAtInput, setStartAtInput] = useState('0');
+  const [autoSavedSeconds, setAutoSavedSeconds] = useState<number>(session?.startSeconds || 0);
   const [notesDraft, setNotesDraft] = useState('');
   const [notesSaved, setNotesSaved] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const recentRowRef = useRef<HTMLDivElement | null>(null);
+  const didInitialSeekRef = useRef(false);
+  const livePlaybackRef = useRef<{
+    anilistId: number;
+    episode: number;
+    seconds: number;
+    duration: number;
+  } | null>(null);
 
   const tracked = session ? entryMap.get(session.anilistId) : undefined;
 
@@ -89,12 +112,26 @@ export function TheaterView({
     if (!session) {
       setLoadedMedia(null);
       setEmbedCheck(null);
+      setAutoSavedSeconds(0);
+      livePlaybackRef.current = null;
       return;
     }
 
     setStartAtInput(String(session.startSeconds || 0));
+    setAutoSavedSeconds(session.startSeconds || 0);
     setJumpEpisodeInput(String(session.episode));
     setForceLoadIframe(false);
+    didInitialSeekRef.current = false;
+    recordRecentlyWatched(session.anilistId, session.episode);
+    livePlaybackRef.current =
+      session.startSeconds >= 5
+        ? {
+            anilistId: session.anilistId,
+            episode: session.episode,
+            seconds: session.startSeconds,
+            duration: 0,
+          }
+        : null;
 
     let cancelled = false;
     setCheckingEmbed(true);
@@ -133,6 +170,175 @@ export function TheaterView({
       cancelled = true;
     };
   }, [session?.anilistId, session?.episode, session?.media, reloadNonce]);
+
+  useEffect(() => {
+    if (session) {
+      setStartAtInput(String(session.startSeconds || 0));
+      if (session.startSeconds >= 5) {
+        setAutoSavedSeconds(session.startSeconds);
+      }
+    }
+  }, [session?.startSeconds]);
+
+  // Listen to AniEmbed EmbedBridge postMessage events for automatic mid-episode timestamp tracking
+  useEffect(() => {
+    if (!session) return;
+
+    const flushCurrentPlayback = () => {
+      const cur = livePlaybackRef.current;
+      if (cur && cur.anilistId === session.anilistId && cur.seconds >= 5) {
+        void onSavePlaybackProgress?.(cur.anilistId, cur.episode, cur.seconds, cur.duration, true);
+      }
+    };
+
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== 'https://aniembed.se') return;
+      const msg = event.data as {
+        source?: string;
+        version?: number;
+        type?: string;
+        name?: string;
+        data?: {
+          currentTime?: number;
+          duration?: number;
+          episode?: number;
+          state?: {
+            currentTime?: number;
+            duration?: number;
+            episode?: number;
+          };
+        };
+      } | null;
+
+      if (!msg || msg.source !== 'aniembed' || msg.type !== 'event') return;
+
+      const eventName = msg.name;
+      const payload = eventName === 'command-result' ? msg.data?.state : msg.data;
+
+      if (eventName === 'ready') {
+        const current = typeof payload?.currentTime === 'number' ? payload.currentTime : 0;
+        if (!didInitialSeekRef.current && session.startSeconds >= 5 && current < 2) {
+          didInitialSeekRef.current = true;
+          iframeRef.current?.contentWindow?.postMessage(
+            {
+              source: 'aniembed',
+              version: 1,
+              type: 'command',
+              name: 'seek',
+              requestId: 'mhc-auto-resume',
+              data: { time: session.startSeconds },
+            },
+            'https://aniembed.se'
+          );
+        } else {
+          didInitialSeekRef.current = true;
+        }
+        return;
+      }
+
+      if (eventName === 'ended') {
+        livePlaybackRef.current = null;
+        setAutoSavedSeconds(0);
+        void onSavePlaybackProgress?.(session.anilistId, session.episode, 0, 0, true);
+        return;
+      }
+
+      if (
+        eventName === 'next' &&
+        typeof payload?.episode === 'number' &&
+        payload.episode > 0 &&
+        Math.floor(payload.episode) !== session.episode
+      ) {
+        const nextEp = Math.floor(payload.episode);
+        livePlaybackRef.current = null;
+        void onSavePlaybackProgress?.(session.anilistId, session.episode, 0, 0, true);
+        onUpdateSession({
+          ...session,
+          episode: nextEp,
+          startSeconds: getSavedEpisodeSeconds(session.anilistId, nextEp, tracked),
+        });
+        return;
+      }
+
+      if (
+        eventName === 'progress' ||
+        eventName === 'pause' ||
+        eventName === 'seeked' ||
+        eventName === 'command-result'
+      ) {
+        if (!payload || typeof payload.currentTime !== 'number' || !Number.isFinite(payload.currentTime)) {
+          return;
+        }
+        const evtEp =
+          typeof payload.episode === 'number' && payload.episode > 0
+            ? Math.floor(payload.episode)
+            : session.episode;
+        const rawSec = Math.max(0, Math.floor(payload.currentTime));
+        const dur =
+          typeof payload.duration === 'number' && Number.isFinite(payload.duration)
+            ? Math.max(0, Math.floor(payload.duration))
+            : 0;
+
+        // If within last 10 seconds of a known-length episode, treat as finished
+        if (dur > 60 && rawSec >= dur - 10) {
+          livePlaybackRef.current = null;
+          setAutoSavedSeconds(0);
+          void onSavePlaybackProgress?.(session.anilistId, evtEp, 0, dur, true);
+          return;
+        }
+
+        if (rawSec >= 5) {
+          livePlaybackRef.current = {
+            anilistId: session.anilistId,
+            episode: evtEp,
+            seconds: rawSec,
+            duration: dur,
+          };
+          setAutoSavedSeconds(rawSec);
+          void onSavePlaybackProgress?.(
+            session.anilistId,
+            evtEp,
+            rawSec,
+            dur,
+            eventName === 'pause' || eventName === 'seeked'
+          );
+        } else if (eventName === 'seeked' && rawSec < 5) {
+          livePlaybackRef.current = null;
+          setAutoSavedSeconds(0);
+          void onSavePlaybackProgress?.(session.anilistId, evtEp, 0, dur, true);
+        }
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        iframeRef.current?.contentWindow?.postMessage(
+          {
+            source: 'aniembed',
+            version: 1,
+            type: 'command',
+            name: 'getState',
+            requestId: 'mhc-vis-flush',
+          },
+          'https://aniembed.se'
+        );
+        flushCurrentPlayback();
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    window.addEventListener('pagehide', flushCurrentPlayback);
+    window.addEventListener('beforeunload', flushCurrentPlayback);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      window.removeEventListener('pagehide', flushCurrentPlayback);
+      window.removeEventListener('beforeunload', flushCurrentPlayback);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      flushCurrentPlayback();
+    };
+  }, [session?.anilistId, session?.episode, session?.startSeconds, onSavePlaybackProgress, onUpdateSession, tracked]);
 
   useEffect(() => {
     setNotesDraft(tracked?.notes || '');
@@ -182,48 +388,16 @@ export function TheaterView({
     ? `https://aniembed.se/e/${session.anilistId}/${session.episode}`
     : 'https://aniembed.se';
 
-  const handleManualLaunch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setManualError(null);
-    const ref = parseAnimeReference(manualIdInput);
-    if (!ref) {
-      setManualError('Enter an AniList ID, AniList URL, or MyAnimeList anime URL.');
-      return;
-    }
-    const ep = Math.max(1, Number(manualEpInput) || 1);
-    let media: AniListMedia | undefined;
-    let targetAniListId = ref.kind === 'anilist' ? ref.id : 0;
-    try {
-      const resolved = await resolveAnimeFromReference(manualIdInput);
-      if (resolved) {
-        media = resolved;
-        targetAniListId = resolved.id;
-      }
-    } catch {
-      // Fallback below
-    }
-    if (!targetAniListId) {
-      setManualError('Could not resolve that MyAnimeList ID to an AniList stream.');
-      return;
-    }
-    onUpdateSession({
-      anilistId: targetAniListId,
-      episode: ep,
-      lang: defaultLang,
-      autoplay: defaultAutoplay,
-      startSeconds: 0,
-      media,
-    });
-  };
-
   const handleSelectEpisode = (ep: number) => {
     if (!session) return;
     const bounded =
       totalEpisodes > 0 ? Math.max(1, Math.min(totalEpisodes, ep)) : Math.max(1, ep);
+    const savedSec = getSavedEpisodeSeconds(session.anilistId, bounded, tracked);
+    recordRecentlyWatched(session.anilistId, bounded);
     onUpdateSession({
       ...session,
       episode: bounded,
-      startSeconds: 0,
+      startSeconds: savedSec,
     });
   };
 
@@ -236,10 +410,11 @@ export function TheaterView({
     );
     const hasNext = totalEpisodes === 0 || session.episode < totalEpisodes;
     if (hasNext) {
+      const nextEp = session.episode + 1;
       onUpdateSession({
         ...session,
-        episode: session.episode + 1,
-        startSeconds: 0,
+        episode: nextEp,
+        startSeconds: getSavedEpisodeSeconds(session.anilistId, nextEp, tracked),
       });
     }
   };
@@ -254,101 +429,248 @@ export function TheaterView({
     setTimeout(() => setNotesSaved(false), 1800);
   };
 
+  const recentlyWatchedCards = useMemo(() => {
+    if (session) return [];
+    const recentMap = loadRecentlyWatchedMap();
+    const epProgressMap = loadEpisodeProgressMap();
+
+    const latestEpProgByShow = new Map<number, EpisodeProgressRecord>();
+    for (const rec of Object.values(epProgressMap)) {
+      const prev = latestEpProgByShow.get(rec.anilistId);
+      if (!prev || rec.updatedAtMs > prev.updatedAtMs) {
+        latestEpProgByShow.set(rec.anilistId, rec);
+      }
+    }
+
+    return entries
+      .map((item) => {
+        const recent = recentMap[item.anilistId];
+        const epProg = latestEpProgByShow.get(item.anilistId);
+        const hasCloudResume = (item.resumeSeconds ?? 0) >= 5 && (item.resumeEpisode ?? 0) > 0;
+        const hasWatchedOnSite =
+          Boolean(recent) ||
+          Boolean(epProg) ||
+          hasCloudResume;
+
+        if (!hasWatchedOnSite) return null;
+
+        const maxAired =
+          item.nextAiringEpisode > 1
+            ? item.nextAiringEpisode - 1
+            : item.totalEpisodes;
+
+        const midEp = epProg?.episode || (hasCloudResume ? item.resumeEpisode || 0 : 0);
+        const nextEp =
+          midEp > 0
+            ? midEp
+            : item.totalEpisodes > 0 && item.currentEpisode >= item.totalEpisodes
+            ? item.totalEpisodes
+            : maxAired > 0
+            ? Math.min(maxAired, Math.max(1, item.currentEpisode + 1))
+            : Math.max(1, item.currentEpisode + 1);
+
+        const savedSec = getSavedEpisodeSeconds(item.anilistId, nextEp, item);
+        const savedDur =
+          epProg?.episode === nextEp && epProg.duration > 0
+            ? epProg.duration
+            : item.resumeEpisode === nextEp && (item.resumeDuration ?? 0) > 0
+            ? item.resumeDuration || 0
+            : 0;
+
+        let progressPct = 0;
+        if (savedSec >= 5) {
+          const estDur = savedDur > 0 ? savedDur : 1440;
+          progressPct = Math.min(98, Math.max(6, Math.round((savedSec / estDur) * 100)));
+        } else if (item.totalEpisodes > 0 && item.currentEpisode > 0) {
+          progressPct = Math.min(
+            100,
+            Math.max(6, Math.round((item.currentEpisode / item.totalEpisodes) * 100))
+          );
+        } else if (item.currentEpisode > 0) {
+          progressPct = 35;
+        }
+
+        const recencyMs = Math.max(
+          recent?.watchedAtMs || 0,
+          epProg?.updatedAtMs || 0,
+          hasCloudResume ? item.updatedAtMs : 0
+        );
+
+        return {
+          item,
+          nextEp,
+          savedSec,
+          savedDur,
+          progressPct,
+          recencyMs,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort((a, b) => b.recencyMs - a.recencyMs)
+      .slice(0, 12);
+  }, [entries, session]);
+
   if (!session) {
-    const continueList = entries
-      .filter((e) => e.watchStatus === 'watching' || e.watchStatus === 'plan_to_watch')
-      .slice(0, 6);
+    const firstName = userName?.trim().split(/\s+/)[0] || '';
+    const allContinue = entries.filter(
+      (e) => e.watchStatus === 'watching' || e.watchStatus === 'plan_to_watch'
+    );
+    const INITIAL_LIMIT = 6;
+    const canExpand = allContinue.length > INITIAL_LIMIT;
+    const continueList = expandContinue ? allContinue : allContinue.slice(0, INITIAL_LIMIT);
 
     return (
-      <div className="space-y-5">
-        <section className="relative overflow-hidden border border-[#8FA8C2] dark:border-[#34506E] bg-[#132235] min-h-[280px] flex items-end">
-          <img
-            src={THEATER_LOBBY_ART}
-            alt="Screening room theater backdrop"
-            className="absolute inset-0 w-full h-full object-cover opacity-55"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#09121E] via-[#09121E]/75 to-black/30" />
-
-          <div className="relative z-10 w-full p-5 sm:p-7 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
-            <div className="max-w-xl space-y-2">
-              <p className="text-xs font-bold text-[#FFE27D]">AniEmbed.se Screening Room</p>
-              <h1 className="text-2xl sm:text-3xl font-bold text-white drop-shadow-xs">
-                Stream any anime episode directly
+      <div className="space-y-4">
+        <section className="border border-[#9AB0C6] dark:border-[#2E4866] bg-white dark:bg-[#0F1722]">
+          <div className="bg-[linear-gradient(180deg,#89A1B8_0%,#6A8299_100%)] dark:bg-[linear-gradient(180deg,#263950_0%,#1B293B_100%)] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-white border-b border-[#7B94AD] dark:border-[#2E4866]">
+            <div className="flex items-baseline gap-2.5">
+              <h1 className="text-sm sm:text-base font-bold">
+                {firstName ? `Continue Watching for ${firstName}` : 'Continue Watching'}
               </h1>
-              <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
-                Pick a show from your Continue Watching queue below, or enter any AniList ID or
-                MyAnimeList URL to start watching right away.
-              </p>
+              {recentlyWatchedCards.length > 0 && (
+                <span className="text-xs text-[#DCE7F2] dark:text-[#93ADC7] tabular-nums">
+                  ({recentlyWatchedCards.length} recent)
+                </span>
+              )}
             </div>
 
-            <form
-              onSubmit={handleManualLaunch}
-              className="bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#6D9BC7] dark:border-[#34506E] p-3.5 flex flex-wrap sm:flex-nowrap items-end gap-2"
-            >
-              <div>
-                <label
-                  htmlFor="manual-anilist-id"
-                  className="block text-[11px] font-bold text-[#355A82] dark:text-[#93ADC7] mb-1"
+            {recentlyWatchedCards.length > 0 && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="Scroll recently watched left"
+                  onClick={() =>
+                    recentRowRef.current?.scrollBy({ left: -520, behavior: 'smooth' })
+                  }
+                  className="p-1 bg-[linear-gradient(180deg,#FFFFFF_0%,#D9E4F0_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border border-[#6E8EA8] dark:border-[#3E5571] text-[#1E3A56] dark:text-[#D8E6F5] rounded-xs hover:brightness-105"
                 >
-                  AniList ID or URL
-                </label>
-                <input
-                  id="manual-anilist-id"
-                  type="text"
-                  value={manualIdInput}
-                  onChange={(e) => setManualIdInput(e.target.value)}
-                  placeholder="AniList ID or MAL URL"
-                  className="w-40 px-2.5 py-1.5 text-xs bg-white dark:bg-[#090E14] border border-[#6E8EA8] dark:border-[#3A5778] text-[#111111] dark:text-[#F0F6FC] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor="manual-ep"
-                  className="block text-[11px] font-bold text-[#355A82] dark:text-[#93ADC7] mb-1"
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Scroll recently watched right"
+                  onClick={() =>
+                    recentRowRef.current?.scrollBy({ left: 520, behavior: 'smooth' })
+                  }
+                  className="p-1 bg-[linear-gradient(180deg,#FFFFFF_0%,#D9E4F0_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border border-[#6E8EA8] dark:border-[#3E5571] text-[#1E3A56] dark:text-[#D8E6F5] rounded-xs hover:brightness-105"
                 >
-                  Episode
-                </label>
-                <input
-                  id="manual-ep"
-                  type="number"
-                  min={1}
-                  max={5000}
-                  value={manualEpInput}
-                  onChange={(e) => setManualEpInput(e.target.value)}
-                  className="w-20 px-2.5 py-1.5 text-xs font-bold tabular-nums bg-white dark:bg-[#090E14] border border-[#6E8EA8] dark:border-[#3A5778] text-[#111111] dark:text-[#F0F6FC] focus:outline-none"
-                />
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
               </div>
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] border border-[#B5720C] text-[#2F1D00] rounded-xs hover:brightness-105 whitespace-nowrap shrink-0"
+            )}
+          </div>
+
+          <div className="p-4">
+            {recentlyWatchedCards.length > 0 ? (
+              <div
+                ref={recentRowRef}
+                className="flex gap-3.5 overflow-x-auto pb-1 scroll-smooth"
               >
-                <Play className="w-3.5 h-3.5 fill-current" />
-                Launch Stream
-              </button>
-            </form>
+                {recentlyWatchedCards.map(
+                  ({ item, nextEp, savedSec, savedDur, progressPct }) => (
+                    <button
+                      key={item.anilistId}
+                      type="button"
+                      onClick={() => onWatchEntry(item, nextEp)}
+                      className="w-[224px] sm:w-[252px] shrink-0 text-left group focus:outline-none"
+                    >
+                      <div className="relative aspect-video w-full overflow-hidden border border-[#8FA8C2] dark:border-[#34506E] bg-[#0B111A] group-hover:border-[#4982B8] dark:group-hover:border-[#F6A623] transition-colors">
+                        <AnimePoster
+                          src={item.bannerImage || item.coverImage}
+                          alt={item.title}
+                          className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/30 to-transparent flex items-end justify-between gap-2 p-2.5">
+                          <div className="min-w-0">
+                            <p className="text-xs sm:text-[13px] font-bold text-white line-clamp-1 leading-snug drop-shadow-xs">
+                              {item.title}
+                            </p>
+                            <p className="text-[11px] font-bold text-[#FFE27D] tabular-nums">
+                              Ep {nextEp}
+                              {item.totalEpisodes > 0 ? ` / ${item.totalEpisodes}` : ''}
+                            </p>
+                          </div>
+                          <span className="w-7 h-7 shrink-0 flex items-center justify-center bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] border border-[#B5720C] text-[#2F1D00] rounded-xs shadow-xs group-hover:brightness-110">
+                            <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Thin progress bar centered underneath card */}
+                      <div className="mt-2 mx-2.5 h-1.5 bg-[#E2EAF3] dark:bg-[#1E2B3A] border border-[#9FB4C9]/80 dark:border-[#34506E] overflow-hidden">
+                        <div
+                          className="h-full bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[#F6A623]"
+                          style={{ width: `${progressPct}%` }}
+                        />
+                      </div>
+
+                      <div className="mt-1 mx-2.5 flex items-center justify-between gap-2 text-[11px] tabular-nums text-[#4C5F73] dark:text-[#93ADC7]">
+                        <span className="truncate">
+                          {savedSec >= 5
+                            ? `At ${formatTimestamp(savedSec)}${savedDur > 0 ? ` / ${formatTimestamp(savedDur)}` : ''}`
+                            : item.currentEpisode > 0
+                            ? `${item.currentEpisode}${item.totalEpisodes > 0 ? `/${item.totalEpisodes}` : ''} watched`
+                            : 'Ready to play'}
+                        </span>
+                        {progressPct > 0 && (
+                          <span className="font-bold text-[#1E4770] dark:text-[#7CC4FA] shrink-0">
+                            {progressPct}%
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  )
+                )}
+              </div>
+            ) : (
+              <div className="py-5 text-center text-xs text-[#5D738A] dark:text-[#93ADC7]">
+                No episodes watched on the site yet. Start watching from your queue below or Discover to populate this row.
+              </div>
+            )}
           </div>
         </section>
 
-        {manualError && (
-          <p className="text-xs text-[#B91C1C] dark:text-rose-400 font-bold" role="alert">
-            {manualError}
-          </p>
-        )}
+        {allContinue.length > 0 ? (
+          <section className="border border-[#9AB0C6] dark:border-[#2E4866] bg-white dark:bg-[#0F1722] min-h-[360px] flex flex-col">
+            <div className="bg-[linear-gradient(180deg,#89A1B8_0%,#6A8299_100%)] dark:bg-[linear-gradient(180deg,#263950_0%,#1B293B_100%)] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-white border-b border-[#7B94AD] dark:border-[#2E4866]">
+              <div className="flex items-baseline gap-2.5">
+                <h2 className="text-sm sm:text-base font-bold">Continue Watching Queue</h2>
+                <span className="text-xs text-[#DCE7F2] dark:text-[#93ADC7] tabular-nums">
+                  ({continueList.length} of {allContinue.length})
+                </span>
+              </div>
 
-        {continueList.length > 0 && (
-          <section className="border border-[#9AB0C6] dark:border-[#2E4866]">
-            <div className="bg-[linear-gradient(180deg,#89A1B8_0%,#6A8299_100%)] dark:bg-[linear-gradient(180deg,#263950_0%,#1B293B_100%)] px-4 py-1.5 flex items-center justify-between text-white border-b border-[#7B94AD] dark:border-[#2E4866]">
-              <h2 className="text-sm font-bold">Continue Watching</h2>
-              <button
-                type="button"
-                onClick={onGoDiscover}
-                className="text-[11px] font-bold text-[#FFE27D] underline"
-              >
-                Browse catalog
-              </button>
+              <div className="flex items-center gap-3">
+                {canExpand && (
+                  <button
+                    type="button"
+                    onClick={() => setExpandContinue((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#D9E4F0_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border border-[#6E8EA8] dark:border-[#3E5571] text-[#1E3A56] dark:text-[#D8E6F5] rounded-xs hover:brightness-105 whitespace-nowrap"
+                  >
+                    {expandContinue ? (
+                      <>
+                        <ChevronUp className="w-3.5 h-3.5" />
+                        Collapse
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="w-3.5 h-3.5" />
+                        Expand ({allContinue.length})
+                      </>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onGoDiscover}
+                  className="text-xs font-bold text-[#FFE27D] underline whitespace-nowrap"
+                >
+                  Browse catalog
+                </button>
+              </div>
             </div>
 
-            <div className="p-3 bg-white dark:bg-[#0F1722] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div className="p-4 flex-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 content-start">
               {continueList.map((item) => {
                 const maxAired =
                   item.nextAiringEpisode > 1
@@ -356,36 +678,79 @@ export function TheaterView({
                     : item.totalEpisodes;
                 const rawNext = Math.max(1, item.currentEpisode + 1);
                 const nextEp = maxAired > 0 ? Math.min(maxAired, rawNext) : rawNext;
+                const savedSec = getSavedEpisodeSeconds(item.anilistId, nextEp, item);
 
                 return (
                   <button
                     key={item.anilistId}
                     type="button"
                     onClick={() => onWatchEntry(item, nextEp)}
-                    className="bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] p-3 flex items-center gap-3 text-left hover:border-[#4982B8] dark:hover:border-[#5D9AD4] transition-colors"
+                    className="bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] p-3.5 flex items-center gap-3.5 text-left hover:border-[#4982B8] dark:hover:border-[#5D9AD4] hover:bg-[#EAF3FC] dark:hover:bg-[#182638] transition-colors"
                   >
-                    <AnimePoster
-                      src={item.coverImage}
-                      alt={item.title}
-                      className="w-12 h-16 border border-[#8FA8C2] shrink-0"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <h3 className="text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] truncate">
+                    <div className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0">
+                      <AnimePoster
+                        src={item.coverImage}
+                        alt={item.title}
+                        className="w-14 h-20"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <h2 className="text-xs sm:text-sm font-bold text-[#004C99] dark:text-[#7CC4FA] line-clamp-2 leading-snug">
                         {item.title}
-                      </h3>
-                      <p className="mt-1 text-[11px] text-[#4C5F73] dark:text-[#93ADC7] tabular-nums">
-                        Watched {item.currentEpisode}
+                      </h2>
+                      <p className="text-[11px] text-[#4C5F73] dark:text-[#93ADC7] tabular-nums">
+                        {WATCH_STATUS_LABELS[item.watchStatus]} · Watched {item.currentEpisode}
                         {item.totalEpisodes > 0 ? ` / ${item.totalEpisodes}` : ''}
                       </p>
-                      <span className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-bold text-[#B45309] dark:text-amber-400">
+                      <span className="pt-0.5 inline-flex items-center gap-1 text-xs font-bold tabular-nums text-[#B45309] dark:text-amber-400">
                         <Play className="w-3 h-3 fill-current" />
                         Resume Ep {nextEp}
+                        {savedSec >= 5 ? ` · ${formatTimestamp(savedSec)}` : ''}
                       </span>
                     </div>
                   </button>
                 );
               })}
             </div>
+
+            {canExpand && (
+              <div className="px-4 py-2.5 bg-[#F4F8FC] dark:bg-[#131E2C] border-t border-[#D7E1EC] dark:border-[#213347] flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setExpandContinue((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#D9E4F0_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border border-[#8CA2B8] dark:border-[#3E5571] text-[#1E3A56] dark:text-[#D8E6F5] rounded-xs hover:brightness-105"
+                >
+                  {expandContinue ? (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5" />
+                      Show fewer ({INITIAL_LIMIT})
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5" />
+                      Expand Continue Watching ({allContinue.length} total)
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+          </section>
+        ) : (
+          <section className="border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C] min-h-[320px] p-10 flex flex-col items-center justify-center text-center space-y-3">
+            <h2 className="text-lg font-bold text-[#1E4770] dark:text-[#E6EEF6]">
+              No shows in Continue Watching Queue
+            </h2>
+            <p className="text-xs sm:text-sm text-[#4C5F73] dark:text-[#93ADC7] max-w-md">
+              Add an anime as Watching or Plan to Watch from Discover or your Watchlist to queue it
+              here.
+            </p>
+            <button
+              type="button"
+              onClick={onGoDiscover}
+              className="px-4 py-2 text-xs font-bold bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] border border-[#B5720C] text-[#2F1D00] rounded-xs hover:brightness-105"
+            >
+              Browse Catalog
+            </button>
           </section>
         )}
       </div>
@@ -606,6 +971,7 @@ export function TheaterView({
           ) : (
             <div className="aspect-video w-full relative rounded-xl overflow-hidden bg-black ring-1 ring-[#4B6B8F]/75 dark:ring-[#2E4968] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06),0_2px_10px_rgba(0,0,0,0.5)]">
               <iframe
+                ref={iframeRef}
                 key={`${embedUrl}:${reloadNonce}`}
                 src={embedUrl}
                 title={`${activeTitle} Episode ${session.episode}`}
@@ -646,10 +1012,33 @@ export function TheaterView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {autoSavedSeconds >= 5 && (
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-bold tabular-nums text-[#1F6B2E] dark:text-emerald-400">
+                <span>Saved {formatTimestamp(autoSavedSeconds)}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    livePlaybackRef.current = null;
+                    setAutoSavedSeconds(0);
+                    setStartAtInput('0');
+                    void onSavePlaybackProgress?.(session.anilistId, session.episode, 0, 0, true);
+                    onUpdateSession({ ...session, startSeconds: 0 });
+                  }}
+                  title="Reset episode progress to 0:00"
+                  className="text-[#004C99] dark:text-[#7CC4FA] underline"
+                >
+                  Reset
+                </button>
+              </div>
+            )}
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 const secs = Math.max(0, Math.floor(Number(startAtInput) || 0));
+                didInitialSeekRef.current = true;
+                setAutoSavedSeconds(secs);
+                void onSavePlaybackProgress?.(session.anilistId, session.episode, secs, 0, true);
                 onUpdateSession({ ...session, startSeconds: secs });
               }}
               className="flex items-center gap-1.5"

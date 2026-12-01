@@ -27,11 +27,15 @@ import {
   OperationType,
 } from '../lib/firebase';
 import {
+  clampInt,
+  clearEpisodeProgressLocal,
   clearLocalWatchlist,
   createEntryFromMedia,
   loadLocalPreferences,
   loadLocalWatchlist,
+  recordRecentlyWatched,
   sanitizeWatchlistEntry,
+  saveEpisodeProgressLocal,
   saveLocalPreferences,
   saveLocalWatchlist,
 } from '../lib/storage';
@@ -58,6 +62,7 @@ export function useWatchlist() {
   const [authBusy, setAuthBusy] = useState(false);
   const [toastError, setToastError] = useState<string | null>(null);
   const migratedUidRef = useRef<string | null>(null);
+  const lastCloudProgressSyncRef = useRef<Record<number, { timeMs: number; sec: number; ep: number }>>({});
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
@@ -137,6 +142,9 @@ export function useWatchlist() {
               genres: Array.isArray(d.genres) ? (d.genres as string[]) : [],
               nextAiringEpisode: Number(d.nextAiringEpisode || 0),
               nextAiringAt: Number(d.nextAiringAt || 0),
+              resumeEpisode: Number(d.resumeEpisode || 0),
+              resumeSeconds: Number(d.resumeSeconds || 0),
+              resumeDuration: Number(d.resumeDuration || 0),
               createdAtMs: toMillis(d.createdAt),
               updatedAtMs: toMillis(d.updatedAt),
             },
@@ -255,6 +263,9 @@ export function useWatchlist() {
             genres: clean.genres,
             nextAiringEpisode: clean.nextAiringEpisode,
             nextAiringAt: clean.nextAiringAt,
+            resumeEpisode: clean.resumeEpisode || 0,
+            resumeSeconds: clean.resumeSeconds || 0,
+            resumeDuration: clean.resumeDuration || 0,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -276,6 +287,9 @@ export function useWatchlist() {
             genres: clean.genres,
             nextAiringEpisode: clean.nextAiringEpisode,
             nextAiringAt: clean.nextAiringAt,
+            resumeEpisode: clean.resumeEpisode || 0,
+            resumeSeconds: clean.resumeSeconds || 0,
+            resumeDuration: clean.resumeDuration || 0,
             updatedAt: serverTimestamp(),
           });
         }
@@ -339,11 +353,24 @@ export function useWatchlist() {
         nextStatus = 'watching';
       }
 
+      if (existing.resumeEpisode && existing.resumeEpisode <= maxKnown) {
+        clearEpisodeProgressLocal(anilistId, existing.resumeEpisode);
+      }
+
       if (!user) {
         setEntries((prev) => {
           const next = prev.map((e) =>
             e.anilistId === anilistId
-              ? { ...e, currentEpisode: maxKnown, watchStatus: nextStatus, updatedAtMs: Date.now() }
+              ? {
+                  ...e,
+                  currentEpisode: maxKnown,
+                  watchStatus: nextStatus,
+                  resumeEpisode:
+                    e.resumeEpisode && e.resumeEpisode <= maxKnown ? 0 : e.resumeEpisode,
+                  resumeSeconds:
+                    e.resumeEpisode && e.resumeEpisode <= maxKnown ? 0 : e.resumeSeconds,
+                  updatedAtMs: Date.now(),
+                }
               : e
           );
           saveLocalWatchlist(next);
@@ -358,6 +385,86 @@ export function useWatchlist() {
         await updateDoc(docRef, {
           currentEpisode: maxKnown,
           watchStatus: nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [entryMap, user]
+  );
+
+  const updatePlaybackProgress = useCallback(
+    async (
+      anilistId: number,
+      episode: number,
+      seconds: number,
+      duration: number,
+      flushNow = false
+    ) => {
+      const cleanEp = clampInt(episode, 1, 5000);
+      const cleanSec = clampInt(seconds, 0, 86400);
+      const cleanDur = clampInt(duration, 0, 86400);
+      const now = Date.now();
+
+      if (cleanSec < 5) {
+        clearEpisodeProgressLocal(anilistId, cleanEp);
+      } else {
+        recordRecentlyWatched(anilistId, cleanEp);
+        saveEpisodeProgressLocal({
+          anilistId,
+          episode: cleanEp,
+          seconds: cleanSec,
+          duration: cleanDur,
+          updatedAtMs: now,
+        });
+      }
+
+      const existing = entryMap.get(anilistId);
+      if (!existing) return;
+
+      const resumeEpVal = cleanSec >= 5 ? cleanEp : 0;
+      const resumeSecVal = cleanSec >= 5 ? cleanSec : 0;
+      const resumeDurVal = cleanSec >= 5 ? cleanDur : 0;
+
+      if (!user) {
+        setEntries((prev) => {
+          const next = prev.map((e) =>
+            e.anilistId === anilistId
+              ? {
+                  ...e,
+                  resumeEpisode: resumeEpVal,
+                  resumeSeconds: resumeSecVal,
+                  resumeDuration: resumeDurVal,
+                  updatedAtMs: now,
+                }
+              : e
+          );
+          saveLocalWatchlist(next);
+          return next;
+        });
+        return;
+      }
+
+      const last = lastCloudProgressSyncRef.current[anilistId];
+      const elapsed = last ? now - last.timeMs : Infinity;
+      const unchanged = last && last.ep === resumeEpVal && Math.abs(last.sec - resumeSecVal) < 2;
+      if (unchanged) return;
+      if (!flushNow && elapsed < 25000) return;
+
+      lastCloudProgressSyncRef.current[anilistId] = {
+        timeMs: now,
+        sec: resumeSecVal,
+        ep: resumeEpVal,
+      };
+
+      const path = `users/${user.uid}/watchlist/${anilistId}`;
+      const docRef = doc(db, `users/${user.uid}/watchlist`, String(anilistId));
+      try {
+        await updateDoc(docRef, {
+          resumeEpisode: resumeEpVal,
+          resumeSeconds: resumeSecVal,
+          resumeDuration: resumeDurVal,
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
@@ -556,6 +663,7 @@ export function useWatchlist() {
     upsertEntry,
     trackMedia,
     updateEpisodeProgress,
+    updatePlaybackProgress,
     removeEntry,
     updatePreferences,
     importEntries,

@@ -55,7 +55,8 @@ service cloud.firestore {
           'ownerId', 'anilistId', 'malId', 'title', 'titleRomaji', 'coverImage', 'bannerImage',
           'format', 'releaseStatus', 'watchStatus', 'currentEpisode', 'totalEpisodes',
           'rating', 'preferredLang', 'notes', 'genres', 'nextAiringEpisode',
-          'nextAiringAt', 'createdAt', 'updatedAt'
+          'nextAiringAt', 'resumeEpisode', 'resumeSeconds', 'resumeDuration',
+          'createdAt', 'updatedAt'
         ])
         && data.ownerId is string
         && data.ownerId == userId
@@ -79,6 +80,9 @@ service cloud.firestore {
         && (data.genres.size() == 0 || (data.genres[0] is string && data.genres[0].size() <= 60))
         && data.nextAiringEpisode is int && data.nextAiringEpisode >= 0 && data.nextAiringEpisode <= 5000
         && data.nextAiringAt is int && data.nextAiringAt >= 0
+        && (!('resumeEpisode' in data) || (data.resumeEpisode is int && data.resumeEpisode >= 0 && data.resumeEpisode <= 5000))
+        && (!('resumeSeconds' in data) || (data.resumeSeconds is int && data.resumeSeconds >= 0 && data.resumeSeconds <= 86400))
+        && (!('resumeDuration' in data) || (data.resumeDuration is int && data.resumeDuration >= 0 && data.resumeDuration <= 86400))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -128,10 +132,14 @@ service cloud.firestore {
               'currentEpisode', 'watchStatus', 'updatedAt'
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly([
+              'resumeEpisode', 'resumeSeconds', 'resumeDuration', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
               'watchStatus', 'currentEpisode', 'totalEpisodes', 'rating',
               'preferredLang', 'notes', 'title', 'titleRomaji', 'coverImage',
               'bannerImage', 'format', 'releaseStatus', 'genres', 'malId',
-              'nextAiringEpisode', 'nextAiringAt', 'updatedAt'
+              'nextAiringEpisode', 'nextAiringAt', 'resumeEpisode',
+              'resumeSeconds', 'resumeDuration', 'updatedAt'
             ])
           );
 

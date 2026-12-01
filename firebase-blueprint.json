@@ -128,6 +128,18 @@
           "type": "integer",
           "description": "Unix timestamp in seconds for next airing episode (0 if none)"
         },
+        "resumeEpisode": {
+          "type": "integer",
+          "description": "Last saved mid-episode playback episode number (0 if none)"
+        },
+        "resumeSeconds": {
+          "type": "integer",
+          "description": "Saved mid-episode playback timestamp in seconds (0 if none)"
+        },
+        "resumeDuration": {
+          "type": "integer",
+          "description": "Total episode duration in seconds if known (0 if unknown)"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

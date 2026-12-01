@@ -58,10 +58,14 @@ export function EditEntryModal({
     e.preventDefault();
     setSaving(true);
     try {
+      const resolvedEpisodes =
+        watchStatus === 'completed' && entry.totalEpisodes > 0
+          ? entry.totalEpisodes
+          : Math.max(0, Math.min(5000, currentEpisode));
       await onSave({
         ...entry,
         watchStatus,
-        currentEpisode: Math.max(0, Math.min(5000, currentEpisode)),
+        currentEpisode: resolvedEpisodes,
         rating: Math.max(0, Math.min(10, rating)),
         preferredLang,
         notes: notes.slice(0, 1000),

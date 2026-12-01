@@ -1,7 +1,21 @@
 import { useMemo, useState } from 'react';
-import { Link2, Plus, RefreshCw, SlidersHorizontal, Tv } from 'lucide-react';
+import {
+  LayoutGrid,
+  LayoutList,
+  Link2,
+  Play,
+  Plus,
+  RefreshCw,
+  Rows3,
+  SlidersHorizontal,
+  Tv,
+} from 'lucide-react';
 import { formatAiringCountdown, parseAnimeReference } from '../lib/anilist';
-import { WATCH_STATUS_LABELS } from '../lib/storage';
+import {
+  formatTimestamp,
+  getSavedEpisodeSeconds,
+  WATCH_STATUS_LABELS,
+} from '../lib/storage';
 import type { WatchStatus, WatchlistEntry } from '../types/anime';
 import { AnimePoster } from './AnimePoster';
 
@@ -26,6 +40,7 @@ interface WatchlistViewProps {
 
 type FilterTab = 'all' | WatchStatus;
 type SortOption = 'updated' | 'title' | 'rating' | 'progress';
+type ListLayout = 'standard' | 'condensed' | 'boxes';
 
 const FILTER_TABS: Array<{ id: FilterTab; label: string }> = [
   { id: 'all', label: 'All' },
@@ -60,6 +75,29 @@ export function WatchlistView({
   const [quickInput, setQuickInput] = useState('');
   const [quickAdding, setQuickAdding] = useState(false);
   const [quickError, setQuickError] = useState<string | null>(null);
+  const [layout, setLayout] = useState<ListLayout>(() => {
+    try {
+      const saved = localStorage.getItem('mhc_watchlist_layout');
+      if (saved === 'standard' || saved === 'condensed' || saved === 'boxes') {
+        return saved;
+      }
+      if (localStorage.getItem('mhc_watchlist_condensed') === '1') {
+        return 'condensed';
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'standard';
+  });
+
+  const handleSelectLayout = (next: ListLayout) => {
+    setLayout(next);
+    try {
+      localStorage.setItem('mhc_watchlist_layout', next);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const todayStr = useMemo(
     () =>
@@ -298,6 +336,40 @@ export function WatchlistView({
               <option value="progress">Most episodes</option>
             </select>
 
+            <div className="flex items-center gap-1" role="group" aria-label="List layout">
+              <span className="font-bold text-[#355A82] dark:text-[#93ADC7] ml-1">Layout:</span>
+              <div className="inline-flex border border-[#8CA2B8] dark:border-[#3E5571] bg-white dark:bg-[#090E14]">
+                {(
+                  [
+                    { id: 'standard', label: 'Standard', icon: Rows3 },
+                    { id: 'condensed', label: 'Condensed', icon: LayoutList },
+                    { id: 'boxes', label: 'Boxes', icon: LayoutGrid },
+                  ] as const
+                ).map((opt, idx) => {
+                  const Icon = opt.icon;
+                  const active = layout === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleSelectLayout(opt.id)}
+                      aria-pressed={active}
+                      className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-bold whitespace-nowrap transition-colors ${
+                        idx > 0 ? 'border-l border-[#8CA2B8] dark:border-[#3E5571]' : ''
+                      } ${
+                        active
+                          ? 'bg-[linear-gradient(180deg,#E8F3D4_0%,#CCE39E_100%)] dark:bg-[linear-gradient(180deg,#3E6B14_0%,#2A4A0D_100%)] text-[#1D3B06] dark:text-[#ECFCCB]'
+                          : 'bg-[linear-gradient(180deg,#FFFFFF_0%,#E6EEF6_100%)] dark:bg-[linear-gradient(180deg,#223247_0%,#182433_100%)] text-[#355A82] dark:text-[#93ADC7] hover:text-[#004C99] dark:hover:text-[#7CC4FA]'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {searchQuery && (
               <button
                 type="button"
@@ -416,87 +488,119 @@ export function WatchlistView({
             </span>
           </div>
 
-          <div className="divide-y divide-[#D7E1EC] dark:divide-[#213347]">
-            {filteredEntries.map((item, idx) => {
-              const maxAired =
-                item.nextAiringEpisode > 1
-                  ? item.nextAiringEpisode - 1
-                  : item.totalEpisodes;
-              const rawNext = Math.max(1, item.currentEpisode + 1);
-              const nextEpisode = maxAired > 0 ? Math.min(maxAired, rawNext) : rawNext;
-              const progressPct =
-                item.totalEpisodes > 0
-                  ? Math.min(100, Math.round((item.currentEpisode / item.totalEpisodes) * 100))
-                  : item.currentEpisode > 0
-                  ? 50
-                  : 0;
-              const airingLabel =
-                item.nextAiringEpisode > 0 && item.nextAiringAt > 0
-                  ? `Ep ${item.nextAiringEpisode} in ${formatAiringCountdown(item.nextAiringAt)}`
-                  : null;
+          {layout === 'boxes' ? (
+            <div className="p-3 bg-white dark:bg-[#0F1722] grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+              {filteredEntries.map((item) => {
+                const maxAired =
+                  item.nextAiringEpisode > 1
+                    ? item.nextAiringEpisode - 1
+                    : item.totalEpisodes;
+                const rawNext = Math.max(1, item.currentEpisode + 1);
+                const nextEpisode = maxAired > 0 ? Math.min(maxAired, rawNext) : rawNext;
 
-              return (
-                <div
-                  key={item.anilistId}
-                  className={`px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-[#EAF3FC] dark:hover:bg-[#19283B] transition-colors ${
-                    idx % 2 === 0
-                      ? 'bg-white dark:bg-[#0F1722]'
-                      : 'bg-[#F6FAFE] dark:bg-[#121C2A]'
-                  }`}
-                >
-                  <div className="flex items-start sm:items-center gap-3.5 min-w-0 flex-1">
-                    <div className="p-0.5 border border-[#8FA8C2] dark:border-[#34506E] bg-white dark:bg-[#090E14] shrink-0">
+                return (
+                  <article
+                    key={item.anilistId}
+                    className="bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] flex flex-col hover:border-[#4982B8] dark:hover:border-[#5D9AD4] transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onWatch(item, nextEpisode)}
+                      title={`Watch Ep ${nextEpisode} of ${item.title}`}
+                      className="group relative aspect-[3/4] w-full overflow-hidden border-b border-[#D7E1EC] dark:border-[#213347] text-left"
+                    >
                       <AnimePoster
                         src={item.coverImage}
                         alt={item.title}
-                        className="w-11 h-15"
+                        className="w-full h-full transition-transform duration-200 group-hover:scale-[1.03]"
                       />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-baseline gap-2 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => onEdit(item)}
-                          className="text-sm font-bold text-[#004C99] dark:text-[#7CC4FA] hover:underline truncate max-w-md text-left"
-                        >
-                          {item.title}
-                        </button>
-                        {item.titleRomaji && item.titleRomaji !== item.title && (
-                          <span className="text-[11px] text-[#5D738A] dark:text-[#829BB5] truncate max-w-xs hidden sm:inline">
-                            {item.titleRomaji}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#FFE27D] tabular-nums">
+                          <Play className="w-3 h-3 fill-current" />
+                          Watch Ep {nextEpisode}
+                        </span>
+                      </div>
+                    </button>
+
+                    <div className="p-2.5 flex-1 flex flex-col justify-between gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onEdit(item)}
+                        className="text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] hover:underline line-clamp-2 leading-snug text-left"
+                      >
+                        {item.title}
+                      </button>
+
+                      <div className="flex items-center justify-between gap-1.5 text-[11px] tabular-nums text-[#4C5F73] dark:text-[#93ADC7]">
+                        <span>
+                          Ep {item.currentEpisode}
+                          {item.totalEpisodes > 0 ? `/${item.totalEpisodes}` : ''}
+                        </span>
+                        {item.rating > 0 ? (
+                          <span className="font-bold text-[#B45309] dark:text-amber-400">
+                            {item.rating}/10
+                          </span>
+                        ) : (
+                          <span className="truncate text-[#5D738A] dark:text-[#7A96B3]">
+                            {WATCH_STATUS_LABELS[item.watchStatus]}
                           </span>
                         )}
                       </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="divide-y divide-[#D7E1EC] dark:divide-[#213347]">
+              {filteredEntries.map((item, idx) => {
+                const maxAired =
+                  item.nextAiringEpisode > 1
+                    ? item.nextAiringEpisode - 1
+                    : item.totalEpisodes;
+                const rawNext = Math.max(1, item.currentEpisode + 1);
+                const nextEpisode = maxAired > 0 ? Math.min(maxAired, rawNext) : rawNext;
+                const progressPct =
+                  item.totalEpisodes > 0
+                    ? Math.min(100, Math.round((item.currentEpisode / item.totalEpisodes) * 100))
+                    : item.currentEpisode > 0
+                    ? 50
+                    : 0;
+                const airingLabel =
+                  item.nextAiringEpisode > 0 && item.nextAiringAt > 0
+                    ? `Ep ${item.nextAiringEpisode} in ${formatAiringCountdown(item.nextAiringAt)}`
+                    : null;
+                const savedSec = getSavedEpisodeSeconds(item.anilistId, nextEpisode, item);
 
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#42586E] dark:text-[#9FB6CE]">
-                        <span className="font-bold text-[#1E4770] dark:text-[#D5E6F7]">
-                          {WATCH_STATUS_LABELS[item.watchStatus]}
-                        </span>
+                return layout === 'condensed' ? (
+                  <div
+                    key={item.anilistId}
+                    title={item.notes || undefined}
+                    className={`px-3 py-1.5 flex flex-wrap md:flex-nowrap items-center justify-between gap-2.5 hover:bg-[#EAF3FC] dark:hover:bg-[#19283B] transition-colors ${
+                      idx % 2 === 0
+                        ? 'bg-white dark:bg-[#0F1722]'
+                        : 'bg-[#F6FAFE] dark:bg-[#121C2A]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <div className="border border-[#8FA8C2] dark:border-[#34506E] bg-white dark:bg-[#090E14] shrink-0">
+                        <AnimePoster
+                          src={item.coverImage}
+                          alt={item.title}
+                          className="w-6 h-8"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onEdit(item)}
+                        className="text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] hover:underline truncate text-left min-w-0"
+                      >
+                        {item.title}
+                      </button>
+                      <div className="hidden lg:flex items-center gap-1.5 text-[11px] text-[#5D738A] dark:text-[#8FA8C2] shrink-0 whitespace-nowrap">
+                        <span>{WATCH_STATUS_LABELS[item.watchStatus]}</span>
                         <span aria-hidden="true">·</span>
                         <span>{item.format || 'TV'}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="uppercase">{item.preferredLang}</span>
-                        {item.rating > 0 && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-bold tabular-nums text-[#B45309] dark:text-amber-400">
-                              {item.rating}/10
-                            </span>
-                          </>
-                        )}
-                        {item.malId ? (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <a
-                              href={`https://myanimelist.net/anime/${item.malId}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-[#004C99] dark:text-[#7CC4FA] underline"
-                            >
-                              MAL
-                            </a>
-                          </>
-                        ) : null}
                         {airingLabel && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -506,26 +610,10 @@ export function WatchlistView({
                           </>
                         )}
                       </div>
-
-                      {item.notes && (
-                        <p className="mt-1 text-[11px] text-[#556B82] dark:text-[#8FA8C2] line-clamp-1">
-                          {item.notes}
-                        </p>
-                      )}
                     </div>
-                  </div>
 
-                  {/* Progress Meter + Metallic Stepper + Glossy Action Buttons */}
-                  <div className="flex flex-wrap sm:flex-nowrap items-center justify-between md:justify-end gap-3 shrink-0">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-24 hidden sm:block bg-white dark:bg-[#090E14] border border-[#9FB4C9] dark:border-[#34506E] h-2.5 p-[1px]">
-                        <div
-                          className="h-full bg-[linear-gradient(180deg,#8EC5FC_0%,#4A89DC_100%)] dark:bg-[linear-gradient(180deg,#60A5FA_0%,#2563EB_100%)]"
-                          style={{ width: `${progressPct}%` }}
-                        />
-                      </div>
-
-                      <div className="flex items-center bg-white dark:bg-[#090E14] border border-[#8CA2B8] dark:border-[#3A5778]">
+                    <div className="flex flex-wrap sm:flex-nowrap items-center justify-end gap-2 shrink-0 ml-auto">
+                      <div className="flex items-center bg-white dark:bg-[#090E14] border border-[#8CA2B8] dark:border-[#3A5778] shrink-0">
                         <button
                           type="button"
                           onClick={() =>
@@ -533,11 +621,178 @@ export function WatchlistView({
                           }
                           disabled={item.currentEpisode <= 0}
                           aria-label={`Decrease episode for ${item.title}`}
-                          className="px-2 py-1 text-xs font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#DCE5EF_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border-r border-[#B2C3D4] dark:border-[#3A5778] text-[#24374A] dark:text-[#E6EEF6] disabled:opacity-35"
+                          className="w-6 py-0.5 text-center text-[11px] font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#DCE5EF_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border-r border-[#B2C3D4] dark:border-[#3A5778] text-[#24374A] dark:text-[#E6EEF6] disabled:opacity-35"
                         >
                           -
                         </button>
-                        <span className="px-2.5 text-xs font-bold tabular-nums text-[#1A2430] dark:text-[#E6EEF6] whitespace-nowrap">
+                        <span className="w-[88px] px-1 text-center text-[11px] font-bold tabular-nums text-[#1A2430] dark:text-[#E6EEF6] whitespace-nowrap">
+                          Ep {item.currentEpisode}
+                          {item.totalEpisodes > 0 ? `/${item.totalEpisodes}` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void onStepEpisode(item.anilistId, item.currentEpisode + 1)}
+                          disabled={
+                            item.totalEpisodes > 0 && item.currentEpisode >= item.totalEpisodes
+                          }
+                          aria-label={`Increment episode for ${item.title}`}
+                          className="w-7 py-0.5 text-center text-[11px] font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#DCE5EF_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border-l border-[#B2C3D4] dark:border-[#3A5778] text-[#004C99] dark:text-[#7CC4FA] disabled:opacity-35"
+                        >
+                          +1
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onEdit(item)}
+                        title={
+                          item.rating > 0 ? `Score ${item.rating}/10 — click to edit` : 'Click to set score'
+                        }
+                        aria-label={
+                          item.rating > 0
+                            ? `Score ${item.rating} out of 10 for ${item.title}`
+                            : `No score set for ${item.title}, click to edit`
+                        }
+                        className="w-[88px] inline-flex items-baseline justify-between px-2 py-0.5 bg-[#F4F8FC] dark:bg-[#090E14] border border-[#9FB4C9] dark:border-[#34506E] hover:border-[#4A89DC] dark:hover:border-[#7CC4FA] transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <span className="text-[11px] font-bold text-[#4D6C8C] dark:text-[#8FA8C2]">
+                          Score
+                        </span>
+                        {item.rating > 0 ? (
+                          <span className="text-[13px] font-extrabold tabular-nums leading-none text-[#B45309] dark:text-amber-400">
+                            {item.rating}
+                            <span className="text-[11px] font-bold text-[#7A6448] dark:text-amber-500/80">
+                              /10
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-[13px] font-bold tabular-nums leading-none text-[#7E92A6] dark:text-[#637C96]">
+                            —
+                            <span className="text-[11px] font-semibold opacity-80">/10</span>
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onWatch(item, nextEpisode)}
+                        className="w-[96px] text-center px-1.5 py-0.5 text-[11px] font-bold tabular-nums bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#FBBF24_0%,#D97706_100%)] border border-[#B5720C] dark:border-[#92400E] rounded-xs text-[#2F1D00] dark:text-[#1C0F00] hover:brightness-105 whitespace-nowrap shrink-0"
+                      >
+                        Watch Ep {nextEpisode}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onEdit(item)}
+                        aria-label={`Edit ${item.title}`}
+                        className="w-[58px] inline-flex items-center justify-center gap-1 px-1.5 py-0.5 text-[11px] font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#D9E4F0_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border border-[#8CA2B8] dark:border-[#3E5571] rounded-xs text-[#1E3A56] dark:text-[#D8E6F5] hover:brightness-105 whitespace-nowrap shrink-0"
+                      >
+                        <SlidersHorizontal className="w-3 h-3" />
+                        Edit
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    key={item.anilistId}
+                    className={`px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-[#EAF3FC] dark:hover:bg-[#19283B] transition-colors ${
+                      idx % 2 === 0
+                        ? 'bg-white dark:bg-[#0F1722]'
+                        : 'bg-[#F6FAFE] dark:bg-[#121C2A]'
+                    }`}
+                  >
+                    <div className="flex items-start sm:items-center gap-3.5 min-w-0 flex-1">
+                      <div className="p-0.5 border border-[#8FA8C2] dark:border-[#34506E] bg-white dark:bg-[#090E14] shrink-0">
+                        <AnimePoster
+                          src={item.coverImage}
+                          alt={item.title}
+                          className="w-11 h-15"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-baseline gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => onEdit(item)}
+                            className="text-sm font-bold text-[#004C99] dark:text-[#7CC4FA] hover:underline truncate max-w-md text-left"
+                          >
+                            {item.title}
+                          </button>
+                          {item.titleRomaji && item.titleRomaji !== item.title && (
+                            <span className="text-[11px] text-[#5D738A] dark:text-[#829BB5] truncate max-w-xs hidden sm:inline">
+                              {item.titleRomaji}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#42586E] dark:text-[#9FB6CE]">
+                          <span className="font-bold text-[#1E4770] dark:text-[#D5E6F7]">
+                            {WATCH_STATUS_LABELS[item.watchStatus]}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{item.format || 'TV'}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="uppercase">{item.preferredLang}</span>
+                          {item.malId ? (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <a
+                                href={`https://myanimelist.net/anime/${item.malId}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[#004C99] dark:text-[#7CC4FA] underline"
+                              >
+                                MAL
+                              </a>
+                            </>
+                          ) : null}
+                          {airingLabel && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-bold text-[#1F6B2E] dark:text-emerald-400">
+                                {airingLabel}
+                              </span>
+                            </>
+                          )}
+                          {savedSec >= 5 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-bold tabular-nums text-[#B45309] dark:text-amber-400">
+                                Ep {nextEpisode} at {formatTimestamp(savedSec)}
+                              </span>
+                            </>
+                          )}
+                        </div>
+
+                        {item.notes && (
+                          <p className="mt-1 text-[11px] text-[#556B82] dark:text-[#8FA8C2] line-clamp-1">
+                            {item.notes}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Progress Meter + Fixed-Width Aligned Stepper + Score + Action Buttons */}
+                    <div className="flex flex-wrap sm:flex-nowrap items-center justify-end gap-2.5 shrink-0">
+                      <div className="w-20 hidden xl:block bg-white dark:bg-[#090E14] border border-[#9FB4C9] dark:border-[#34506E] h-2.5 p-[1px] shrink-0">
+                        <div
+                          className="h-full bg-[linear-gradient(180deg,#8EC5FC_0%,#4A89DC_100%)] dark:bg-[linear-gradient(180deg,#60A5FA_0%,#2563EB_100%)]"
+                          style={{ width: `${progressPct}%` }}
+                        />
+                      </div>
+
+                      <div className="flex items-center bg-white dark:bg-[#090E14] border border-[#8CA2B8] dark:border-[#3A5778] shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void onStepEpisode(item.anilistId, Math.max(0, item.currentEpisode - 1))
+                          }
+                          disabled={item.currentEpisode <= 0}
+                          aria-label={`Decrease episode for ${item.title}`}
+                          className="w-6 py-1 text-center text-xs font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#DCE5EF_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border-r border-[#B2C3D4] dark:border-[#3A5778] text-[#24374A] dark:text-[#E6EEF6] disabled:opacity-35"
+                        >
+                          -
+                        </button>
+                        <span className="w-[98px] px-1 text-center text-xs font-bold tabular-nums text-[#1A2430] dark:text-[#E6EEF6] whitespace-nowrap">
                           Ep {item.currentEpisode}
                           {item.totalEpisodes > 0 ? ` / ${item.totalEpisodes}` : ''}
                         </span>
@@ -548,18 +803,47 @@ export function WatchlistView({
                             item.totalEpisodes > 0 && item.currentEpisode >= item.totalEpisodes
                           }
                           aria-label={`Increment episode for ${item.title}`}
-                          className="px-2 py-1 text-xs font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#DCE5EF_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border-l border-[#B2C3D4] dark:border-[#3A5778] text-[#004C99] dark:text-[#7CC4FA] disabled:opacity-35"
+                          className="w-7 py-1 text-center text-xs font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#DCE5EF_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border-l border-[#B2C3D4] dark:border-[#3A5778] text-[#004C99] dark:text-[#7CC4FA] disabled:opacity-35"
                         >
                           +1
                         </button>
                       </div>
-                    </div>
 
-                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onEdit(item)}
+                        title={
+                          item.rating > 0 ? `Score ${item.rating}/10 — click to edit` : 'Click to set score'
+                        }
+                        aria-label={
+                          item.rating > 0
+                            ? `Score ${item.rating} out of 10 for ${item.title}`
+                            : `No score set for ${item.title}, click to edit`
+                        }
+                        className="w-[102px] inline-flex items-baseline justify-between px-2.5 py-1 bg-[#F4F8FC] dark:bg-[#090E14] border border-[#9FB4C9] dark:border-[#34506E] hover:border-[#4A89DC] dark:hover:border-[#7CC4FA] transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <span className="text-[13px] font-bold text-[#4D6C8C] dark:text-[#8FA8C2]">
+                          Score
+                        </span>
+                        {item.rating > 0 ? (
+                          <span className="text-[15px] font-extrabold tabular-nums leading-none text-[#B45309] dark:text-amber-400">
+                            {item.rating}
+                            <span className="text-[13px] font-bold text-[#7A6448] dark:text-amber-500/80">
+                              /10
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-[15px] font-bold tabular-nums leading-none text-[#7E92A6] dark:text-[#637C96]">
+                            —
+                            <span className="text-[13px] font-semibold opacity-80">/10</span>
+                          </span>
+                        )}
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => onWatch(item, nextEpisode)}
-                        className="px-3 py-1.5 text-xs font-bold bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#FBBF24_0%,#D97706_100%)] border border-[#B5720C] dark:border-[#92400E] rounded-xs text-[#2F1D00] dark:text-[#1C0F00] hover:brightness-105 whitespace-nowrap shadow-xs"
+                        className="w-[106px] text-center px-2 py-1.5 text-xs font-bold tabular-nums bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#FBBF24_0%,#D97706_100%)] border border-[#B5720C] dark:border-[#92400E] rounded-xs text-[#2F1D00] dark:text-[#1C0F00] hover:brightness-105 whitespace-nowrap shadow-xs shrink-0"
                       >
                         Watch Ep {nextEpisode}
                       </button>
@@ -567,17 +851,17 @@ export function WatchlistView({
                         type="button"
                         onClick={() => onEdit(item)}
                         aria-label={`Edit ${item.title}`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#D9E4F0_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border border-[#8CA2B8] dark:border-[#3E5571] rounded-xs text-[#1E3A56] dark:text-[#D8E6F5] hover:brightness-105 whitespace-nowrap"
+                        className="w-[64px] inline-flex items-center justify-center gap-1 px-2 py-1.5 text-xs font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#D9E4F0_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border border-[#8CA2B8] dark:border-[#3E5571] rounded-xs text-[#1E3A56] dark:text-[#D8E6F5] hover:brightness-105 whitespace-nowrap shrink-0"
                       >
                         <SlidersHorizontal className="w-3 h-3" />
                         Edit
                       </button>
                     </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </section>
       )}
 
