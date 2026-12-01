@@ -8,13 +8,14 @@ interface MalSyncModalProps {
   open: boolean;
   linkedUsername: string;
   malStatus: MalOAuthStatus;
+  malBackendUnavailable: boolean;
   malConnecting: boolean;
   malSyncing: boolean;
   lastSyncedAt: number | null;
   malSyncError: string | null;
   onClose: () => void;
   onRefreshStatus: () => Promise<void>;
-  onConnectOAuth: () => Promise<void>;
+  onConnectOAuth: (sameTabRedirect?: boolean) => Promise<void>;
   onDisconnectOAuth: () => Promise<void>;
   onReconcileNow: () => Promise<{ pulled: number; pushed: number } | null>;
   onImportEntries: (
@@ -28,6 +29,7 @@ export function MalSyncModal({
   open,
   linkedUsername,
   malStatus,
+  malBackendUnavailable,
   malConnecting,
   malSyncing,
   lastSyncedAt,
@@ -197,7 +199,27 @@ export function MalSyncModal({
 
           {tab === 'oauth' && (
             <div className="space-y-4">
-              {malStatus.connected ? (
+              {malBackendUnavailable ? (
+                <div className="bg-[#FFF7ED] dark:bg-amber-950/30 border border-[#FDBA74] dark:border-amber-700/60 p-4 space-y-2.5 text-xs text-[#9A3412] dark:text-amber-200 leading-relaxed">
+                  <p className="font-bold">
+                    Backend server routes are not active on this host.
+                  </p>
+                  <p>
+                    Two-Way MAL OAuth requires the Node server (<code className="font-mono font-bold">server.ts</code>).
+                    If deploying on Render, use a <strong className="font-semibold">Web Service</strong> (not a Static Site)
+                    with Build Command <code className="font-mono font-bold">npm install && npm run build</code> and Start
+                    Command <code className="font-mono font-bold">npm start</code>.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void onRefreshStatus()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-white dark:bg-[#192330] border border-[#D97706]/50 text-[#9A3412] dark:text-amber-300 rounded-xs"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Retry Server Check
+                  </button>
+                </div>
+              ) : malStatus.connected ? (
                 <div className="bg-[#EEF7F0] dark:bg-[#11241B] border border-[#6EB884] dark:border-[#2F754B] p-4 space-y-3">
                   <div className="flex items-start justify-between gap-3">
                     <div>
@@ -261,14 +283,25 @@ export function MalSyncModal({
                       {copiedUri ? 'Copied' : 'Copy'}
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void onConnectOAuth()}
-                    disabled={malConnecting}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#FBBF24_0%,#D97706_100%)] border border-[#B5720C] text-[#2F1D00] dark:text-[#1C0F00] rounded-xs hover:brightness-105 shadow-xs disabled:opacity-60"
-                  >
-                    {malConnecting ? 'Opening MyAnimeList...' : 'Connect MyAnimeList Account'}
-                  </button>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void onConnectOAuth(false)}
+                      disabled={malConnecting}
+                      className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#FBBF24_0%,#D97706_100%)] border border-[#B5720C] text-[#2F1D00] dark:text-[#1C0F00] rounded-xs hover:brightness-105 shadow-xs disabled:opacity-60"
+                    >
+                      {malConnecting ? 'Opening MyAnimeList...' : 'Connect MyAnimeList Account'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void onConnectOAuth(true)}
+                      disabled={malConnecting}
+                      title="Use if popup login is blocked on your browser or phone"
+                      className="px-3 py-2.5 text-xs font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#D9E4F0_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border border-[#8CA2B8] dark:border-[#3E5571] text-[#1E3A56] dark:text-[#D8E6F5] rounded-xs hover:brightness-105 whitespace-nowrap disabled:opacity-60"
+                    >
+                      Same-Tab Login
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-3">

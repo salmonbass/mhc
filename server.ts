@@ -36,6 +36,7 @@ function loadOrCreateSealKey(): Buffer {
 const SEAL_KEY = loadOrCreateSealKey();
 
 const MAL_COOKIE_NAME = 'kiroku_mal_session';
+const MAL_PKCE_COOKIE_NAME = 'kiroku_mal_pkce';
 
 interface DevaluePayload {
   type?: string;
@@ -78,7 +79,12 @@ interface MalTokenSession {
 interface PendingPkceState {
   codeVerifier: string;
   redirectUri: string;
+  mode: 'popup' | 'redirect';
   createdAt: number;
+}
+
+interface SealedPkceCookie extends PendingPkceState {
+  state: string;
 }
 
 const pendingPkceMap = new Map<string, PendingPkceState>();
@@ -116,7 +122,7 @@ const malAniListCache = createTtlCache<AniListResolvedMedia>(1500);
 const aniembedCheckCache = createTtlCache<Record<string, unknown>>(250);
 const aniembedReleasesCache = createTtlCache<Record<string, unknown>>(30);
 
-function sealSession(payload: MalTokenSession): string {
+function sealObject<T>(payload: T): string {
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', SEAL_KEY, iv);
   const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
@@ -125,7 +131,7 @@ function sealSession(payload: MalTokenSession): string {
   return Buffer.concat([iv, tag, encrypted]).toString('base64url');
 }
 
-function unsealSession(token: string): MalTokenSession | null {
+function unsealObject<T>(token: string): T | null {
   try {
     const raw = Buffer.from(token, 'base64url');
     if (raw.length < 29) return null;
@@ -135,12 +141,20 @@ function unsealSession(token: string): MalTokenSession | null {
     const decipher = crypto.createDecipheriv('aes-256-gcm', SEAL_KEY, iv);
     decipher.setAuthTag(tag);
     const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-    const parsed = JSON.parse(decrypted) as MalTokenSession;
-    if (!parsed || typeof parsed.accessToken !== 'string') return null;
-    return parsed;
+    return JSON.parse(decrypted) as T;
   } catch {
     return null;
   }
+}
+
+function sealSession(payload: MalTokenSession): string {
+  return sealObject(payload);
+}
+
+function unsealSession(token: string): MalTokenSession | null {
+  const parsed = unsealObject<MalTokenSession>(token);
+  if (!parsed || typeof parsed.accessToken !== 'string') return null;
+  return parsed;
 }
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
@@ -156,30 +170,70 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return out;
 }
 
-function setMalSessionCookie(res: express.Response, sealed: string) {
+function appendSetCookie(res: express.Response, cookieLine: string) {
+  const prev = res.getHeader('Set-Cookie');
+  if (!prev) {
+    res.setHeader('Set-Cookie', cookieLine);
+  } else if (Array.isArray(prev)) {
+    res.setHeader('Set-Cookie', [...prev, cookieLine]);
+  } else {
+    res.setHeader('Set-Cookie', [String(prev), cookieLine]);
+  }
+}
+
+function isInsecureLocalRequest(req?: express.Request): boolean {
+  if (!req) return false;
+  const rawHost = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+  const rawProto = (req.get('x-forwarded-proto') || req.protocol || '').split(',')[0].trim().toLowerCase();
+  return rawProto === 'http' && /^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(rawHost);
+}
+
+function setMalSessionCookie(res: express.Response, sealed: string, req?: express.Request) {
+  const localHttp = isInsecureLocalRequest(req);
   const parts = [
     `${MAL_COOKIE_NAME}=${encodeURIComponent(sealed)}`,
     'Path=/',
     'HttpOnly',
-    'Secure',
-    'SameSite=None',
-    'Partitioned',
+    ...(localHttp ? ['SameSite=Lax'] : ['Secure', 'SameSite=None']),
     `Max-Age=${30 * 24 * 60 * 60}`,
   ];
-  res.setHeader('Set-Cookie', parts.join('; '));
+  appendSetCookie(res, parts.join('; '));
 }
 
-function clearMalSessionCookie(res: express.Response) {
+function clearMalSessionCookie(res: express.Response, req?: express.Request) {
+  const localHttp = isInsecureLocalRequest(req);
   const parts = [
     `${MAL_COOKIE_NAME}=`,
     'Path=/',
     'HttpOnly',
-    'Secure',
-    'SameSite=None',
-    'Partitioned',
+    ...(localHttp ? ['SameSite=Lax'] : ['Secure', 'SameSite=None']),
     'Max-Age=0',
   ];
-  res.setHeader('Set-Cookie', parts.join('; '));
+  appendSetCookie(res, parts.join('; '));
+}
+
+function setMalPkceCookie(res: express.Response, sealed: string, req?: express.Request) {
+  const localHttp = isInsecureLocalRequest(req);
+  const parts = [
+    `${MAL_PKCE_COOKIE_NAME}=${encodeURIComponent(sealed)}`,
+    'Path=/',
+    'HttpOnly',
+    ...(localHttp ? ['SameSite=Lax'] : ['Secure', 'SameSite=None']),
+    'Max-Age=900',
+  ];
+  appendSetCookie(res, parts.join('; '));
+}
+
+function clearMalPkceCookie(res: express.Response, req?: express.Request) {
+  const localHttp = isInsecureLocalRequest(req);
+  const parts = [
+    `${MAL_PKCE_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    ...(localHttp ? ['SameSite=Lax'] : ['Secure', 'SameSite=None']),
+    'Max-Age=0',
+  ];
+  appendSetCookie(res, parts.join('; '));
 }
 
 function extractMalSession(req: express.Request): { session: MalTokenSession | null; viaCookie: boolean } {
@@ -197,13 +251,19 @@ function extractMalSession(req: express.Request): { session: MalTokenSession | n
   return { session: null, viaCookie: false };
 }
 
+function normalizeHostName(rawHost: string): string {
+  const first = rawHost.split(',')[0].trim().toLowerCase();
+  return first.replace(/:(80|443)$/, '');
+}
+
 function verifySameOriginMutation(req: express.Request): boolean {
   const origin = req.get('origin');
-  const host = req.get('x-forwarded-host') || req.get('host');
-  if (origin && host) {
+  const rawHost = req.get('x-forwarded-host') || req.get('host');
+  if (origin && rawHost) {
     try {
-      const originHost = new URL(origin).host;
-      if (originHost !== host) return false;
+      const originHost = normalizeHostName(new URL(origin).host);
+      const reqHost = normalizeHostName(rawHost);
+      if (originHost !== reqHost) return false;
       return true;
     } catch {
       return false;
@@ -213,13 +273,43 @@ function verifySameOriginMutation(req: express.Request): boolean {
   return xrw === 'Kiroku' || xrw === 'MHC';
 }
 
+function normalizeBaseUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  if (!trimmed || trimmed.includes('MY_APP_URL')) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
 function getMalRedirectUri(req: express.Request): string {
-  const envUrl = (process.env.APP_URL || '').trim();
-  const baseUrl =
-    envUrl && !envUrl.includes('MY_APP_URL')
-      ? envUrl.replace(/\/+$/, '')
-      : `${req.get('x-forwarded-proto') || req.protocol}://${req.get('x-forwarded-host') || req.get('host')}`;
-  return `${baseUrl}/auth/mal/callback`;
+  const rawHost = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+  const rawProto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim().toLowerCase();
+  const isLocal = /^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(rawHost);
+  const reqProto = isLocal ? (rawProto === 'https' ? 'https' : 'http') : 'https';
+  const reqBase = rawHost ? `${reqProto}://${rawHost.replace(/:(80|443)$/, '')}` : '';
+
+  const envBase = normalizeBaseUrl(process.env.APP_URL || '');
+  const renderBase = normalizeBaseUrl(process.env.RENDER_EXTERNAL_URL || '');
+
+  // If APP_URL is configured and matches this deployment (or request host is internal/unavailable), honor APP_URL.
+  // If hosted on Render / custom domain while APP_URL still points elsewhere (e.g. copied .run.app URL), prefer live reqBase.
+  let chosenBase = '';
+  if (envBase) {
+    try {
+      const envHost = new URL(envBase).hostname.toLowerCase();
+      const liveHost = rawHost.split(':')[0].toLowerCase();
+      if (!liveHost || isLocal || envHost === liveHost || (envHost.endsWith('.run.app') && liveHost.endsWith('.run.app'))) {
+        chosenBase = envBase;
+      } else {
+        chosenBase = reqBase || envBase;
+      }
+    } catch {
+      chosenBase = reqBase || renderBase;
+    }
+  } else {
+    chosenBase = reqBase || renderBase;
+  }
+
+  return `${chosenBase.replace(/\/+$/, '')}/auth/mal/callback`;
 }
 
 async function refreshMalToken(
@@ -419,6 +509,7 @@ async function resolveMalIdsViaAniList(malIds: number[]): Promise<Map<number, An
 }
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '2mb' }));
 
 // --- MyAnimeList OAuth 2.0 (PKCE) & Two-Way Sync Routes ---
@@ -452,7 +543,15 @@ app.get('/api/mal/oauth/url', (req, res) => {
   const state = crypto.randomBytes(16).toString('hex');
   // MAL PKCE uses plain code_challenge (43-128 chars from unreserved set)
   const codeVerifier = crypto.randomBytes(48).toString('base64url');
-  pendingPkceMap.set(state, { codeVerifier, redirectUri, createdAt: Date.now() });
+  const mode: 'popup' | 'redirect' = req.query.mode === 'redirect' ? 'redirect' : 'popup';
+  const pkceEntry: PendingPkceState = {
+    codeVerifier,
+    redirectUri,
+    mode,
+    createdAt: Date.now(),
+  };
+  pendingPkceMap.set(state, pkceEntry);
+  setMalPkceCookie(res, sealObject<SealedPkceCookie>({ ...pkceEntry, state }), req);
 
   const params = new URLSearchParams({
     response_type: 'code',
@@ -476,6 +575,25 @@ async function handleMalOAuthCallback(req: express.Request, res: express.Respons
   const oauthError = String(req.query.error || '');
   const oauthErrorDesc = String(req.query.error_description || req.query.message || '');
 
+  let pkce = pendingPkceMap.get(state);
+  pendingPkceMap.delete(state);
+  if (!pkce && state) {
+    const cookies = parseCookies(req.get('cookie'));
+    if (cookies[MAL_PKCE_COOKIE_NAME]) {
+      const fromCookie = unsealObject<SealedPkceCookie>(cookies[MAL_PKCE_COOKIE_NAME]);
+      if (
+        fromCookie &&
+        fromCookie.state === state &&
+        typeof fromCookie.codeVerifier === 'string' &&
+        Date.now() - Number(fromCookie.createdAt || 0) < 15 * 60 * 1000
+      ) {
+        pkce = fromCookie;
+      }
+    }
+  }
+  clearMalPkceCookie(res, req);
+  const flowMode: 'popup' | 'redirect' = pkce?.mode === 'redirect' ? 'redirect' : 'popup';
+
   const sendPopupResult = (payload: Record<string, unknown>) => {
     const safeJson = JSON.stringify(payload)
       .replace(/</g, '\\u003c')
@@ -484,7 +602,7 @@ async function handleMalOAuthCallback(req: express.Request, res: express.Respons
       .replace(/\u2029/g, '\\u2029');
     const isOk = payload.type === 'MAL_OAUTH_SUCCESS';
     const rawMsg = isOk
-      ? 'MyAnimeList connected. Closing window...'
+      ? 'MyAnimeList connected. Returning to MHC...'
       : String(payload.error || 'Authorization failed. You may close this window.');
     const safeMsg = rawMsg
       .replace(/&/g, '&amp;')
@@ -494,17 +612,24 @@ async function handleMalOAuthCallback(req: express.Request, res: express.Respons
     res.send(`<!doctype html>
 <html>
   <body style="background:#0b0d12;color:#f4f5f7;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
-    <div style="text-align:center;padding:24px;max-width:420px;">
-      <p id="msg" style="margin:0 0 14px;font-size:14px;line-height:1.5;">${safeMsg}</p>
-      <button type="button" onclick="window.close()" style="padding:8px 16px;background:#263547;color:#f4f5f7;border:1px solid #4982B8;cursor:pointer;font-weight:bold;font-size:12px;">Close Window</button>
+    <div style="text-align:center;padding:24px;max-width:440px;">
+      <p id="msg" style="margin:0 0 16px;font-size:14px;line-height:1.5;">${safeMsg}</p>
+      <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+        <button type="button" onclick="window.close()" style="padding:8px 16px;background:#263547;color:#f4f5f7;border:1px solid #4982B8;cursor:pointer;font-weight:bold;font-size:12px;">Close Window</button>
+        <a href="/" style="padding:8px 16px;background:#F6A623;color:#2F1D00;border:1px solid #B5720C;text-decoration:none;font-weight:bold;font-size:12px;">Return to MHC</a>
+      </div>
     </div>
     <script>
       (function() {
         var payload = ${safeJson};
+        var flowMode = ${JSON.stringify(flowMode)};
         try {
-          if (window.opener) {
-            window.opener.postMessage(payload, '*');
+          if (payload.type === 'MAL_OAUTH_SUCCESS' && payload.sessionToken) {
+            localStorage.setItem('mhc_mal_session_v1', String(payload.sessionToken));
           }
+        } catch (e) {}
+        try {
+          localStorage.setItem('mhc_mal_oauth_result_v1', JSON.stringify({ payload: payload, ts: Date.now() }));
         } catch (e) {}
         try {
           if (typeof BroadcastChannel !== 'undefined') {
@@ -514,11 +639,16 @@ async function handleMalOAuthCallback(req: express.Request, res: express.Respons
           }
         } catch (e) {}
         try {
-          localStorage.setItem('mhc_mal_oauth_result_v1', JSON.stringify({ payload: payload, ts: Date.now() }));
-          localStorage.removeItem('mhc_mal_oauth_result_v1');
+          if (window.opener && !window.opener.closed) {
+            window.opener.postMessage(payload, '*');
+          }
         } catch (e) {}
         if (${isOk ? 'true' : 'false'}) {
-          setTimeout(function() { window.close(); }, 350);
+          if (flowMode === 'redirect' && !window.opener) {
+            setTimeout(function() { window.location.replace('/'); }, 250);
+          } else {
+            setTimeout(function() { window.close(); }, 350);
+          }
         }
       })();
     </script>
@@ -532,8 +662,6 @@ async function handleMalOAuthCallback(req: express.Request, res: express.Respons
     return;
   }
 
-  const pkce = pendingPkceMap.get(state);
-  pendingPkceMap.delete(state);
   if (!pkce) {
     sendPopupResult({ type: 'MAL_OAUTH_ERROR', error: 'Expired or invalid OAuth state. Please try connecting again.' });
     return;
@@ -602,7 +730,7 @@ async function handleMalOAuthCallback(req: express.Request, res: express.Respons
     };
 
     const sealed = sealSession(session);
-    setMalSessionCookie(res, sealed);
+    setMalSessionCookie(res, sealed, req);
     sendPopupResult({
       type: 'MAL_OAUTH_SUCCESS',
       username: session.username,
@@ -623,7 +751,7 @@ app.post('/api/mal/oauth/disconnect', (req, res) => {
     res.status(403).json({ error: 'Forbidden origin.' });
     return;
   }
-  clearMalSessionCookie(res);
+  clearMalSessionCookie(res, req);
   res.json({ disconnected: true });
 });
 

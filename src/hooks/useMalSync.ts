@@ -81,6 +81,7 @@ export function useMalSync({
     redirectUri: '',
   });
   const [statusLoaded, setStatusLoaded] = useState(false);
+  const [backendUnavailable, setBackendUnavailable] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
@@ -89,6 +90,7 @@ export function useMalSync({
   // Persisted sealed token for third-party-cookie-blocked iframes & page reloads
   const sessionTokenRef = useRef<string | null>(readStoredMalSessionToken());
   const lastAutoSyncRef = useRef<number>(0);
+  const popupWatchTimerRef = useRef<number | null>(null);
   const reconcileInFlightRef = useRef<Promise<{ pulled: number; pushed: number } | null> | null>(
     null
   );
@@ -100,6 +102,11 @@ export function useMalSync({
   }, []);
 
   const authHeaders = useCallback((): Record<string, string> => {
+    // Refresh from storage in case callback wrote directly to same-origin localStorage
+    const latest = readStoredMalSessionToken();
+    if (latest && latest !== sessionTokenRef.current) {
+      sessionTokenRef.current = latest;
+    }
     const headers: Record<string, string> = {
       'X-Requested-With': 'MHC',
     };
@@ -115,16 +122,19 @@ export function useMalSync({
         credentials: 'include',
         headers: authHeaders(),
       });
-      if (res.ok) {
-        const data = (await res.json()) as MalOAuthStatus;
-        if (!data.connected && sessionTokenRef.current) {
-          // Stored opaque token was rejected or expired on server
-          setSessionToken(null);
-        }
-        setStatus(data);
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!res.ok || !contentType.includes('application/json')) {
+        setBackendUnavailable(true);
+        return;
       }
+      const data = (await res.json()) as MalOAuthStatus;
+      setBackendUnavailable(false);
+      if (!data.connected && sessionTokenRef.current) {
+        setSessionToken(null);
+      }
+      setStatus(data);
     } catch {
-      // Ignore transient network errors
+      setBackendUnavailable(true);
     } finally {
       setStatusLoaded(true);
     }
@@ -133,6 +143,14 @@ export function useMalSync({
   useEffect(() => {
     void refreshStatus();
   }, [refreshStatus]);
+
+  useEffect(() => {
+    return () => {
+      if (popupWatchTimerRef.current !== null) {
+        window.clearInterval(popupWatchTimerRef.current);
+      }
+    };
+  }, []);
 
   const pushEntryToMal = useCallback(
     async (entry: WatchlistEntry): Promise<boolean> => {
@@ -348,15 +366,18 @@ export function useMalSync({
     ]
   );
 
-  // Listen for OAuth popup completion via postMessage, BroadcastChannel, and storage events
-  useEffect(() => {
-    const handleOAuthPayload = (payload: {
+  const applyOAuthPayload = useCallback(
+    (payload: {
       type?: string;
       username?: string;
       sessionToken?: string;
       error?: string;
     }) => {
       if (payload?.type === 'MAL_OAUTH_SUCCESS') {
+        if (popupWatchTimerRef.current !== null) {
+          window.clearInterval(popupWatchTimerRef.current);
+          popupWatchTimerRef.current = null;
+        }
         if (payload.sessionToken) {
           setSessionToken(payload.sessionToken);
         }
@@ -371,21 +392,59 @@ export function useMalSync({
           void onSaveUsername(payload.username);
         }
       } else if (payload?.type === 'MAL_OAUTH_ERROR') {
+        if (popupWatchTimerRef.current !== null) {
+          window.clearInterval(popupWatchTimerRef.current);
+          popupWatchTimerRef.current = null;
+        }
         setConnecting(false);
         setSyncError(payload.error || 'MyAnimeList authorization failed.');
       }
-    };
+    },
+    [onSaveUsername, setSessionToken]
+  );
+
+  const consumeStoredOAuthResult = useCallback(() => {
+    try {
+      const raw = window.localStorage.getItem(MAL_OAUTH_STORAGE_EVENT_KEY);
+      if (!raw) return false;
+      window.localStorage.removeItem(MAL_OAUTH_STORAGE_EVENT_KEY);
+      const parsed = JSON.parse(raw) as {
+        ts?: number;
+        payload?: {
+          type?: string;
+          username?: string;
+          sessionToken?: string;
+          error?: string;
+        };
+      };
+      if (
+        parsed?.payload &&
+        (!parsed.ts || Date.now() - parsed.ts < 2 * 60 * 1000)
+      ) {
+        applyOAuthPayload(parsed.payload);
+        return true;
+      }
+    } catch {
+      // Ignore storage failures
+    }
+    return false;
+  }, [applyOAuthPayload]);
+
+  // Listen for OAuth popup completion via postMessage, BroadcastChannel, and storage events
+  useEffect(() => {
+    consumeStoredOAuthResult();
 
     const handleMessage = (event: MessageEvent) => {
       const origin = event.origin;
       const allowed =
         origin === window.location.origin ||
         /^https:\/\/[a-z0-9-]+\.run\.app$/i.test(origin) ||
+        /^https:\/\/[a-z0-9-]+\.onrender\.com$/i.test(origin) ||
         /^http:\/\/localhost(:\d+)?$/i.test(origin);
       if (!allowed) {
         return;
       }
-      handleOAuthPayload(
+      applyOAuthPayload(
         event.data as {
           type?: string;
           username?: string;
@@ -397,20 +456,13 @@ export function useMalSync({
 
     const handleStorage = (event: StorageEvent) => {
       if (event.key !== MAL_OAUTH_STORAGE_EVENT_KEY || !event.newValue) return;
-      try {
-        const parsed = JSON.parse(event.newValue) as {
-          payload?: {
-            type?: string;
-            username?: string;
-            sessionToken?: string;
-            error?: string;
-          };
-        };
-        if (parsed?.payload) {
-          handleOAuthPayload(parsed.payload);
-        }
-      } catch {
-        // Ignore malformed storage message
+      consumeStoredOAuthResult();
+    };
+
+    const handleResumeCheck = () => {
+      if (consumeStoredOAuthResult()) return;
+      if (connecting) {
+        void refreshStatus();
       }
     };
 
@@ -419,7 +471,7 @@ export function useMalSync({
       if (typeof BroadcastChannel !== 'undefined') {
         channel = new BroadcastChannel('mhc_mal_oauth');
         channel.onmessage = (event) => {
-          handleOAuthPayload(
+          applyOAuthPayload(
             event.data as {
               type?: string;
               username?: string;
@@ -435,12 +487,14 @@ export function useMalSync({
 
     window.addEventListener('message', handleMessage);
     window.addEventListener('storage', handleStorage);
+    window.addEventListener('focus', handleResumeCheck);
     return () => {
       window.removeEventListener('message', handleMessage);
       window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('focus', handleResumeCheck);
       if (channel) channel.close();
     };
-  }, [onSaveUsername, setSessionToken]);
+  }, [applyOAuthPayload, connecting, consumeStoredOAuthResult, refreshStatus]);
 
   // Auto-reconcile when MAL becomes connected (after watchlist is ready) or user returns to tab
   useEffect(() => {
@@ -458,58 +512,106 @@ export function useMalSync({
     return () => window.removeEventListener('focus', onFocus);
   }, [readyForSync, reconcileWithMal, status.connected]);
 
-  const connectWithOAuth = useCallback(async () => {
-    setSyncError(null);
-    setConnecting(true);
+  const connectWithOAuth = useCallback(
+    async (sameTabRedirect = false) => {
+      setSyncError(null);
+      setConnecting(true);
 
-    // Open blank popup synchronously inside the click gesture so Safari/Chrome never block it
-    const popup = window.open(
-      'about:blank',
-      'mal_oauth_popup',
-      'width=600,height=720,scrollbars=yes,resizable=yes'
-    );
-    if (!popup) {
-      setConnecting(false);
-      setSyncError('Popup blocked by browser. Please allow popups for this site and retry.');
-      return;
-    }
-
-    try {
-      popup.document.write(
-        '<!doctype html><html><body style="background:#0b0d12;color:#f4f5f7;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><p>Connecting to MyAnimeList...</p></body></html>'
-      );
-      popup.document.close();
-    } catch {
-      // Ignore cross-origin document access errors
-    }
-
-    try {
-      const res = await fetch('/api/mal/oauth/url', {
-        credentials: 'include',
-        headers: authHeaders(),
-      });
-      const data = (await res.json()) as {
-        url?: string;
-        configured?: boolean;
-        redirectUri?: string;
-        error?: string;
-      };
-
-      if (!res.ok || !data.url) {
-        popup.close();
-        setConnecting(false);
-        setSyncError(data.error || 'MAL OAuth is not configured on the server.');
+      if (sameTabRedirect) {
+        try {
+          const res = await fetch('/api/mal/oauth/url?mode=redirect', {
+            credentials: 'include',
+            headers: authHeaders(),
+          });
+          const data = (await res.json()) as { url?: string; error?: string };
+          if (!res.ok || !data.url) {
+            setConnecting(false);
+            setSyncError(data.error || 'MAL OAuth is not configured on the server.');
+            return;
+          }
+          window.location.href = data.url;
+        } catch {
+          setConnecting(false);
+          setSyncError('Failed to start MyAnimeList authorization.');
+        }
         return;
       }
 
-      popup.location.href = data.url;
-      setConnecting(false);
-    } catch {
-      popup.close();
-      setConnecting(false);
-      setSyncError('Failed to start MyAnimeList authorization.');
-    }
-  }, [authHeaders]);
+      // Open blank popup synchronously inside the click gesture so Safari/Chrome never block it
+      const popup = window.open(
+        'about:blank',
+        'mal_oauth_popup',
+        'width=600,height=720,scrollbars=yes,resizable=yes'
+      );
+      if (!popup) {
+        setConnecting(false);
+        setSyncError('Popup blocked by browser. Use "Same-Tab Login" below or allow popups.');
+        return;
+      }
+
+      try {
+        popup.document.write(
+          '<!doctype html><html><body style="background:#0b0d12;color:#f4f5f7;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><p>Connecting to MyAnimeList...</p></body></html>'
+        );
+        popup.document.close();
+      } catch {
+        // Ignore cross-origin document access errors
+      }
+
+      try {
+        const res = await fetch('/api/mal/oauth/url?mode=popup', {
+          credentials: 'include',
+          headers: authHeaders(),
+        });
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (!contentType.includes('application/json')) {
+          popup.close();
+          setConnecting(false);
+          setBackendUnavailable(true);
+          setSyncError('Backend API server is not reachable. Deploy as a Node Web Service running server.ts.');
+          return;
+        }
+        const data = (await res.json()) as {
+          url?: string;
+          configured?: boolean;
+          redirectUri?: string;
+          error?: string;
+        };
+
+        if (!res.ok || !data.url) {
+          popup.close();
+          setConnecting(false);
+          setSyncError(data.error || 'MAL OAuth is not configured on the server.');
+          return;
+        }
+
+        popup.location.href = data.url;
+
+        if (popupWatchTimerRef.current !== null) {
+          window.clearInterval(popupWatchTimerRef.current);
+        }
+        let ticks = 0;
+        popupWatchTimerRef.current = window.setInterval(() => {
+          ticks += 1;
+          if (ticks > 360 || popup.closed) {
+            if (popupWatchTimerRef.current !== null) {
+              window.clearInterval(popupWatchTimerRef.current);
+              popupWatchTimerRef.current = null;
+            }
+            setConnecting(false);
+            if (!consumeStoredOAuthResult()) {
+              void refreshStatus();
+            }
+          }
+        }, 500);
+      } catch {
+        popup.close();
+        setConnecting(false);
+        setSyncError('Failed to start MyAnimeList authorization.');
+      }
+    },
+    [authHeaders, consumeStoredOAuthResult, refreshStatus]
+  );
 
   const disconnectOAuth = useCallback(async () => {
     setSessionToken(null);
@@ -527,6 +629,7 @@ export function useMalSync({
   return {
     malStatus: status,
     malStatusLoaded: statusLoaded,
+    malBackendUnavailable: backendUnavailable,
     malConnecting: connecting,
     malSyncing: syncing,
     lastSyncedAt,

@@ -61,6 +61,7 @@ export default function App() {
 
   const {
     malStatus,
+    malBackendUnavailable,
     malConnecting,
     malSyncing,
     lastSyncedAt,
@@ -729,6 +730,7 @@ export default function App() {
         open={malModalOpen}
         linkedUsername={malStatus.username || preferences.malUsername || ''}
         malStatus={malStatus}
+        malBackendUnavailable={malBackendUnavailable}
         malConnecting={malConnecting}
         malSyncing={malSyncing}
         lastSyncedAt={lastSyncedAt}
