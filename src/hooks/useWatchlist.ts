@@ -63,6 +63,7 @@ export function useWatchlist() {
   const [toastError, setToastError] = useState<string | null>(null);
   const migratedUidRef = useRef<string | null>(null);
   const lastCloudProgressSyncRef = useRef<Record<number, { timeMs: number; sec: number; ep: number }>>({});
+  const lastLocalProgressSyncRef = useRef<Record<number, { timeMs: number; sec: number; ep: number }>>({});
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
@@ -410,7 +411,6 @@ export function useWatchlist() {
       if (cleanSec < 5) {
         clearEpisodeProgressLocal(anilistId, cleanEp);
       } else {
-        recordRecentlyWatched(anilistId, cleanEp);
         saveEpisodeProgressLocal({
           anilistId,
           episode: cleanEp,
@@ -421,11 +421,28 @@ export function useWatchlist() {
       }
 
       const existing = entryMap.get(anilistId);
-      if (!existing) return;
-
       const resumeEpVal = cleanSec >= 5 ? cleanEp : 0;
       const resumeSecVal = cleanSec >= 5 ? cleanSec : 0;
       const resumeDurVal = cleanSec >= 5 ? cleanDur : 0;
+
+      const throttleMap = user ? lastCloudProgressSyncRef.current : lastLocalProgressSyncRef.current;
+      const last = throttleMap[anilistId];
+      const elapsed = last ? now - last.timeMs : Infinity;
+      const unchanged = last && last.ep === resumeEpVal && Math.abs(last.sec - resumeSecVal) < 2;
+      if (unchanged) return;
+      if (!flushNow && elapsed < 25000) return;
+
+      throttleMap[anilistId] = {
+        timeMs: now,
+        sec: resumeSecVal,
+        ep: resumeEpVal,
+      };
+
+      if (cleanSec >= 5) {
+        recordRecentlyWatched(anilistId, cleanEp);
+      }
+
+      if (!existing) return;
 
       if (!user) {
         setEntries((prev) => {
@@ -445,18 +462,6 @@ export function useWatchlist() {
         });
         return;
       }
-
-      const last = lastCloudProgressSyncRef.current[anilistId];
-      const elapsed = last ? now - last.timeMs : Infinity;
-      const unchanged = last && last.ep === resumeEpVal && Math.abs(last.sec - resumeSecVal) < 2;
-      if (unchanged) return;
-      if (!flushNow && elapsed < 25000) return;
-
-      lastCloudProgressSyncRef.current[anilistId] = {
-        timeMs: now,
-        sec: resumeSecVal,
-        ep: resumeEpVal,
-      };
 
       const path = `users/${user.uid}/watchlist/${anilistId}`;
       const docRef = doc(db, `users/${user.uid}/watchlist`, String(anilistId));
@@ -650,6 +655,8 @@ export function useWatchlist() {
     }
   }, []);
 
+  const clearToastError = useCallback(() => setToastError(null), []);
+
   return {
     user,
     authReady,
@@ -659,7 +666,7 @@ export function useWatchlist() {
     entryMap,
     preferences,
     toastError,
-    clearToastError: () => setToastError(null),
+    clearToastError,
     upsertEntry,
     trackMedia,
     updateEpisodeProgress,

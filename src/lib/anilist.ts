@@ -45,7 +45,22 @@ const MEDIA_FIELDS = `
 `;
 
 const memoryCache = new Map<string, { data: unknown; expiresAt: number }>();
+const inFlightRequests = new Map<string, Promise<unknown>>();
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 200;
+
+function setBoundedCache<T>(
+  cache: Map<string, { data: T; expiresAt: number }>,
+  key: string,
+  data: T,
+  ttlMs: number
+) {
+  if (cache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cache.set(key, { data, expiresAt: Date.now() + ttlMs });
+}
 
 async function queryAniList<T>(
   query: string,
@@ -57,42 +72,57 @@ async function queryAniList<T>(
     if (cached && cached.expiresAt > Date.now()) {
       return cached.data as T;
     }
+    const existingFlight = inFlightRequests.get(cacheKey);
+    if (existingFlight) {
+      return existingFlight as Promise<T>;
+    }
   }
 
-  const response = await fetch(ANILIST_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({ query, variables }),
-  });
+  const run = (async () => {
+    const response = await fetch(ANILIST_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ query, variables }),
+    });
 
-  if (!response.ok) {
-    throw new Error(`AniList API request failed (${response.status})`);
-  }
+    if (!response.ok) {
+      throw new Error(`AniList API request failed (${response.status})`);
+    }
 
-  const json = (await response.json()) as {
-    data?: T;
-    errors?: Array<{ message: string }>;
-  };
+    const json = (await response.json()) as {
+      data?: T;
+      errors?: Array<{ message: string }>;
+    };
 
-  if (json.errors && json.errors.length > 0) {
-    throw new Error(json.errors[0].message || 'AniList query returned an error');
-  }
+    if (json.errors && json.errors.length > 0) {
+      throw new Error(json.errors[0].message || 'AniList query returned an error');
+    }
 
-  if (!json.data) {
-    throw new Error('AniList returned empty response');
-  }
+    if (!json.data) {
+      throw new Error('AniList returned empty response');
+    }
+
+    if (cacheKey) {
+      setBoundedCache(memoryCache, cacheKey, json.data, CACHE_TTL_MS);
+    }
+
+    return json.data;
+  })();
 
   if (cacheKey) {
-    memoryCache.set(cacheKey, {
-      data: json.data,
-      expiresAt: Date.now() + CACHE_TTL_MS,
-    });
+    inFlightRequests.set(cacheKey, run);
   }
 
-  return json.data;
+  try {
+    return await run;
+  } finally {
+    if (cacheKey) {
+      inFlightRequests.delete(cacheKey);
+    }
+  }
 }
 
 export async function searchAnime(search: string, page = 1, perPage = 24): Promise<AniListMedia[]> {
@@ -134,62 +164,85 @@ export interface AniEmbedReleaseItem extends AniListMedia {
 }
 
 export async function fetchAniEmbedReleases(page = 1): Promise<AniEmbedReleaseItem[]> {
-  const response = await fetch(`/api/aniembed/releases?page=${page}`);
-  if (!response.ok) {
-    throw new Error(`AniEmbed releases failed (${response.status})`);
+  const cacheKey = `aniembed:releases:${page}`;
+  const cached = memoryCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data as AniEmbedReleaseItem[];
   }
 
-  const json = (await response.json()) as {
-    results?: Array<{
-      id: number;
-      idMal?: number | null;
-      episode: number;
-      episodes: number | null;
-      titleRomaji: string;
-      titleEnglish: string | null;
-      coverImage: {
-        extraLarge?: string | null;
-        large?: string | null;
-        medium?: string | null;
-        color?: string | null;
-      };
-      format: string | null;
-      meanScore: number | null;
-      genres: string[];
-    }>;
-  };
+  const existingFlight = inFlightRequests.get(cacheKey);
+  if (existingFlight) {
+    return existingFlight as Promise<AniEmbedReleaseItem[]>;
+  }
 
-  return (json.results || []).map((item) => ({
-    id: item.id,
-    idMal: item.idMal ?? null,
-    latestEpisode: Math.max(1, item.episode),
-    title: {
-      romaji: item.titleRomaji || `Anime #${item.id}`,
-      english: item.titleEnglish,
-      native: null,
-    },
-    coverImage: {
-      extraLarge: item.coverImage?.extraLarge || null,
-      large: item.coverImage?.large || null,
-      medium: item.coverImage?.medium || null,
-      color: item.coverImage?.color || null,
-    },
-    bannerImage: null,
-    format: item.format || 'TV',
-    status: 'RELEASING',
-    episodes: item.episodes,
-    duration: null,
-    season: null,
-    seasonYear: null,
-    averageScore: item.meanScore,
-    genres: item.genres || [],
-    description: null,
-    nextAiringEpisode: {
-      episode: item.episode + 1,
-      airingAt: 0,
-      timeUntilAiring: 0,
-    },
-  }));
+  const run = (async () => {
+    const response = await fetch(`/api/aniembed/releases?page=${page}`);
+    if (!response.ok) {
+      throw new Error(`AniEmbed releases failed (${response.status})`);
+    }
+
+    const json = (await response.json()) as {
+      results?: Array<{
+        id: number;
+        idMal?: number | null;
+        episode: number;
+        episodes: number | null;
+        titleRomaji: string;
+        titleEnglish: string | null;
+        coverImage: {
+          extraLarge?: string | null;
+          large?: string | null;
+          medium?: string | null;
+          color?: string | null;
+        };
+        format: string | null;
+        meanScore: number | null;
+        genres: string[];
+      }>;
+    };
+
+    const mapped = (json.results || []).map((item) => ({
+      id: item.id,
+      idMal: item.idMal ?? null,
+      latestEpisode: Math.max(1, item.episode),
+      title: {
+        romaji: item.titleRomaji || `Anime #${item.id}`,
+        english: item.titleEnglish,
+        native: null,
+      },
+      coverImage: {
+        extraLarge: item.coverImage?.extraLarge || null,
+        large: item.coverImage?.large || null,
+        medium: item.coverImage?.medium || null,
+        color: item.coverImage?.color || null,
+      },
+      bannerImage: null,
+      format: item.format || 'TV',
+      status: 'RELEASING',
+      episodes: item.episodes,
+      duration: null,
+      season: null,
+      seasonYear: null,
+      averageScore: item.meanScore,
+      genres: item.genres || [],
+      description: null,
+      nextAiringEpisode: {
+        episode: item.episode + 1,
+        airingAt: 0,
+        timeUntilAiring: 0,
+      },
+    }));
+
+    setBoundedCache(memoryCache, cacheKey, mapped, 60_000);
+    return mapped;
+  })();
+
+  inFlightRequests.set(cacheKey, run);
+  try {
+    return await run;
+  } finally {
+    inFlightRequests.delete(cacheKey);
+  }
 }
 
 export const ANILIST_GENRES = [
@@ -524,13 +577,37 @@ export async function checkAniEmbedAvailability(
   anilistId: number,
   episode: number
 ): Promise<AniEmbedCheckResult> {
-  const response = await fetch(
-    `/api/aniembed/check?id=${encodeURIComponent(anilistId)}&ep=${encodeURIComponent(episode)}`
-  );
-  if (!response.ok) {
-    throw new Error(`Probe failed (${response.status})`);
+  const cacheKey = `aniembed:check:${anilistId}:${episode}`;
+  const cached = memoryCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data as AniEmbedCheckResult;
   }
-  return (await response.json()) as AniEmbedCheckResult;
+
+  const existingFlight = inFlightRequests.get(cacheKey);
+  if (existingFlight) {
+    return existingFlight as Promise<AniEmbedCheckResult>;
+  }
+
+  const run = (async () => {
+    const response = await fetch(
+      `/api/aniembed/check?id=${encodeURIComponent(anilistId)}&ep=${encodeURIComponent(episode)}`
+    );
+    if (!response.ok) {
+      throw new Error(`Probe failed (${response.status})`);
+    }
+    const result = (await response.json()) as AniEmbedCheckResult;
+    if (!result.probeFallback) {
+      setBoundedCache(memoryCache, cacheKey, result, 3 * 60 * 1000);
+    }
+    return result;
+  })();
+
+  inFlightRequests.set(cacheKey, run);
+  try {
+    return await run;
+  } finally {
+    inFlightRequests.delete(cacheKey);
+  }
 }
 
 export interface MalSyncResponse {

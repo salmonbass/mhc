@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Film } from 'lucide-react';
 
 interface AnimePosterProps {
@@ -9,6 +9,10 @@ interface AnimePosterProps {
 
 export function AnimePoster({ src, alt, className = '' }: AnimePosterProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (!src || failed) {
     return (
@@ -26,6 +30,8 @@ export function AnimePoster({ src, alt, className = '' }: AnimePosterProps) {
     <img
       src={src}
       alt={alt}
+      loading="lazy"
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={`object-cover bg-[#121620] ${className}`}

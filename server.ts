@@ -68,6 +68,32 @@ function prunePendingPkce() {
   }
 }
 
+function createTtlCache<T>(maxSize = 250) {
+  const store = new Map<string, { value: T; expiresAt: number }>();
+  return {
+    get(key: string): T | undefined {
+      const hit = store.get(key);
+      if (!hit) return undefined;
+      if (hit.expiresAt <= Date.now()) {
+        store.delete(key);
+        return undefined;
+      }
+      return hit.value;
+    },
+    set(key: string, value: T, ttlMs: number): void {
+      if (store.size >= maxSize) {
+        const oldest = store.keys().next().value;
+        if (oldest !== undefined) store.delete(oldest);
+      }
+      store.set(key, { value, expiresAt: Date.now() + ttlMs });
+    },
+  };
+}
+
+const malAniListCache = createTtlCache<AniListResolvedMedia>(1500);
+const aniembedCheckCache = createTtlCache<Record<string, unknown>>(250);
+const aniembedReleasesCache = createTtlCache<Record<string, unknown>>(30);
+
 function sealSession(payload: MalTokenSession): string {
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', SEAL_KEY, iv);
@@ -288,6 +314,20 @@ function mapMalStringStatus(status: string | undefined): string {
 async function resolveMalIdsViaAniList(malIds: number[]): Promise<Map<number, AniListResolvedMedia>> {
   const map = new Map<number, AniListResolvedMedia>();
   const unique = Array.from(new Set(malIds.filter((id) => Number.isInteger(id) && id > 0)));
+  const missing: number[] = [];
+
+  for (const malId of unique) {
+    const cached = malAniListCache.get(String(malId));
+    if (cached) {
+      map.set(malId, cached);
+    } else {
+      missing.push(malId);
+    }
+  }
+
+  if (missing.length === 0) {
+    return map;
+  }
 
   const query = `
     query ResolveMalBatch($ids: [Int]) {
@@ -308,8 +348,8 @@ async function resolveMalIdsViaAniList(malIds: number[]): Promise<Map<number, An
     }
   `;
 
-  for (let i = 0; i < unique.length; i += 50) {
-    const chunk = unique.slice(i, i + 50);
+  for (let i = 0; i < missing.length; i += 50) {
+    const chunk = missing.slice(i, i + 50);
     const res = await fetch('https://graphql.anilist.co', {
       method: 'POST',
       signal: AbortSignal.timeout(8000),
@@ -331,10 +371,11 @@ async function resolveMalIdsViaAniList(malIds: number[]): Promise<Map<number, An
     for (const m of list) {
       if (typeof m.idMal === 'number') {
         map.set(m.idMal, m);
+        malAniListCache.set(String(m.idMal), m, 30 * 60 * 1000);
       }
     }
 
-    if (i + 50 < unique.length) {
+    if (i + 50 < missing.length) {
       await new Promise((r) => setTimeout(r, 250));
     }
   }
@@ -768,23 +809,33 @@ app.get('/api/aniembed/check', async (req, res) => {
 
   const anilistId = Number(rawId);
   const episode = Math.max(1, Number(rawEp));
+  const cacheKey = `${anilistId}:${episode}`;
+  const cached = aniembedCheckCache.get(cacheKey);
+  if (cached) {
+    res.json(cached);
+    return;
+  }
 
   try {
     const response = await fetch(`https://aniembed.se/e/${anilistId}/${episode}/__data.json`, {
       signal: AbortSignal.timeout(6500),
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'Kiroku-Personal-Tracker/1.0',
+        'User-Agent': 'MHC-Tracker/1.0',
       },
     });
 
     if (!response.ok) {
-      res.json({
+      const errPayload = {
         available: false,
         error: `AniEmbed responded with ${response.status}`,
         subProviders: [],
         dubProviders: [],
-      });
+      };
+      if (response.status === 404) {
+        aniembedCheckCache.set(cacheKey, errPayload, 60 * 1000);
+      }
+      res.json(errPayload);
       return;
     }
 
@@ -825,14 +876,16 @@ app.get('/api/aniembed/check', async (req, res) => {
       }
     }
 
-    res.json({
+    const resultPayload = {
       available: !errText && Boolean(data.id),
       error: errText,
       slug: typeof data.id === 'string' ? data.id : null,
       subProviders: Array.isArray(servers?.subProviders) ? servers.subProviders : [],
       dubProviders: Array.isArray(servers?.dubProviders) ? servers.dubProviders : [],
       anmxAvailable,
-    });
+    };
+    aniembedCheckCache.set(cacheKey, resultPayload, 2 * 60 * 1000);
+    res.json(resultPayload);
   } catch {
     res.json({
       available: true,
@@ -855,13 +908,19 @@ app.get('/api/aniembed/check', async (req, res) => {
 
 app.get('/api/aniembed/releases', async (req, res) => {
   const page = Math.max(1, Math.min(10, Number(req.query.page || 1) || 1));
+  const cacheKey = `page:${page}`;
+  const cached = aniembedReleasesCache.get(cacheKey);
+  if (cached) {
+    res.json(cached);
+    return;
+  }
 
   try {
     const response = await fetch(`https://aniembed.se/__data.json?page=${page}`, {
       signal: AbortSignal.timeout(6500),
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'Kiroku-Personal-Tracker/1.0',
+        'User-Agent': 'MHC-Tracker/1.0',
       },
     });
 
@@ -897,11 +956,13 @@ app.get('/api/aniembed/releases', async (req, res) => {
           }))
       : [];
 
-    res.json({
+    const releasePayload = {
       page: recent?.page ?? page,
       hasNextPage: Boolean(recent?.hasNextPage),
       results,
-    });
+    };
+    aniembedReleasesCache.set(cacheKey, releasePayload, 90 * 1000);
+    res.json(releasePayload);
   } catch (err) {
     res.status(502).json({
       error: err instanceof Error ? err.message : 'Unable to reach AniEmbed releases.',

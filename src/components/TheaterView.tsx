@@ -103,6 +103,7 @@ export function TheaterView({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const recentRowRef = useRef<HTMLDivElement | null>(null);
   const didInitialSeekRef = useRef(false);
+  const playerReadyRef = useRef(false);
   const livePlaybackRef = useRef<{
     anilistId: number;
     episode: number;
@@ -112,12 +113,40 @@ export function TheaterView({
 
   const tracked = session ? entryMap.get(session.anilistId) : undefined;
 
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const trackedRef = useRef(tracked);
+  trackedRef.current = tracked;
+  const onUpdateSessionRef = useRef(onUpdateSession);
+  onUpdateSessionRef.current = onUpdateSession;
+  const onSavePlaybackProgressRef = useRef(onSavePlaybackProgress);
+  onSavePlaybackProgressRef.current = onSavePlaybackProgress;
+
+  const streamIdentity = session
+    ? `${session.anilistId}:${session.episode}:${session.lang}:${session.server || 'auto'}:${reloadNonce}`
+    : '';
+
+  const sendSeekCommand = (seconds: number, requestId = 'mhc-seek') => {
+    iframeRef.current?.contentWindow?.postMessage(
+      {
+        source: 'aniembed',
+        version: 1,
+        type: 'command',
+        name: 'seek',
+        requestId,
+        data: { time: Math.max(0, Math.floor(seconds)) },
+      },
+      'https://aniembed.se'
+    );
+  };
+
   useEffect(() => {
     if (!session) {
       setLoadedMedia(null);
       setEmbedCheck(null);
       setAutoSavedSeconds(0);
       livePlaybackRef.current = null;
+      playerReadyRef.current = false;
       return;
     }
 
@@ -126,6 +155,7 @@ export function TheaterView({
     setJumpEpisodeInput(String(session.episode));
     setForceLoadIframe(false);
     didInitialSeekRef.current = false;
+    playerReadyRef.current = false;
     recordRecentlyWatched(session.anilistId, session.episode);
     livePlaybackRef.current =
       session.startSeconds >= 5
@@ -170,16 +200,27 @@ export function TheaterView({
         });
     }
 
+    // Quietly warm next-episode embed availability after active player starts buffering
+    const warmupTimer = window.setTimeout(() => {
+      if (!cancelled) {
+        void checkAniEmbedAvailability(session.anilistId, session.episode + 1).catch(() => {});
+      }
+    }, 1500);
+
     return () => {
       cancelled = true;
+      window.clearTimeout(warmupTimer);
     };
-  }, [session?.anilistId, session?.episode, session?.media, reloadNonce]);
+  }, [session?.anilistId, session?.episode, reloadNonce]);
 
   useEffect(() => {
-    if (session) {
-      setStartAtInput(String(session.startSeconds || 0));
-      if (session.startSeconds >= 5) {
-        setAutoSavedSeconds(session.startSeconds);
+    if (!session) return;
+    setStartAtInput(String(session.startSeconds || 0));
+    if (session.startSeconds >= 5) {
+      setAutoSavedSeconds(session.startSeconds);
+      if (playerReadyRef.current && !didInitialSeekRef.current) {
+        didInitialSeekRef.current = true;
+        sendSeekCommand(session.startSeconds, 'mhc-hydrated-resume');
       }
     }
   }, [session?.startSeconds]);
@@ -189,14 +230,24 @@ export function TheaterView({
     if (!session) return;
 
     const flushCurrentPlayback = () => {
+      const activeSession = sessionRef.current;
       const cur = livePlaybackRef.current;
-      if (cur && cur.anilistId === session.anilistId && cur.seconds >= 5) {
-        void onSavePlaybackProgress?.(cur.anilistId, cur.episode, cur.seconds, cur.duration, true);
+      if (activeSession && cur && cur.anilistId === activeSession.anilistId && cur.seconds >= 5) {
+        void onSavePlaybackProgressRef.current?.(
+          cur.anilistId,
+          cur.episode,
+          cur.seconds,
+          cur.duration,
+          true
+        );
       }
     };
 
     const handleMessage = (event: MessageEvent) => {
       if (event.origin !== 'https://aniembed.se') return;
+      const activeSession = sessionRef.current;
+      if (!activeSession) return;
+
       const msg = event.data as {
         source?: string;
         version?: number;
@@ -220,20 +271,12 @@ export function TheaterView({
       const payload = eventName === 'command-result' ? msg.data?.state : msg.data;
 
       if (eventName === 'ready') {
+        playerReadyRef.current = true;
         const current = typeof payload?.currentTime === 'number' ? payload.currentTime : 0;
-        if (!didInitialSeekRef.current && session.startSeconds >= 5 && current < 2) {
+        const targetStart = activeSession.startSeconds || 0;
+        if (!didInitialSeekRef.current && targetStart >= 5 && current < 2) {
           didInitialSeekRef.current = true;
-          iframeRef.current?.contentWindow?.postMessage(
-            {
-              source: 'aniembed',
-              version: 1,
-              type: 'command',
-              name: 'seek',
-              requestId: 'mhc-auto-resume',
-              data: { time: session.startSeconds },
-            },
-            'https://aniembed.se'
-          );
+          sendSeekCommand(targetStart, 'mhc-auto-resume');
         } else {
           didInitialSeekRef.current = true;
         }
@@ -243,7 +286,13 @@ export function TheaterView({
       if (eventName === 'ended') {
         livePlaybackRef.current = null;
         setAutoSavedSeconds(0);
-        void onSavePlaybackProgress?.(session.anilistId, session.episode, 0, 0, true);
+        void onSavePlaybackProgressRef.current?.(
+          activeSession.anilistId,
+          activeSession.episode,
+          0,
+          0,
+          true
+        );
         return;
       }
 
@@ -251,15 +300,25 @@ export function TheaterView({
         eventName === 'next' &&
         typeof payload?.episode === 'number' &&
         payload.episode > 0 &&
-        Math.floor(payload.episode) !== session.episode
+        Math.floor(payload.episode) !== activeSession.episode
       ) {
         const nextEp = Math.floor(payload.episode);
         livePlaybackRef.current = null;
-        void onSavePlaybackProgress?.(session.anilistId, session.episode, 0, 0, true);
-        onUpdateSession({
-          ...session,
+        void onSavePlaybackProgressRef.current?.(
+          activeSession.anilistId,
+          activeSession.episode,
+          0,
+          0,
+          true
+        );
+        onUpdateSessionRef.current({
+          ...activeSession,
           episode: nextEp,
-          startSeconds: getSavedEpisodeSeconds(session.anilistId, nextEp, tracked),
+          startSeconds: getSavedEpisodeSeconds(
+            activeSession.anilistId,
+            nextEp,
+            trackedRef.current
+          ),
         });
         return;
       }
@@ -276,7 +335,7 @@ export function TheaterView({
         const evtEp =
           typeof payload.episode === 'number' && payload.episode > 0
             ? Math.floor(payload.episode)
-            : session.episode;
+            : activeSession.episode;
         const rawSec = Math.max(0, Math.floor(payload.currentTime));
         const dur =
           typeof payload.duration === 'number' && Number.isFinite(payload.duration)
@@ -287,20 +346,20 @@ export function TheaterView({
         if (dur > 60 && rawSec >= dur - 10) {
           livePlaybackRef.current = null;
           setAutoSavedSeconds(0);
-          void onSavePlaybackProgress?.(session.anilistId, evtEp, 0, dur, true);
+          void onSavePlaybackProgressRef.current?.(activeSession.anilistId, evtEp, 0, dur, true);
           return;
         }
 
         if (rawSec >= 5) {
           livePlaybackRef.current = {
-            anilistId: session.anilistId,
+            anilistId: activeSession.anilistId,
             episode: evtEp,
             seconds: rawSec,
             duration: dur,
           };
           setAutoSavedSeconds(rawSec);
-          void onSavePlaybackProgress?.(
-            session.anilistId,
+          void onSavePlaybackProgressRef.current?.(
+            activeSession.anilistId,
             evtEp,
             rawSec,
             dur,
@@ -309,7 +368,7 @@ export function TheaterView({
         } else if (eventName === 'seeked' && rawSec < 5) {
           livePlaybackRef.current = null;
           setAutoSavedSeconds(0);
-          void onSavePlaybackProgress?.(session.anilistId, evtEp, 0, dur, true);
+          void onSavePlaybackProgressRef.current?.(activeSession.anilistId, evtEp, 0, dur, true);
         }
       }
     };
@@ -342,7 +401,7 @@ export function TheaterView({
       document.removeEventListener('visibilitychange', handleVisibility);
       flushCurrentPlayback();
     };
-  }, [session?.anilistId, session?.episode, session?.startSeconds, onSavePlaybackProgress, onUpdateSession, tracked]);
+  }, [session?.anilistId, session?.episode]);
 
   useEffect(() => {
     setNotesDraft(tracked?.notes || '');
@@ -367,14 +426,14 @@ export function TheaterView({
         ? Math.min(totalEpisodes, 120)
         : Math.max(session.episode, maxAiredEpisode, 24);
     return Array.from({ length: upper }, (_, idx) => idx + 1);
-  }, [maxAiredEpisode, session, totalEpisodes]);
+  }, [maxAiredEpisode, session?.episode, totalEpisodes]);
 
   const providers = useMemo(() => {
     if (!session || !embedCheck) return [];
     const list =
       session.lang === 'dub' ? embedCheck.dubProviders : embedCheck.subProviders;
     return list || [];
-  }, [embedCheck, session]);
+  }, [embedCheck, session?.lang]);
 
   const embedUrl = useMemo(() => {
     if (!session) return '';
@@ -386,7 +445,9 @@ export function TheaterView({
       session.startSeconds,
       session.server
     );
-  }, [session]);
+    // Keep embedUrl locked to streamIdentity so in-stream seeks, resets, or hydration never destroy the iframe buffer
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [streamIdentity]);
 
   const directAniEmbedPageUrl = session
     ? `https://aniembed.se/e/${session.anilistId}/${session.episode}`
@@ -856,7 +917,11 @@ export function TheaterView({
               <button
                 type="button"
                 onClick={() =>
-                  onUpdateSession({ ...session, server: undefined, startSeconds: 0 })
+                  onUpdateSession({
+                    ...session,
+                    server: undefined,
+                    startSeconds: livePlaybackRef.current?.seconds || session.startSeconds || 0,
+                  })
                 }
                 className={`px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                   !session.server || session.server === 'auto'
@@ -866,21 +931,25 @@ export function TheaterView({
               >
                 Auto
               </button>
-              {providers.map((prov) => (
+              {providers.map((prov, index) => (
                 <button
                   key={prov.id}
                   type="button"
-                  title={prov.tip || prov.id}
+                  title={prov.tip || `Channel ${index + 1}`}
                   onClick={() =>
-                    onUpdateSession({ ...session, server: prov.id, startSeconds: 0 })
+                    onUpdateSession({
+                      ...session,
+                      server: prov.id,
+                      startSeconds: livePlaybackRef.current?.seconds || session.startSeconds || 0,
+                    })
                   }
-                  className={`px-2.5 py-1 text-xs font-bold capitalize transition-colors whitespace-nowrap shrink-0 ${
+                  className={`px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                     session.server === prov.id
                       ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] border border-[#B5720C]'
                       : 'text-[#355A82] dark:text-[#93ADC7]'
                   }`}
                 >
-                  {prov.id}
+                  Channel {index + 1}
                 </button>
               ))}
             </div>
@@ -889,7 +958,13 @@ export function TheaterView({
           <div className="flex items-center p-0.5 bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866]">
             <button
               type="button"
-              onClick={() => onUpdateSession({ ...session, lang: 'sub', startSeconds: 0 })}
+              onClick={() =>
+                onUpdateSession({
+                  ...session,
+                  lang: 'sub',
+                  startSeconds: livePlaybackRef.current?.seconds || session.startSeconds || 0,
+                })
+              }
               className={`px-2.5 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${
                 session.lang === 'sub'
                   ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] border border-[#B5720C]'
@@ -900,7 +975,13 @@ export function TheaterView({
             </button>
             <button
               type="button"
-              onClick={() => onUpdateSession({ ...session, lang: 'dub', startSeconds: 0 })}
+              onClick={() =>
+                onUpdateSession({
+                  ...session,
+                  lang: 'dub',
+                  startSeconds: livePlaybackRef.current?.seconds || session.startSeconds || 0,
+                })
+              }
               className={`px-2.5 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${
                 session.lang === 'dub'
                   ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] border border-[#B5720C]'
@@ -998,7 +1079,7 @@ export function TheaterView({
             <div className="aspect-video w-full relative rounded-xl overflow-hidden bg-black ring-1 ring-[#4B6B8F]/75 dark:ring-[#2E4968] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06),0_2px_10px_rgba(0,0,0,0.5)]">
               <iframe
                 ref={iframeRef}
-                key={`${embedUrl}:${reloadNonce}`}
+                key={streamIdentity}
                 src={embedUrl}
                 title={`${activeTitle} Episode ${session.episode}`}
                 className="w-full h-full border-0"
@@ -1047,6 +1128,7 @@ export function TheaterView({
                     livePlaybackRef.current = null;
                     setAutoSavedSeconds(0);
                     setStartAtInput('0');
+                    sendSeekCommand(0, 'mhc-reset');
                     void onSavePlaybackProgress?.(session.anilistId, session.episode, 0, 0, true);
                     onUpdateSession({ ...session, startSeconds: 0 });
                   }}
@@ -1064,6 +1146,11 @@ export function TheaterView({
                 const secs = Math.max(0, Math.floor(Number(startAtInput) || 0));
                 didInitialSeekRef.current = true;
                 setAutoSavedSeconds(secs);
+                if (playerReadyRef.current) {
+                  sendSeekCommand(secs, 'mhc-manual-seek');
+                } else {
+                  setReloadNonce((n) => n + 1);
+                }
                 void onSavePlaybackProgress?.(session.anilistId, session.episode, secs, 0, true);
                 onUpdateSession({ ...session, startSeconds: secs });
               }}
