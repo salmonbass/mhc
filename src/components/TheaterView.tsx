@@ -393,8 +393,7 @@ export function TheaterView({
   }
 
   const showUnavailablePanel =
-    !checkingEmbed && embedCheck && !embedCheck.available && !forceLoadIframe;
-
+    !checkingEmbed && embedCheck && !embedCheck.available && !forceLoadIframe && !embedCheck.error?.includes('403');
   return (
     <div className="space-y-5">
       {/* Player Header Controls */}
