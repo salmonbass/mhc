@@ -870,7 +870,7 @@ export function WatchlistView({
         <section className="border border-[#B0C2D4] dark:border-[#2E4866]">
           <div className="bg-[linear-gradient(180deg,#D6DFE8_0%,#BCC9D6_100%)] dark:bg-[linear-gradient(180deg,#263950_0%,#1B293B_100%)] px-4 py-1.5 flex items-center justify-between border-b border-[#A5B7C9] dark:border-[#2E4866]">
             <span className="text-xs font-bold text-[#293B4D] dark:text-[#E2EDF8]">
-              Masturbation Help Channel Genre Directory
+              MHC Genre Directory
             </span>
             <button
               type="button"

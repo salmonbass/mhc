@@ -226,7 +226,7 @@ export function MalSyncModal({
               ) : malStatus.configured ? (
                 <div className="bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9EB6CE] dark:border-[#2E4866] p-4 space-y-3">
                   <p className="text-xs text-[#24374A] dark:text-[#C7DAEE] leading-relaxed">
-                    Authorize Masturbation Help Channel with your MyAnimeList account so any episode watched, score
+                    Authorize MHC with your MyAnimeList account so any episode watched, score
                     changed, or status updated here or on MyAnimeList updates both lists automatically.
                   </p>
                   <button
@@ -367,7 +367,7 @@ export function MalSyncModal({
                   className="w-full px-3 py-2 text-xs bg-white dark:bg-[#090E14] border border-[#6E8EA8] dark:border-[#3A5778] text-[#111111] dark:text-[#F0F6FC] placeholder:text-[#6E849C] focus:outline-none"
                 />
                 <p className="mt-1.5 text-[11px] text-[#4C5F73] dark:text-[#93ADC7]">
-                  Pulls public MAL lists into Masturbation Help Channel (read-only; use Two-Way OAuth to write updates back).
+                  Pulls public MAL lists into MHC (read-only; use Two-Way OAuth to write updates back).
                 </p>
               </div>
 

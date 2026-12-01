@@ -11,6 +11,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  X,
 } from 'lucide-react';
 import {
   buildAniEmbedUrl,
@@ -20,8 +21,10 @@ import {
   stripHtmlTags,
 } from '../lib/anilist';
 import {
+  dismissFromRecentlyWatched,
   formatTimestamp,
   getSavedEpisodeSeconds,
+  loadDismissedRecentMap,
   loadEpisodeProgressMap,
   loadRecentlyWatchedMap,
   recordRecentlyWatched,
@@ -95,6 +98,7 @@ export function TheaterView({
   const [notesDraft, setNotesDraft] = useState('');
   const [notesSaved, setNotesSaved] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [dismissedTick, setDismissedTick] = useState(0);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const recentRowRef = useRef<HTMLDivElement | null>(null);
@@ -433,6 +437,7 @@ export function TheaterView({
     if (session) return [];
     const recentMap = loadRecentlyWatchedMap();
     const epProgressMap = loadEpisodeProgressMap();
+    const dismissedMap = loadDismissedRecentMap();
 
     const latestEpProgByShow = new Map<number, EpisodeProgressRecord>();
     for (const rec of Object.values(epProgressMap)) {
@@ -453,6 +458,15 @@ export function TheaterView({
           hasCloudResume;
 
         if (!hasWatchedOnSite) return null;
+
+        const recencyMs = Math.max(
+          recent?.watchedAtMs || 0,
+          epProg?.updatedAtMs || 0,
+          hasCloudResume ? item.updatedAtMs : 0
+        );
+
+        const dismissedAt = dismissedMap[item.anilistId] || 0;
+        if (dismissedAt >= recencyMs) return null;
 
         const maxAired =
           item.nextAiringEpisode > 1
@@ -490,12 +504,6 @@ export function TheaterView({
           progressPct = 35;
         }
 
-        const recencyMs = Math.max(
-          recent?.watchedAtMs || 0,
-          epProg?.updatedAtMs || 0,
-          hasCloudResume ? item.updatedAtMs : 0
-        );
-
         return {
           item,
           nextEp,
@@ -508,7 +516,7 @@ export function TheaterView({
       .filter((x): x is NonNullable<typeof x> => x !== null)
       .sort((a, b) => b.recencyMs - a.recencyMs)
       .slice(0, 12);
-  }, [entries, session]);
+  }, [entries, session, dismissedTick]);
 
   if (!session) {
     const firstName = userName?.trim().split(/\s+/)[0] || '';
@@ -568,57 +576,75 @@ export function TheaterView({
               >
                 {recentlyWatchedCards.map(
                   ({ item, nextEp, savedSec, savedDur, progressPct }) => (
-                    <button
+                    <div
                       key={item.anilistId}
-                      type="button"
-                      onClick={() => onWatchEntry(item, nextEp)}
-                      className="w-[224px] sm:w-[252px] shrink-0 text-left group focus:outline-none"
+                      className="relative w-[224px] sm:w-[252px] shrink-0 group"
                     >
-                      <div className="relative aspect-video w-full overflow-hidden border border-[#8FA8C2] dark:border-[#34506E] bg-[#0B111A] group-hover:border-[#4982B8] dark:group-hover:border-[#F6A623] transition-colors">
-                        <AnimePoster
-                          src={item.bannerImage || item.coverImage}
-                          alt={item.title}
-                          className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/30 to-transparent flex items-end justify-between gap-2 p-2.5">
-                          <div className="min-w-0">
-                            <p className="text-xs sm:text-[13px] font-bold text-white line-clamp-1 leading-snug drop-shadow-xs">
-                              {item.title}
-                            </p>
-                            <p className="text-[11px] font-bold text-[#FFE27D] tabular-nums">
-                              Ep {nextEp}
-                              {item.totalEpisodes > 0 ? ` / ${item.totalEpisodes}` : ''}
-                            </p>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${item.title} from Continue Watching`}
+                        title="Clear from Continue Watching (keeps episode progress)"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          dismissFromRecentlyWatched(item.anilistId);
+                          setDismissedTick((t) => t + 1);
+                        }}
+                        className="absolute top-1.5 right-1.5 z-10 w-6 h-6 flex items-center justify-center bg-black/75 hover:bg-[#B91C1C] text-white border border-white/40 rounded-xs opacity-90 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-all shadow-xs"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onWatchEntry(item, nextEp)}
+                        className="w-full text-left focus:outline-none"
+                      >
+                        <div className="relative aspect-video w-full overflow-hidden border border-[#8FA8C2] dark:border-[#34506E] bg-[#0B111A] group-hover:border-[#4982B8] dark:group-hover:border-[#F6A623] transition-colors">
+                          <AnimePoster
+                            src={item.bannerImage || item.coverImage}
+                            alt={item.title}
+                            className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/30 to-transparent flex items-end justify-between gap-2 p-2.5">
+                            <div className="min-w-0">
+                              <p className="text-xs sm:text-[13px] font-bold text-white line-clamp-1 leading-snug drop-shadow-xs">
+                                {item.title}
+                              </p>
+                              <p className="text-[11px] font-bold text-[#FFE27D] tabular-nums">
+                                Ep {nextEp}
+                                {item.totalEpisodes > 0 ? ` / ${item.totalEpisodes}` : ''}
+                              </p>
+                            </div>
+                            <span className="w-7 h-7 shrink-0 flex items-center justify-center bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] border border-[#B5720C] text-[#2F1D00] rounded-xs shadow-xs group-hover:brightness-110">
+                              <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                            </span>
                           </div>
-                          <span className="w-7 h-7 shrink-0 flex items-center justify-center bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] border border-[#B5720C] text-[#2F1D00] rounded-xs shadow-xs group-hover:brightness-110">
-                            <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-                          </span>
                         </div>
-                      </div>
 
-                      {/* Thin progress bar centered underneath card */}
-                      <div className="mt-2 mx-2.5 h-1.5 bg-[#E2EAF3] dark:bg-[#1E2B3A] border border-[#9FB4C9]/80 dark:border-[#34506E] overflow-hidden">
-                        <div
-                          className="h-full bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[#F6A623]"
-                          style={{ width: `${progressPct}%` }}
-                        />
-                      </div>
+                        {/* Thin progress bar centered underneath card */}
+                        <div className="mt-2 mx-2.5 h-1.5 bg-[#E2EAF3] dark:bg-[#1E2B3A] border border-[#9FB4C9]/80 dark:border-[#34506E] overflow-hidden">
+                          <div
+                            className="h-full bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[#F6A623]"
+                            style={{ width: `${progressPct}%` }}
+                          />
+                        </div>
 
-                      <div className="mt-1 mx-2.5 flex items-center justify-between gap-2 text-[11px] tabular-nums text-[#4C5F73] dark:text-[#93ADC7]">
-                        <span className="truncate">
-                          {savedSec >= 5
-                            ? `At ${formatTimestamp(savedSec)}${savedDur > 0 ? ` / ${formatTimestamp(savedDur)}` : ''}`
-                            : item.currentEpisode > 0
-                            ? `${item.currentEpisode}${item.totalEpisodes > 0 ? `/${item.totalEpisodes}` : ''} watched`
-                            : 'Ready to play'}
-                        </span>
-                        {progressPct > 0 && (
-                          <span className="font-bold text-[#1E4770] dark:text-[#7CC4FA] shrink-0">
-                            {progressPct}%
+                        <div className="mt-1 mx-2.5 flex items-center justify-between gap-2 text-[11px] tabular-nums text-[#4C5F73] dark:text-[#93ADC7]">
+                          <span className="truncate">
+                            {savedSec >= 5
+                              ? `At ${formatTimestamp(savedSec)}${savedDur > 0 ? ` / ${formatTimestamp(savedDur)}` : ''}`
+                              : item.currentEpisode > 0
+                              ? `${item.currentEpisode}${item.totalEpisodes > 0 ? `/${item.totalEpisodes}` : ''} watched`
+                              : 'Ready to play'}
                           </span>
-                        )}
-                      </div>
-                    </button>
+                          {progressPct > 0 && (
+                            <span className="font-bold text-[#1E4770] dark:text-[#7CC4FA] shrink-0">
+                              {progressPct}%
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    </div>
                   )
                 )}
               </div>

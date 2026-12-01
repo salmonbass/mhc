@@ -15,6 +15,7 @@ const LOCAL_PREFS_KEY = 'kiroku_local_prefs_v1';
 const LOCAL_EP_PROGRESS_KEY = 'mhc_episode_progress_v1';
 const LOCAL_THEATER_SESSION_KEY = 'mhc_last_theater_v1';
 const LOCAL_RECENTLY_WATCHED_KEY = 'mhc_recently_watched_v1';
+const LOCAL_DISMISSED_RECENT_KEY = 'mhc_dismissed_recent_v1';
 
 export interface RecentlyWatchedRecord {
   anilistId: number;
@@ -356,6 +357,37 @@ export function loadRecentlyWatchedMap(): Record<number, RecentlyWatchedRecord> 
   }
 }
 
+export function loadDismissedRecentMap(): Record<number, number> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_DISMISSED_RECENT_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const clean: Record<number, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const id = Number(k);
+      const ts = Number(v);
+      if (Number.isFinite(id) && id > 0 && Number.isFinite(ts) && ts > 0) {
+        clean[clampInt(id, 1, 999999999)] = ts;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function dismissFromRecentlyWatched(anilistId: number): void {
+  try {
+    const id = clampInt(anilistId, 1, 999999999);
+    const dismissed = loadDismissedRecentMap();
+    dismissed[id] = Date.now();
+    window.localStorage.setItem(LOCAL_DISMISSED_RECENT_KEY, JSON.stringify(dismissed));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function recordRecentlyWatched(anilistId: number, episode: number): void {
   try {
     const id = clampInt(anilistId, 1, 999999999);
@@ -374,6 +406,12 @@ export function recordRecentlyWatched(anilistId: number, episode: number): void 
       trimmed[item.anilistId] = item;
     }
     window.localStorage.setItem(LOCAL_RECENTLY_WATCHED_KEY, JSON.stringify(trimmed));
+
+    const dismissed = loadDismissedRecentMap();
+    if (dismissed[id]) {
+      delete dismissed[id];
+      window.localStorage.setItem(LOCAL_DISMISSED_RECENT_KEY, JSON.stringify(dismissed));
+    }
   } catch {
     // Ignore storage errors
   }

@@ -303,7 +303,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `masturbation-help-channel-watchlist-${new Date().toISOString().slice(0, 10)}.json`;
+    link.download = `mhc-watchlist-${new Date().toISOString().slice(0, 10)}.json`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -400,8 +400,8 @@ export default function App() {
                 <circle cx="33.5" cy="21.5" r="1.8" fill="#79AC30" />
                 <rect x="32" y="25.5" width="3" height="2.5" rx="0.6" fill="#5892CA" />
               </svg>
-              <span className="text-[13px] sm:text-[14px] font-extrabold tracking-tight text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.38)] group-hover:brightness-110 leading-tight whitespace-nowrap">
-                Masturbation Help Channel
+              <span className="text-[14px] sm:text-[15px] font-extrabold tracking-tight text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.38)] group-hover:brightness-110 leading-tight whitespace-nowrap">
+                MHC
               </span>
             </button>
 
@@ -676,7 +676,7 @@ export default function App() {
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#4C5F73] dark:text-[#93ADC7]">
             <div className="flex items-center gap-2">
               <strong className="text-[#1E4770] dark:text-[#E6EEF6]">
-                Masturbation Help Channel
+                MHC
               </strong>
               <span aria-hidden="true">·</span>
               <span>Catalog via AniList</span>
