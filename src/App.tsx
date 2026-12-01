@@ -61,7 +61,9 @@ export default function App() {
 
   const {
     malStatus,
+    malConnecting,
     malSyncing,
+    lastSyncedAt,
     malSyncError,
     refreshStatus,
     connectWithOAuth,
@@ -72,6 +74,7 @@ export default function App() {
   } = useMalSync({
     entries,
     entryMap,
+    readyForSync: authReady && !loadingCloud,
     onImportEntries: importEntries,
     onSaveUsername: handleSaveMalUsername,
   });
@@ -726,7 +729,9 @@ export default function App() {
         open={malModalOpen}
         linkedUsername={malStatus.username || preferences.malUsername || ''}
         malStatus={malStatus}
+        malConnecting={malConnecting}
         malSyncing={malSyncing}
+        lastSyncedAt={lastSyncedAt}
         malSyncError={malSyncError}
         onClose={() => setMalModalOpen(false)}
         onRefreshStatus={refreshStatus}

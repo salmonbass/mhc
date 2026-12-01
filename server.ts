@@ -2,6 +2,7 @@ import 'dotenv/config';
 import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -9,11 +10,30 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 
-// Ephemeral in-memory fallback key if SESSION_SECRET is unset
-const SEAL_KEY = crypto
-  .createHash('sha256')
-  .update(process.env.SESSION_SECRET || crypto.randomBytes(32))
-  .digest();
+function loadOrCreateSealKey(): Buffer {
+  const envSecret = (process.env.SESSION_SECRET || '').trim();
+  if (envSecret) {
+    return crypto.createHash('sha256').update(envSecret).digest();
+  }
+  const keyPath = path.join(os.tmpdir(), '.mhc_mal_seal_key');
+  try {
+    const existing = fs.readFileSync(keyPath, 'utf8').trim();
+    if (/^[a-f0-9]{64}$/i.test(existing)) {
+      return Buffer.from(existing, 'hex');
+    }
+  } catch {
+    // Key file not created yet
+  }
+  const generated = crypto.randomBytes(32);
+  try {
+    fs.writeFileSync(keyPath, generated.toString('hex'), { mode: 0o600 });
+  } catch {
+    // Ignore write failure in read-only filesystems
+  }
+  return generated;
+}
+
+const SEAL_KEY = loadOrCreateSealKey();
 
 const MAL_COOKIE_NAME = 'kiroku_mal_session';
 
@@ -37,6 +57,7 @@ interface MalLoadItem {
 interface AniListResolvedMedia {
   id: number;
   idMal: number | null;
+  isAdult?: boolean;
   title: { romaji: string; english: string | null; native: string | null };
   coverImage: { extraLarge: string | null; large: string | null; medium: string | null };
   bannerImage: string | null;
@@ -56,6 +77,7 @@ interface MalTokenSession {
 
 interface PendingPkceState {
   codeVerifier: string;
+  redirectUri: string;
   createdAt: number;
 }
 
@@ -187,11 +209,12 @@ function verifySameOriginMutation(req: express.Request): boolean {
       return false;
     }
   }
-  return req.get('x-requested-with') === 'Kiroku';
+  const xrw = req.get('x-requested-with');
+  return xrw === 'Kiroku' || xrw === 'MHC';
 }
 
 function getMalRedirectUri(req: express.Request): string {
-  const envUrl = process.env.APP_URL;
+  const envUrl = (process.env.APP_URL || '').trim();
   const baseUrl =
     envUrl && !envUrl.includes('MY_APP_URL')
       ? envUrl.replace(/\/+$/, '')
@@ -199,13 +222,10 @@ function getMalRedirectUri(req: express.Request): string {
   return `${baseUrl}/auth/mal/callback`;
 }
 
-async function ensureValidMalToken(
+async function refreshMalToken(
   session: MalTokenSession,
   res: express.Response
-): Promise<{ session: MalTokenSession; refreshedToken?: string } | null> {
-  if (session.expiresAt > Date.now() + 60_000) {
-    return { session };
-  }
+): Promise<{ session: MalTokenSession; refreshedToken: string } | null> {
   const clientId = (process.env.MAL_CLIENT_ID || '').trim();
   const clientSecret = (process.env.MAL_CLIENT_SECRET || '').trim();
   if (!clientId || !session.refreshToken) {
@@ -221,33 +241,47 @@ async function ensureValidMalToken(
     body.set('client_secret', clientSecret);
   }
 
-  const tokenRes = await fetch('https://myanimelist.net/v1/oauth2/token', {
-    method: 'POST',
-    signal: AbortSignal.timeout(8000),
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body,
-  });
+  try {
+    const tokenRes = await fetch('https://myanimelist.net/v1/oauth2/token', {
+      method: 'POST',
+      signal: AbortSignal.timeout(8000),
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    });
 
-  if (!tokenRes.ok) {
+    if (!tokenRes.ok) {
+      return null;
+    }
+
+    const tokenData = (await tokenRes.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+    };
+    if (!tokenData.access_token) return null;
+
+    const updated: MalTokenSession = {
+      accessToken: tokenData.access_token,
+      refreshToken: tokenData.refresh_token || session.refreshToken,
+      expiresAt: Date.now() + Number(tokenData.expires_in || 3600) * 1000,
+      username: session.username,
+    };
+    const sealed = sealSession(updated);
+    setMalSessionCookie(res, sealed);
+    return { session: updated, refreshedToken: sealed };
+  } catch {
     return null;
   }
+}
 
-  const tokenData = (await tokenRes.json()) as {
-    access_token?: string;
-    refresh_token?: string;
-    expires_in?: number;
-  };
-  if (!tokenData.access_token) return null;
-
-  const updated: MalTokenSession = {
-    accessToken: tokenData.access_token,
-    refreshToken: tokenData.refresh_token || session.refreshToken,
-    expiresAt: Date.now() + Number(tokenData.expires_in || 3600) * 1000,
-    username: session.username,
-  };
-  const sealed = sealSession(updated);
-  setMalSessionCookie(res, sealed);
-  return { session: updated, refreshedToken: sealed };
+async function ensureValidMalToken(
+  session: MalTokenSession,
+  res: express.Response
+): Promise<{ session: MalTokenSession; refreshedToken?: string } | null> {
+  if (session.expiresAt > Date.now() + 60_000) {
+    return { session };
+  }
+  return refreshMalToken(session, res);
 }
 
 function resolveDevalueValue(table: unknown[], idx: unknown, seen = new Set<number>()): unknown {
@@ -335,6 +369,7 @@ async function resolveMalIdsViaAniList(malIds: number[]): Promise<Map<number, An
         media(idMal_in: $ids, type: ANIME) {
           id
           idMal
+          isAdult
           title { romaji english native }
           coverImage { extraLarge large medium }
           bannerImage
@@ -390,9 +425,11 @@ app.use(express.json({ limit: '2mb' }));
 
 app.get('/api/mal/oauth/status', (req, res) => {
   const configured = Boolean((process.env.MAL_CLIENT_ID || '').trim());
+  const hasSecret = Boolean((process.env.MAL_CLIENT_SECRET || '').trim());
   const { session } = extractMalSession(req);
   res.json({
     configured,
+    hasSecret,
     connected: Boolean(session),
     username: session?.username || '',
     redirectUri: getMalRedirectUri(req),
@@ -415,7 +452,7 @@ app.get('/api/mal/oauth/url', (req, res) => {
   const state = crypto.randomBytes(16).toString('hex');
   // MAL PKCE uses plain code_challenge (43-128 chars from unreserved set)
   const codeVerifier = crypto.randomBytes(48).toString('base64url');
-  pendingPkceMap.set(state, { codeVerifier, createdAt: Date.now() });
+  pendingPkceMap.set(state, { codeVerifier, redirectUri, createdAt: Date.now() });
 
   const params = new URLSearchParams({
     response_type: 'code',
@@ -437,6 +474,7 @@ async function handleMalOAuthCallback(req: express.Request, res: express.Respons
   const code = String(req.query.code || '');
   const state = String(req.query.state || '');
   const oauthError = String(req.query.error || '');
+  const oauthErrorDesc = String(req.query.error_description || req.query.message || '');
 
   const sendPopupResult = (payload: Record<string, unknown>) => {
     const safeJson = JSON.stringify(payload)
@@ -444,19 +482,43 @@ async function handleMalOAuthCallback(req: express.Request, res: express.Respons
       .replace(/>/g, '\\u003e')
       .replace(/\u2028/g, '\\u2028')
       .replace(/\u2029/g, '\\u2029');
+    const isOk = payload.type === 'MAL_OAUTH_SUCCESS';
+    const rawMsg = isOk
+      ? 'MyAnimeList connected. Closing window...'
+      : String(payload.error || 'Authorization failed. You may close this window.');
+    const safeMsg = rawMsg
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(`<!doctype html>
 <html>
   <body style="background:#0b0d12;color:#f4f5f7;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
-    <div style="text-align:center;padding:24px;">
-      <p id="msg">${payload.type === 'MAL_OAUTH_SUCCESS' ? 'MyAnimeList connected. Closing window...' : 'Authorization failed. You may close this window.'}</p>
+    <div style="text-align:center;padding:24px;max-width:420px;">
+      <p id="msg" style="margin:0 0 14px;font-size:14px;line-height:1.5;">${safeMsg}</p>
+      <button type="button" onclick="window.close()" style="padding:8px 16px;background:#263547;color:#f4f5f7;border:1px solid #4982B8;cursor:pointer;font-weight:bold;font-size:12px;">Close Window</button>
     </div>
     <script>
       (function() {
         var payload = ${safeJson};
-        if (window.opener) {
-          window.opener.postMessage(payload, '*');
-          setTimeout(function() { window.close(); }, 300);
+        try {
+          if (window.opener) {
+            window.opener.postMessage(payload, '*');
+          }
+        } catch (e) {}
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            var ch = new BroadcastChannel('mhc_mal_oauth');
+            ch.postMessage(payload);
+            ch.close();
+          }
+        } catch (e) {}
+        try {
+          localStorage.setItem('mhc_mal_oauth_result_v1', JSON.stringify({ payload: payload, ts: Date.now() }));
+          localStorage.removeItem('mhc_mal_oauth_result_v1');
+        } catch (e) {}
+        if (${isOk ? 'true' : 'false'}) {
+          setTimeout(function() { window.close(); }, 350);
         }
       })();
     </script>
@@ -465,14 +527,15 @@ async function handleMalOAuthCallback(req: express.Request, res: express.Respons
   };
 
   if (oauthError || !code || !state) {
-    sendPopupResult({ type: 'MAL_OAUTH_ERROR', error: oauthError || 'Missing authorization code.' });
+    const msg = oauthErrorDesc ? `${oauthError}: ${oauthErrorDesc}` : oauthError || 'Missing authorization code.';
+    sendPopupResult({ type: 'MAL_OAUTH_ERROR', error: msg });
     return;
   }
 
   const pkce = pendingPkceMap.get(state);
   pendingPkceMap.delete(state);
   if (!pkce) {
-    sendPopupResult({ type: 'MAL_OAUTH_ERROR', error: 'Expired or invalid OAuth state.' });
+    sendPopupResult({ type: 'MAL_OAUTH_ERROR', error: 'Expired or invalid OAuth state. Please try connecting again.' });
     return;
   }
 
@@ -489,7 +552,7 @@ async function handleMalOAuthCallback(req: express.Request, res: express.Respons
       grant_type: 'authorization_code',
       code,
       code_verifier: pkce.codeVerifier,
-      redirect_uri: getMalRedirectUri(req),
+      redirect_uri: pkce.redirectUri || getMalRedirectUri(req),
     });
     if (clientSecret) {
       body.set('client_secret', clientSecret);
@@ -504,7 +567,10 @@ async function handleMalOAuthCallback(req: express.Request, res: express.Respons
 
     if (!tokenRes.ok) {
       const errText = await tokenRes.text();
-      sendPopupResult({ type: 'MAL_OAUTH_ERROR', error: `Token exchange failed (${tokenRes.status}): ${errText.slice(0, 120)}` });
+      sendPopupResult({
+        type: 'MAL_OAUTH_ERROR',
+        error: `Token exchange failed (${tokenRes.status}): ${errText.slice(0, 160)}`,
+      });
       return;
     }
 
@@ -568,7 +634,7 @@ app.get('/api/mal/me/list', async (req, res) => {
     return;
   }
 
-  const valid = await ensureValidMalToken(session, res);
+  let valid = await ensureValidMalToken(session, res);
   if (!valid) {
     clearMalSessionCookie(res);
     res.status(401).json({ error: 'MyAnimeList session expired. Please reconnect.' });
@@ -588,6 +654,7 @@ app.get('/api/mal/me/list', async (req, res) => {
       list_status: {
         status?: string;
         score?: number;
+        num_episodes_watched?: number;
         num_watched_episodes?: number;
         updated_at?: string;
         comments?: string;
@@ -596,13 +663,26 @@ app.get('/api/mal/me/list', async (req, res) => {
 
     const rawItems: MalApiListNode[] = [];
     let nextUrl: string | null =
-      'https://api.myanimelist.net/v2/users/@me/animelist?fields=list_status{status,score,num_watched_episodes,updated_at,comments},num_episodes,media_type,status,genres&limit=500&nsfw=false';
+      'https://api.myanimelist.net/v2/users/@me/animelist?fields=list_status{status,score,num_episodes_watched,updated_at,comments},num_episodes,media_type,status,genres&limit=500&nsfw=true';
+    let triedRefreshOn401 = false;
 
-    for (let page = 0; page < 4 && nextUrl; page += 1) {
-      const apiRes = await fetch(nextUrl, {
+    for (let page = 0; page < 6 && nextUrl; page += 1) {
+      let apiRes = await fetch(nextUrl, {
         signal: AbortSignal.timeout(8000),
         headers: { Authorization: `Bearer ${valid.session.accessToken}` },
       });
+
+      if (apiRes.status === 401 && !triedRefreshOn401 && valid.session.refreshToken) {
+        triedRefreshOn401 = true;
+        const refreshed = await refreshMalToken(valid.session, res);
+        if (refreshed) {
+          valid = refreshed;
+          apiRes = await fetch(nextUrl, {
+            signal: AbortSignal.timeout(8000),
+            headers: { Authorization: `Bearer ${valid.session.accessToken}` },
+          });
+        }
+      }
 
       if (apiRes.status === 401) {
         clearMalSessionCookie(res);
@@ -611,7 +691,10 @@ app.get('/api/mal/me/list', async (req, res) => {
       }
 
       if (!apiRes.ok) {
-        res.status(502).json({ error: `MyAnimeList API responded with ${apiRes.status}.` });
+        const errBody = await apiRes.text().catch(() => '');
+        res.status(502).json({
+          error: `MyAnimeList API responded with ${apiRes.status}${errBody ? `: ${errBody.slice(0, 120)}` : '.'}`,
+        });
         return;
       }
 
@@ -632,11 +715,22 @@ app.get('/api/mal/me/list', async (req, res) => {
       .map((item) => {
         const malId = item.node.id;
         const al = anilistMap.get(malId);
-        if (!al) return null;
+        if (!al || al.isAdult) return null;
 
         const updatedAtMs = item.list_status?.updated_at
           ? Date.parse(item.list_status.updated_at) || Date.now()
           : Date.now();
+
+        const watchedRaw =
+          item.list_status?.num_episodes_watched ??
+          item.list_status?.num_watched_episodes ??
+          0;
+        const watchStatus = mapMalStringStatus(item.list_status?.status);
+        const totalEpisodes = Math.max(0, Math.min(5000, Number(al.episodes ?? item.node.num_episodes ?? 0)));
+        const currentEpisode =
+          watchStatus === 'completed' && totalEpisodes > 0
+            ? totalEpisodes
+            : Math.max(0, Math.min(5000, Number(watchedRaw || 0)));
 
         return {
           anilistId: al.id,
@@ -647,9 +741,9 @@ app.get('/api/mal/me/list', async (req, res) => {
           bannerImage: al.bannerImage || '',
           format: al.format || (item.node.media_type ? item.node.media_type.toUpperCase() : 'TV'),
           releaseStatus: al.status || 'FINISHED',
-          watchStatus: mapMalStringStatus(item.list_status?.status),
-          currentEpisode: Math.max(0, Math.min(5000, Number(item.list_status?.num_watched_episodes || 0))),
-          totalEpisodes: Math.max(0, Math.min(5000, Number(al.episodes ?? item.node.num_episodes ?? 0))),
+          watchStatus,
+          currentEpisode,
+          totalEpisodes,
           rating: Math.max(0, Math.min(10, Number(item.list_status?.score || 0))),
           preferredLang: 'sub',
           notes: String(item.list_status?.comments || '').slice(0, 1000),
@@ -687,7 +781,7 @@ app.put('/api/mal/status', async (req, res) => {
     return;
   }
 
-  const valid = await ensureValidMalToken(session, res);
+  let valid = await ensureValidMalToken(session, res);
   if (!valid) {
     clearMalSessionCookie(res);
     res.status(401).json({ error: 'MyAnimeList session expired.' });
@@ -715,7 +809,7 @@ app.put('/api/mal/status', async (req, res) => {
   }
 
   try {
-    const malRes = await fetch(`https://api.myanimelist.net/v2/anime/${malId}/my_list_status`, {
+    let malRes = await fetch(`https://api.myanimelist.net/v2/anime/${malId}/my_list_status`, {
       method: 'PUT',
       signal: AbortSignal.timeout(8000),
       headers: {
@@ -725,9 +819,31 @@ app.put('/api/mal/status', async (req, res) => {
       body: form,
     });
 
+    if (malRes.status === 401 && valid.session.refreshToken) {
+      const refreshed = await refreshMalToken(valid.session, res);
+      if (refreshed) {
+        valid = refreshed;
+        malRes = await fetch(`https://api.myanimelist.net/v2/anime/${malId}/my_list_status`, {
+          method: 'PUT',
+          signal: AbortSignal.timeout(8000),
+          headers: {
+            Authorization: `Bearer ${valid.session.accessToken}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: form,
+        });
+      }
+    }
+
+    if (malRes.status === 401) {
+      clearMalSessionCookie(res);
+      res.status(401).json({ error: 'MyAnimeList session expired or revoked.' });
+      return;
+    }
+
     if (!malRes.ok) {
       const errBody = await malRes.text();
-      res.status(malRes.status === 401 ? 401 : 502).json({
+      res.status(502).json({
         error: `MyAnimeList update failed (${malRes.status}): ${errBody.slice(0, 140)}`,
       });
       return;
@@ -759,7 +875,7 @@ app.delete('/api/mal/status/:malId', async (req, res) => {
     return;
   }
 
-  const valid = await ensureValidMalToken(session, res);
+  let valid = await ensureValidMalToken(session, res);
   if (!valid) {
     clearMalSessionCookie(res);
     res.status(401).json({ error: 'MyAnimeList session expired.' });
@@ -773,7 +889,7 @@ app.delete('/api/mal/status/:malId', async (req, res) => {
   }
 
   try {
-    const malRes = await fetch(`https://api.myanimelist.net/v2/anime/${malId}/my_list_status`, {
+    let malRes = await fetch(`https://api.myanimelist.net/v2/anime/${malId}/my_list_status`, {
       method: 'DELETE',
       signal: AbortSignal.timeout(8000),
       headers: {
@@ -781,8 +897,28 @@ app.delete('/api/mal/status/:malId', async (req, res) => {
       },
     });
 
+    if (malRes.status === 401 && valid.session.refreshToken) {
+      const refreshed = await refreshMalToken(valid.session, res);
+      if (refreshed) {
+        valid = refreshed;
+        malRes = await fetch(`https://api.myanimelist.net/v2/anime/${malId}/my_list_status`, {
+          method: 'DELETE',
+          signal: AbortSignal.timeout(8000),
+          headers: {
+            Authorization: `Bearer ${valid.session.accessToken}`,
+          },
+        });
+      }
+    }
+
+    if (malRes.status === 401) {
+      clearMalSessionCookie(res);
+      res.status(401).json({ error: 'MyAnimeList session expired or revoked.' });
+      return;
+    }
+
     if (!malRes.ok && malRes.status !== 404) {
-      res.status(malRes.status === 401 ? 401 : 502).json({
+      res.status(502).json({
         error: `MyAnimeList delete failed (${malRes.status}).`,
       });
       return;

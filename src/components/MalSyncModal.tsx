@@ -8,7 +8,9 @@ interface MalSyncModalProps {
   open: boolean;
   linkedUsername: string;
   malStatus: MalOAuthStatus;
+  malConnecting: boolean;
   malSyncing: boolean;
+  lastSyncedAt: number | null;
   malSyncError: string | null;
   onClose: () => void;
   onRefreshStatus: () => Promise<void>;
@@ -26,7 +28,9 @@ export function MalSyncModal({
   open,
   linkedUsername,
   malStatus,
+  malConnecting,
   malSyncing,
+  lastSyncedAt,
   malSyncError,
   onClose,
   onRefreshStatus,
@@ -195,13 +199,20 @@ export function MalSyncModal({
             <div className="space-y-4">
               {malStatus.connected ? (
                 <div className="bg-[#EEF7F0] dark:bg-[#11241B] border border-[#6EB884] dark:border-[#2F754B] p-4 space-y-3">
-                  <div>
-                    <p className="text-sm font-bold text-[#14532D] dark:text-emerald-300">
-                      Connected as @{malStatus.username || linkedUsername || 'MyAnimeList user'}
-                    </p>
-                    <p className="text-xs text-[#276749] dark:text-emerald-200/80 mt-0.5">
-                      Episode updates, scores, status changes, and removals sync automatically in both directions.
-                    </p>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-bold text-[#14532D] dark:text-emerald-300">
+                        Connected as @{malStatus.username || linkedUsername || 'MyAnimeList user'}
+                      </p>
+                      <p className="text-xs text-[#276749] dark:text-emerald-200/80 mt-0.5">
+                        Episode updates, scores, status changes, and removals sync automatically in both directions.
+                      </p>
+                    </div>
+                    {lastSyncedAt && (
+                      <span className="text-[11px] font-mono text-[#276749] dark:text-emerald-300/80 shrink-0">
+                        Synced {new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <button
@@ -229,12 +240,34 @@ export function MalSyncModal({
                     Authorize MHC with your MyAnimeList account so any episode watched, score
                     changed, or status updated here or on MyAnimeList updates both lists automatically.
                   </p>
+                  {malStatus.hasSecret === false && (
+                    <p className="text-[11px] text-[#9A3412] dark:text-amber-300 bg-[#FFF7ED] dark:bg-amber-950/30 border border-[#FDBA74] dark:border-amber-700/50 px-2.5 py-1.5">
+                      Note: <code className="font-mono font-bold">MAL_CLIENT_SECRET</code> is not set. If your MAL app type is <strong className="font-semibold">web</strong>, token exchange requires saving <code className="font-mono font-bold">MAL_CLIENT_SECRET</code> in server secrets.
+                    </p>
+                  )}
+                  <div className="flex items-center gap-2 bg-white dark:bg-[#090E14] border border-[#B7C8DA] dark:border-[#2E4866] px-2.5 py-1.5">
+                    <span className="text-[11px] font-bold text-[#4C5F73] dark:text-[#93ADC7] shrink-0">
+                      Callback URL:
+                    </span>
+                    <code className="flex-1 text-[11px] font-mono text-[#004C99] dark:text-[#7CC4FA] truncate">
+                      {callbackUrl}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyCallback()}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#D9E4F0_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border border-[#8CA2B8] dark:border-[#3E5571] text-[#1E3A56] dark:text-[#D8E6F5] rounded-xs shrink-0"
+                    >
+                      {copiedUri ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                      {copiedUri ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
                   <button
                     type="button"
                     onClick={() => void onConnectOAuth()}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#FBBF24_0%,#D97706_100%)] border border-[#B5720C] text-[#2F1D00] dark:text-[#1C0F00] rounded-xs hover:brightness-105 shadow-xs"
+                    disabled={malConnecting}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#FBBF24_0%,#D97706_100%)] border border-[#B5720C] text-[#2F1D00] dark:text-[#1C0F00] rounded-xs hover:brightness-105 shadow-xs disabled:opacity-60"
                   >
-                    Connect MyAnimeList Account
+                    {malConnecting ? 'Opening MyAnimeList...' : 'Connect MyAnimeList Account'}
                   </button>
                 </div>
               ) : (
