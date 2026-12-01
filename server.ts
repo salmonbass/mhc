@@ -475,7 +475,7 @@ async function resolveMalIdsViaAniList(malIds: number[]): Promise<Map<number, An
 
   for (let i = 0; i < missing.length; i += 50) {
     const chunk = missing.slice(i, i + 50);
-    const res = await fetch('https://graphql.anilist.co', {
+    let res = await fetch('https://graphql.anilist.co', {
       method: 'POST',
       signal: AbortSignal.timeout(8000),
       headers: {
@@ -484,6 +484,20 @@ async function resolveMalIdsViaAniList(malIds: number[]): Promise<Map<number, An
       },
       body: JSON.stringify({ query, variables: { ids: chunk } }),
     });
+
+    if (res.status === 429) {
+      const retryAfterSec = Math.min(5, Math.max(1, Number(res.headers.get('retry-after') || 2)));
+      await new Promise((r) => setTimeout(r, retryAfterSec * 1000));
+      res = await fetch('https://graphql.anilist.co', {
+        method: 'POST',
+        signal: AbortSignal.timeout(8000),
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ query, variables: { ids: chunk } }),
+      });
+    }
 
     if (!res.ok) {
       throw new Error(`AniList batch mapping failed (${res.status})`);
@@ -1391,7 +1405,8 @@ app.post('/api/mal/resolve', async (req, res) => {
 });
 
 async function startServer() {
-  const isProd = process.env.NODE_ENV === 'production';
+  const isProd =
+    process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
 
   if (!isProd) {
     const { createServer } = await import('vite');
@@ -1403,7 +1418,11 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/') || req.path.startsWith('/auth/')) {
+        res.status(404).json({ error: `Route not found: ${req.path}` });
+        return;
+      }
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
         res.sendFile(indexHtml);
@@ -1413,9 +1432,16 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Kiroku server listening on http://0.0.0.0:${PORT}`);
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Kiroku server listening on http://0.0.0.0:${PORT} (${isProd ? 'production' : 'development'})`);
   });
+
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 void startServer();
