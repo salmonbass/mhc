@@ -1,0 +1,175 @@
+{
+  "entities": {
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Personal player preferences and optional linked MyAnimeList username for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "preferredLang": {
+          "type": "string",
+          "enum": ["sub", "dub"],
+          "description": "Default audio track for AniEmbed playback"
+        },
+        "autoplay": {
+          "type": "boolean",
+          "description": "Default autoplay setting for AniEmbed iframe"
+        },
+        "malUsername": {
+          "type": "string",
+          "description": "Optional linked MyAnimeList username for one-click list syncing",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp"
+        }
+      },
+      "required": ["uid", "preferredLang", "autoplay", "createdAt", "updatedAt"]
+    },
+    "WatchlistEntry": {
+      "title": "WatchlistEntry",
+      "description": "A tracked anime series in the user's personal watchlist with AniList metadata, optional MyAnimeList ID, and episode progress.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the watchlist owner",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "anilistId": {
+          "type": "integer",
+          "description": "Numeric AniList media identifier used by AniEmbed"
+        },
+        "malId": {
+          "type": "integer",
+          "description": "Optional MyAnimeList anime identifier"
+        },
+        "title": {
+          "type": "string",
+          "description": "Primary display title (English or Romaji)",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "titleRomaji": {
+          "type": "string",
+          "description": "Romaji title from AniList",
+          "maxLength": 240
+        },
+        "coverImage": {
+          "type": "string",
+          "description": "AniList cover image URL",
+          "maxLength": 500
+        },
+        "bannerImage": {
+          "type": "string",
+          "description": "AniList banner image URL",
+          "maxLength": 500
+        },
+        "format": {
+          "type": "string",
+          "description": "Media format (TV, MOVIE, OVA, ONA, SPECIAL)",
+          "maxLength": 40
+        },
+        "releaseStatus": {
+          "type": "string",
+          "description": "AniList release status",
+          "maxLength": 40
+        },
+        "watchStatus": {
+          "type": "string",
+          "enum": ["watching", "plan_to_watch", "completed", "on_hold", "dropped"],
+          "description": "Personal tracking status"
+        },
+        "currentEpisode": {
+          "type": "integer",
+          "description": "Last watched or active episode number"
+        },
+        "totalEpisodes": {
+          "type": "integer",
+          "description": "Total episode count (0 if unknown)"
+        },
+        "rating": {
+          "type": "integer",
+          "description": "Personal score from 0 (unrated) to 10"
+        },
+        "preferredLang": {
+          "type": "string",
+          "enum": ["sub", "dub"],
+          "description": "Per-show audio track preference"
+        },
+        "notes": {
+          "type": "string",
+          "description": "Personal notes or timestamp reminders",
+          "maxLength": 1000
+        },
+        "genres": {
+          "type": "array",
+          "description": "Up to 10 AniList genre labels"
+        },
+        "nextAiringEpisode": {
+          "type": "integer",
+          "description": "Next airing episode number if currently airing (0 if none)"
+        },
+        "nextAiringAt": {
+          "type": "integer",
+          "description": "Unix timestamp in seconds for next airing episode (0 if none)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp"
+        }
+      },
+      "required": [
+        "ownerId",
+        "anilistId",
+        "title",
+        "titleRomaji",
+        "coverImage",
+        "bannerImage",
+        "format",
+        "releaseStatus",
+        "watchStatus",
+        "currentEpisode",
+        "totalEpisodes",
+        "rating",
+        "preferredLang",
+        "notes",
+        "genres",
+        "nextAiringEpisode",
+        "nextAiringAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Stores personal player preferences and linked MyAnimeList username for a single user."
+    },
+    "/users/{userId}/watchlist/{animeId}": {
+      "schema": { "$ref": "#/entities/WatchlistEntry" },
+      "description": "Stores an anime entry tracked by the owning user."
+    }
+  }
+}

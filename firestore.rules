@@ -1,0 +1,142 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidAnimeDocId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 16 && id.matches('^[0-9]+$');
+    }
+
+    function isValidUserPreferences(data, userId) {
+      return data.keys().hasAll(['uid', 'preferredLang', 'autoplay', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'preferredLang', 'autoplay', 'malUsername', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.preferredLang in ['sub', 'dub']
+        && data.autoplay is bool
+        && (!('malUsername' in data) || (data.malUsername is string && data.malUsername.size() <= 64 && data.malUsername.matches('^[a-zA-Z0-9_\\-]*$')))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWatchlistEntry(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'anilistId', 'title', 'titleRomaji', 'coverImage', 'bannerImage',
+          'format', 'releaseStatus', 'watchStatus', 'currentEpisode', 'totalEpisodes',
+          'rating', 'preferredLang', 'notes', 'genres', 'nextAiringEpisode',
+          'nextAiringAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'anilistId', 'malId', 'title', 'titleRomaji', 'coverImage', 'bannerImage',
+          'format', 'releaseStatus', 'watchStatus', 'currentEpisode', 'totalEpisodes',
+          'rating', 'preferredLang', 'notes', 'genres', 'nextAiringEpisode',
+          'nextAiringAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.anilistId is int
+        && data.anilistId > 0
+        && (!('malId' in data) || (data.malId is int && data.malId >= 0))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.titleRomaji is string && data.titleRomaji.size() <= 240
+        && data.coverImage is string && data.coverImage.size() <= 500
+        && data.bannerImage is string && data.bannerImage.size() <= 500
+        && data.format is string && data.format.size() <= 40
+        && data.releaseStatus is string && data.releaseStatus.size() <= 40
+        && data.watchStatus in ['watching', 'plan_to_watch', 'completed', 'on_hold', 'dropped']
+        && data.currentEpisode is int && data.currentEpisode >= 0 && data.currentEpisode <= 5000
+        && data.totalEpisodes is int && data.totalEpisodes >= 0 && data.totalEpisodes <= 5000
+        && data.rating is int && data.rating >= 0 && data.rating <= 10
+        && data.preferredLang in ['sub', 'dub']
+        && data.notes is string && data.notes.size() <= 1000
+        && data.genres is list && data.genres.size() <= 10
+        && (data.genres.size() == 0 || (data.genres[0] is string && data.genres[0].size() <= 60))
+        && data.nextAiringEpisode is int && data.nextAiringEpisode >= 0 && data.nextAiringEpisode <= 5000
+        && data.nextAiringAt is int && data.nextAiringAt >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPreferences(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPreferences(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['preferredLang', 'autoplay', 'malUsername', 'updatedAt']);
+
+      allow delete: if false;
+
+      match /watchlist/{animeId} {
+        allow get: if isValidId(userId) && isValidAnimeDocId(animeId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidAnimeDocId(animeId)
+          && isOwner(userId)
+          && isValidWatchlistEntry(incoming(), userId)
+          && string(incoming().anilistId) == animeId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId)
+          && isValidAnimeDocId(animeId)
+          && isOwner(userId)
+          && isValidWatchlistEntry(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().anilistId == existing().anilistId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'currentEpisode', 'watchStatus', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'watchStatus', 'currentEpisode', 'totalEpisodes', 'rating',
+              'preferredLang', 'notes', 'title', 'titleRomaji', 'coverImage',
+              'bannerImage', 'format', 'releaseStatus', 'genres', 'malId',
+              'nextAiringEpisode', 'nextAiringAt', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isValidId(userId) && isValidAnimeDocId(animeId) && isOwner(userId);
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Kiroku",
+  "description": "Personal anime watchlist tracker and theater powered by AniList metadata and AniEmbed streaming.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
