@@ -11,6 +11,7 @@ export interface MalOAuthStatus {
   connected: boolean;
   username: string;
   redirectUri: string;
+  redirectUriRegistered?: boolean | null;
 }
 
 interface MalMeEntry {
@@ -34,147 +35,329 @@ interface MalMeEntry {
   malUpdatedAtMs: number;
 }
 
+interface OAuthCallbackPayload {
+  type?: string;
+  username?: string;
+  sessionToken?: string;
+  error?: string;
+}
+
 interface UseMalSyncOptions {
   entries: WatchlistEntry[];
   entryMap: Map<number, WatchlistEntry>;
   readyForSync?: boolean;
-  onImportEntries: (
-    items: Array<Partial<WatchlistEntry> & { anilistId: number }>,
-    mode: 'merge' | 'overwrite'
-  ) => Promise<number>;
+  onImportEntries: (items: Array<Partial<WatchlistEntry> & { anilistId: number }>, mode: 'merge' | 'overwrite') => Promise<number>;
   onSaveUsername: (username: string) => Promise<void>;
 }
 
-function readStoredMalSessionToken(): string | null {
+const readStoredToken = (): string | null => {
   try {
     const val = window.localStorage.getItem(MAL_SESSION_STORAGE_KEY);
-    return val && val.trim().length > 0 ? val.trim() : null;
+    return val?.trim() || null;
   } catch {
     return null;
   }
-}
+};
 
-function writeStoredMalSessionToken(token: string | null): void {
+const writeStoredToken = (token: string | null) => {
   try {
-    if (token && token.trim().length > 0) {
-      window.localStorage.setItem(MAL_SESSION_STORAGE_KEY, token.trim());
-    } else {
-      window.localStorage.removeItem(MAL_SESSION_STORAGE_KEY);
-    }
+    if (token?.trim()) window.localStorage.setItem(MAL_SESSION_STORAGE_KEY, token.trim());
+    else window.localStorage.removeItem(MAL_SESSION_STORAGE_KEY);
   } catch {
-    // Ignore storage errors in restricted environments
+    // Ignore storage errors
+  }
+};
+
+export function isEmbeddedInIframe(): boolean {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
   }
 }
 
-export function useMalSync({
-  entries,
-  entryMap,
-  readyForSync = true,
-  onImportEntries,
-  onSaveUsername,
-}: UseMalSyncOptions) {
+export function useMalSync({ entries, entryMap, readyForSync = true, onImportEntries, onSaveUsername }: UseMalSyncOptions) {
   const [status, setStatus] = useState<MalOAuthStatus>({
     configured: false,
     hasSecret: false,
     connected: false,
     username: '',
     redirectUri: '',
+    redirectUriRegistered: null,
   });
   const [statusLoaded, setStatusLoaded] = useState(false);
   const [backendUnavailable, setBackendUnavailable] = useState(false);
+  const [redirectUriMismatch, setRedirectUriMismatch] = useState(false);
+  const [oauthRedirectEvent, setOauthRedirectEvent] = useState<'connected' | 'error' | null>(null);
   const [connecting, setConnecting] = useState(false);
+  const [pendingAuthUrl, setPendingAuthUrl] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
 
-  // Persisted sealed token for third-party-cookie-blocked iframes & page reloads
-  const sessionTokenRef = useRef<string | null>(readStoredMalSessionToken());
+  const sessionTokenRef = useRef<string | null>(readStoredToken());
   const lastAutoSyncRef = useRef<number>(0);
   const popupWatchTimerRef = useRef<number | null>(null);
-  const reconcileInFlightRef = useRef<Promise<{ pulled: number; pushed: number } | null> | null>(
-    null
-  );
+  const pollTimerRef = useRef<number | null>(null);
+  const reconcileInFlightRef = useRef<Promise<{ pulled: number; pushed: number } | null> | null>(null);
+
+  const stopAuthWatchers = useCallback(() => {
+    if (popupWatchTimerRef.current !== null) window.clearInterval(popupWatchTimerRef.current);
+    if (pollTimerRef.current !== null) window.clearInterval(pollTimerRef.current);
+    popupWatchTimerRef.current = null;
+    pollTimerRef.current = null;
+  }, []);
 
   const setSessionToken = useCallback((token: string | null) => {
-    const clean = token && token.trim().length > 0 ? token.trim() : null;
+    const clean = token?.trim() || null;
     sessionTokenRef.current = clean;
-    writeStoredMalSessionToken(clean);
+    writeStoredToken(clean);
   }, []);
 
   const authHeaders = useCallback((): Record<string, string> => {
-    // Refresh from storage in case callback wrote directly to same-origin localStorage
-    const latest = readStoredMalSessionToken();
-    if (latest && latest !== sessionTokenRef.current) {
-      sessionTokenRef.current = latest;
-    }
-    const headers: Record<string, string> = {
+    const latest = readStoredToken();
+    if (latest && latest !== sessionTokenRef.current) sessionTokenRef.current = latest;
+    return {
       'X-Requested-With': 'MHC',
+      ...(sessionTokenRef.current ? { Authorization: `Bearer ${sessionTokenRef.current}` } : {}),
     };
-    if (sessionTokenRef.current) {
-      headers.Authorization = `Bearer ${sessionTokenRef.current}`;
-    }
-    return headers;
   }, []);
 
-  const refreshStatus = useCallback(async () => {
-    try {
-      const res = await fetch('/api/mal/oauth/status', {
+  const malJsonRequest = useCallback(
+    async <T extends { refreshedToken?: string; error?: string; code?: string }>(
+      url: string,
+      init?: RequestInit
+    ): Promise<{ ok: boolean; status: number; data: T | null; nonJson?: boolean }> => {
+      const res = await fetch(url, {
+        ...init,
         credentials: 'include',
-        headers: authHeaders(),
+        headers: {
+          ...((init?.headers as Record<string, string>) || {}),
+          ...authHeaders(),
+        },
       });
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
-      if (!res.ok || !contentType.includes('application/json')) {
+      if (!contentType.includes('application/json')) {
         setBackendUnavailable(true);
-        return;
+        return { ok: false, status: res.status, data: null, nonJson: true };
       }
-      const data = (await res.json()) as MalOAuthStatus;
       setBackendUnavailable(false);
-      if (!data.connected && sessionTokenRef.current) {
+      const data = (await res.json().catch(() => null)) as T | null;
+      if (res.status === 401) {
         setSessionToken(null);
+        setStatus((s) => ({ ...s, connected: false, username: '' }));
+      } else if (data?.refreshedToken) {
+        setSessionToken(data.refreshedToken);
       }
-      setStatus(data);
+      return { ok: res.ok, status: res.status, data };
+    },
+    [authHeaders, setSessionToken]
+  );
+
+  const refreshStatus = useCallback(
+    async (fresh = false): Promise<MalOAuthStatus | null> => {
+      try {
+        const res = await malJsonRequest<MalOAuthStatus & { refreshedToken?: string; error?: string }>(
+          `/api/mal/oauth/status${fresh ? '?fresh=1' : ''}`
+        );
+        if (!res.ok || !res.data) return null;
+        if (!res.data.connected && sessionTokenRef.current) setSessionToken(null);
+        setRedirectUriMismatch(res.data.redirectUriRegistered === false);
+        setStatus(res.data);
+        return res.data;
+      } catch {
+        setBackendUnavailable(true);
+        return null;
+      } finally {
+        setStatusLoaded(true);
+      }
+    },
+    [malJsonRequest, setSessionToken]
+  );
+
+  useEffect(() => () => stopAuthWatchers(), [stopAuthWatchers]);
+
+  const applyOAuthPayload = useCallback(
+    (payload: OAuthCallbackPayload) => {
+      if (payload?.type === 'MAL_OAUTH_SUCCESS') {
+        stopAuthWatchers();
+        if (payload.sessionToken) setSessionToken(payload.sessionToken);
+        setConnecting(false);
+        setPendingAuthUrl(null);
+        setRedirectUriMismatch(false);
+        setSyncError(null);
+        setStatus((prev) => ({
+          ...prev,
+          connected: true,
+          username: payload.username || prev.username,
+          redirectUriRegistered: true,
+        }));
+        if (payload.username) void onSaveUsername(payload.username);
+      } else if (payload?.type === 'MAL_OAUTH_ERROR') {
+        stopAuthWatchers();
+        setConnecting(false);
+        setSyncError(payload.error || 'MyAnimeList authorization failed.');
+      }
+    },
+    [onSaveUsername, setSessionToken, stopAuthWatchers]
+  );
+
+  const consumeStoredOAuthResult = useCallback(() => {
+    try {
+      const raw = window.localStorage.getItem(MAL_OAUTH_STORAGE_EVENT_KEY);
+      if (!raw) return false;
+      window.localStorage.removeItem(MAL_OAUTH_STORAGE_EVENT_KEY);
+      const parsed = JSON.parse(raw) as { ts?: number; payload?: OAuthCallbackPayload };
+      if (parsed?.payload && (!parsed.ts || Date.now() - parsed.ts < 3 * 60 * 1000)) {
+        applyOAuthPayload(parsed.payload);
+        return true;
+      }
     } catch {
-      setBackendUnavailable(true);
-    } finally {
-      setStatusLoaded(true);
+      // Ignore storage errors
     }
-  }, [authHeaders, setSessionToken]);
+    return false;
+  }, [applyOAuthPayload]);
 
-  useEffect(() => {
-    void refreshStatus();
-  }, [refreshStatus]);
-
-  useEffect(() => {
-    return () => {
-      if (popupWatchTimerRef.current !== null) {
-        window.clearInterval(popupWatchTimerRef.current);
+  const submitTokenEndpoint = useCallback(
+    async (endpoint: string, body: Record<string, unknown>, fallbackErr: string): Promise<boolean> => {
+      stopAuthWatchers();
+      setSyncError(null);
+      setConnecting(true);
+      try {
+        const res = await malJsonRequest<{ ok?: boolean; username?: string; sessionToken?: string; error?: string }>(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok || !res.data?.ok) {
+          setSyncError(res.data?.error || fallbackErr);
+          return false;
+        }
+        applyOAuthPayload({ type: 'MAL_OAUTH_SUCCESS', username: res.data.username, sessionToken: res.data.sessionToken });
+        return true;
+      } catch {
+        setSyncError(fallbackErr);
+        return false;
+      } finally {
+        setConnecting(false);
       }
+    },
+    [applyOAuthPayload, malJsonRequest, stopAuthWatchers]
+  );
+
+  useEffect(() => {
+    let malErrorFromUrl: string | null = null;
+    let rawOAuthCallbackUrl: string | null = null;
+    try {
+      const url = new URL(window.location.href);
+      const malParam = url.searchParams.get('mal_oauth');
+      const errParam = url.searchParams.get('mal_error');
+      const codeParam = url.searchParams.get('code');
+      const stateParam = url.searchParams.get('state');
+      if (codeParam && stateParam) rawOAuthCallbackUrl = window.location.href;
+      if (malParam === 'connected' || malParam === 'error') setOauthRedirectEvent(malParam);
+      if (errParam) malErrorFromUrl = errParam;
+      if (malParam || errParam || (codeParam && stateParam)) {
+        ['code', 'state', 'mal_oauth', 'mal_error'].forEach((k) => url.searchParams.delete(k));
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+      }
+    } catch {
+      // Ignore URL parse issues
+    }
+
+    if (!consumeStoredOAuthResult() && malErrorFromUrl) setSyncError(malErrorFromUrl);
+    if (rawOAuthCallbackUrl) {
+      setOauthRedirectEvent('connected');
+      void submitTokenEndpoint('/api/mal/oauth/complete', { value: rawOAuthCallbackUrl }, 'Could not complete MyAnimeList login.').finally(() =>
+        void refreshStatus()
+      );
+    } else {
+      void refreshStatus();
+    }
+  }, [consumeStoredOAuthResult, refreshStatus, submitTokenEndpoint]);
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      const o = event.origin;
+      const allowed =
+        o === window.location.origin ||
+        /^https:\/\/[a-z0-9-]+\.(run\.app|onrender\.com)$/i.test(o) ||
+        /^http:\/\/localhost(:\d+)?$/i.test(o);
+      if (allowed) applyOAuthPayload(event.data as OAuthCallbackPayload);
     };
-  }, []);
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === MAL_OAUTH_STORAGE_EVENT_KEY && e.newValue) consumeStoredOAuthResult();
+    };
+    const handleFocus = () => {
+      if (!consumeStoredOAuthResult() && connecting) void refreshStatus();
+    };
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        channel = new BroadcastChannel('mhc_mal_oauth');
+        channel.onmessage = (e) => applyOAuthPayload(e.data as OAuthCallbackPayload);
+      }
+    } catch {
+      channel = null;
+    }
+    window.addEventListener('message', handleMessage);
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('focus', handleFocus);
+      channel?.close();
+    };
+  }, [applyOAuthPayload, connecting, consumeStoredOAuthResult, refreshStatus]);
+
+  const pollOnce = useCallback(
+    async (state: string): Promise<boolean> => {
+      if (!state) return false;
+      try {
+        const res = await malJsonRequest<OAuthCallbackPayload & { ready?: boolean }>(`/api/mal/oauth/poll?state=${encodeURIComponent(state)}`);
+        if (res.ok && res.data?.ready) {
+          applyOAuthPayload(res.data);
+          return true;
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+      return false;
+    },
+    [applyOAuthPayload, malJsonRequest]
+  );
+
+  const startServerPolling = useCallback(
+    (state: string) => {
+      if (!state) return;
+      if (pollTimerRef.current !== null) window.clearInterval(pollTimerRef.current);
+      let polls = 0;
+      pollTimerRef.current = window.setInterval(async () => {
+        if (++polls > 150) {
+          stopAuthWatchers();
+          setConnecting(false);
+          return;
+        }
+        await pollOnce(state);
+      }, 1200);
+    },
+    [pollOnce, stopAuthWatchers]
+  );
 
   const pushEntryToMal = useCallback(
     async (entry: WatchlistEntry): Promise<boolean> => {
       if (!status.connected) return false;
-
       let malId = entry.malId || 0;
       if (!malId) {
-        try {
-          const media = await fetchAnimeById(entry.anilistId);
-          malId = media.idMal || 0;
-        } catch {
-          return false;
-        }
+        malId = await fetchAnimeById(entry.anilistId).then((m) => m.idMal || 0).catch(() => 0);
       }
       if (!malId) return false;
 
       try {
-        const res = await fetch('/api/mal/status', {
+        const res = await malJsonRequest<{ error?: string; refreshedToken?: string }>('/api/mal/status', {
           method: 'PUT',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-            ...authHeaders(),
-          },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             malId,
             watchStatus: entry.watchStatus,
@@ -183,167 +366,94 @@ export function useMalSync({
             notes: entry.notes,
           }),
         });
-
         if (res.status === 401) {
-          setSessionToken(null);
-          setStatus((s) => ({ ...s, connected: false, username: '' }));
           setSyncError('MyAnimeList session expired. Reconnect to keep syncing.');
           return false;
         }
-
         if (!res.ok) {
-          const data = (await res.json().catch(() => ({}))) as { error?: string };
-          setSyncError(data.error || 'Could not push update to MyAnimeList.');
+          setSyncError(res.data?.error || 'Could not push update to MyAnimeList.');
           return false;
-        }
-
-        const json = (await res.json()) as { refreshedToken?: string };
-        if (json.refreshedToken) {
-          setSessionToken(json.refreshedToken);
         }
         return true;
       } catch {
-        setSyncError('Network error while pushing change to MyAnimeList.');
+        setSyncError('Network error while pushing update to MyAnimeList.');
         return false;
       }
     },
-    [authHeaders, setSessionToken, status.connected]
+    [malJsonRequest, status.connected]
   );
 
   const deleteEntryFromMal = useCallback(
     async (malId: number): Promise<boolean> => {
       if (!status.connected || !malId) return false;
       try {
-        const res = await fetch(`/api/mal/status/${malId}`, {
-          method: 'DELETE',
-          credentials: 'include',
-          headers: authHeaders(),
-        });
-        if (res.status === 401) {
-          setSessionToken(null);
-          setStatus((s) => ({ ...s, connected: false, username: '' }));
-          return false;
-        }
-        const json = (await res.json().catch(() => ({}))) as { refreshedToken?: string };
-        if (json.refreshedToken) {
-          setSessionToken(json.refreshedToken);
-        }
-        return res.ok;
+        return (await malJsonRequest(`/api/mal/status/${malId}`, { method: 'DELETE' })).ok;
       } catch {
         return false;
       }
     },
-    [authHeaders, setSessionToken, status.connected]
+    [malJsonRequest, status.connected]
   );
 
   const reconcileWithMal = useCallback(
     async (quiet = false): Promise<{ pulled: number; pushed: number } | null> => {
       if (!status.connected) return null;
-      if (reconcileInFlightRef.current) {
-        return reconcileInFlightRef.current;
-      }
+      if (reconcileInFlightRef.current) return reconcileInFlightRef.current;
 
-      const task = (async (): Promise<{ pulled: number; pushed: number } | null> => {
+      const task = (async () => {
         setSyncing(true);
         if (!quiet) setSyncError(null);
-
         try {
-          const res = await fetch('/api/mal/me/list', {
-            credentials: 'include',
-            headers: authHeaders(),
-          });
-
+          const res = await malJsonRequest<{ username?: string; entries?: MalMeEntry[]; error?: string }>('/api/mal/me/list');
           if (res.status === 401) {
-            setSessionToken(null);
-            setStatus((s) => ({ ...s, connected: false, username: '' }));
             if (!quiet) setSyncError('MyAnimeList session expired. Please reconnect.');
             return null;
           }
-
-          const data = (await res.json()) as {
-            username?: string;
-            refreshedToken?: string;
-            entries?: MalMeEntry[];
-            error?: string;
-          };
-
-          if (!res.ok) {
-            if (!quiet) setSyncError(data.error || 'Two-way sync failed.');
+          if (!res.ok || !res.data) {
+            if (!quiet) setSyncError(res.data?.error || 'Two-way sync failed.');
             return null;
           }
+          if (res.data.username) await onSaveUsername(res.data.username);
 
-          if (data.refreshedToken) {
-            setSessionToken(data.refreshedToken);
-          }
-          if (data.username) {
-            await onSaveUsername(data.username);
-          }
-
-          const malEntries = data.entries || [];
           const malByAnilist = new Map<number, MalMeEntry>();
           const toPullToLocal: Array<Partial<WatchlistEntry> & { anilistId: number }> = [];
           const toPushToMal: WatchlistEntry[] = [];
 
-          for (const malItem of malEntries) {
+          for (const malItem of res.data.entries || []) {
             malByAnilist.set(malItem.anilistId, malItem);
             const local = entryMap.get(malItem.anilistId);
-
             if (!local) {
               toPullToLocal.push(malItem);
               continue;
             }
-
-            const normalizedMalEp =
-              malItem.watchStatus === 'completed' && malItem.totalEpisodes > 0
-                ? malItem.totalEpisodes
-                : malItem.currentEpisode;
-
+            const normalizedEp = malItem.watchStatus === 'completed' && malItem.totalEpisodes > 0 ? malItem.totalEpisodes : malItem.currentEpisode;
             const differs =
               local.watchStatus !== malItem.watchStatus ||
-              local.currentEpisode !== normalizedMalEp ||
+              local.currentEpisode !== normalizedEp ||
               local.rating !== malItem.rating ||
               (local.notes || '').trim() !== (malItem.notes || '').trim();
-
             if (!differs) continue;
-
-            // Most recent edit wins (5s grace for clock skew)
             if (malItem.malUpdatedAtMs >= local.updatedAtMs - 5000) {
-              toPullToLocal.push({
-                ...malItem,
-                currentEpisode: normalizedMalEp,
-                preferredLang: local.preferredLang,
-              });
+              toPullToLocal.push({ ...malItem, currentEpisode: normalizedEp, preferredLang: local.preferredLang });
             } else {
               toPushToMal.push({ ...local, malId: malItem.malId });
             }
           }
 
-          // Push local-only entries up to MAL
           for (const local of entries) {
-            if (!malByAnilist.has(local.anilistId)) {
-              toPushToMal.push(local);
-            }
+            if (!malByAnilist.has(local.anilistId)) toPushToMal.push(local);
           }
 
-          if (toPullToLocal.length > 0) {
-            await onImportEntries(toPullToLocal, 'overwrite');
-          }
-
+          if (toPullToLocal.length > 0) await onImportEntries(toPullToLocal, 'overwrite');
           let pushedCount = 0;
           for (const entry of toPushToMal) {
-            const ok = await pushEntryToMal(entry);
-            if (ok) {
-              pushedCount += 1;
-            }
+            if (await pushEntryToMal(entry)) pushedCount += 1;
           }
-
           lastAutoSyncRef.current = Date.now();
           setLastSyncedAt(Date.now());
           return { pulled: toPullToLocal.length, pushed: pushedCount };
         } catch (err) {
-          if (!quiet) {
-            setSyncError(err instanceof Error ? err.message : 'Two-way sync failed.');
-          }
+          if (!quiet) setSyncError(err instanceof Error ? err.message : 'Two-way sync failed.');
           return null;
         } finally {
           setSyncing(false);
@@ -354,181 +464,52 @@ export function useMalSync({
       reconcileInFlightRef.current = task;
       return task;
     },
-    [
-      authHeaders,
-      entries,
-      entryMap,
-      onImportEntries,
-      onSaveUsername,
-      pushEntryToMal,
-      setSessionToken,
-      status.connected,
-    ]
+    [entries, entryMap, malJsonRequest, onImportEntries, onSaveUsername, pushEntryToMal, status.connected]
   );
 
-  const applyOAuthPayload = useCallback(
-    (payload: {
-      type?: string;
-      username?: string;
-      sessionToken?: string;
-      error?: string;
-    }) => {
-      if (payload?.type === 'MAL_OAUTH_SUCCESS') {
-        if (popupWatchTimerRef.current !== null) {
-          window.clearInterval(popupWatchTimerRef.current);
-          popupWatchTimerRef.current = null;
-        }
-        if (payload.sessionToken) {
-          setSessionToken(payload.sessionToken);
-        }
-        setConnecting(false);
-        setSyncError(null);
-        setStatus((prev) => ({
-          ...prev,
-          connected: true,
-          username: payload.username || prev.username,
-        }));
-        if (payload.username) {
-          void onSaveUsername(payload.username);
-        }
-      } else if (payload?.type === 'MAL_OAUTH_ERROR') {
-        if (popupWatchTimerRef.current !== null) {
-          window.clearInterval(popupWatchTimerRef.current);
-          popupWatchTimerRef.current = null;
-        }
-        setConnecting(false);
-        setSyncError(payload.error || 'MyAnimeList authorization failed.');
-      }
-    },
-    [onSaveUsername, setSessionToken]
-  );
-
-  const consumeStoredOAuthResult = useCallback(() => {
-    try {
-      const raw = window.localStorage.getItem(MAL_OAUTH_STORAGE_EVENT_KEY);
-      if (!raw) return false;
-      window.localStorage.removeItem(MAL_OAUTH_STORAGE_EVENT_KEY);
-      const parsed = JSON.parse(raw) as {
-        ts?: number;
-        payload?: {
-          type?: string;
-          username?: string;
-          sessionToken?: string;
-          error?: string;
-        };
-      };
-      if (
-        parsed?.payload &&
-        (!parsed.ts || Date.now() - parsed.ts < 2 * 60 * 1000)
-      ) {
-        applyOAuthPayload(parsed.payload);
-        return true;
-      }
-    } catch {
-      // Ignore storage failures
-    }
-    return false;
-  }, [applyOAuthPayload]);
-
-  // Listen for OAuth popup completion via postMessage, BroadcastChannel, and storage events
-  useEffect(() => {
-    consumeStoredOAuthResult();
-
-    const handleMessage = (event: MessageEvent) => {
-      const origin = event.origin;
-      const allowed =
-        origin === window.location.origin ||
-        /^https:\/\/[a-z0-9-]+\.run\.app$/i.test(origin) ||
-        /^https:\/\/[a-z0-9-]+\.onrender\.com$/i.test(origin) ||
-        /^http:\/\/localhost(:\d+)?$/i.test(origin);
-      if (!allowed) {
-        return;
-      }
-      applyOAuthPayload(
-        event.data as {
-          type?: string;
-          username?: string;
-          sessionToken?: string;
-          error?: string;
-        }
-      );
-    };
-
-    const handleStorage = (event: StorageEvent) => {
-      if (event.key !== MAL_OAUTH_STORAGE_EVENT_KEY || !event.newValue) return;
-      consumeStoredOAuthResult();
-    };
-
-    const handleResumeCheck = () => {
-      if (consumeStoredOAuthResult()) return;
-      if (connecting) {
-        void refreshStatus();
-      }
-    };
-
-    let channel: BroadcastChannel | null = null;
-    try {
-      if (typeof BroadcastChannel !== 'undefined') {
-        channel = new BroadcastChannel('mhc_mal_oauth');
-        channel.onmessage = (event) => {
-          applyOAuthPayload(
-            event.data as {
-              type?: string;
-              username?: string;
-              sessionToken?: string;
-              error?: string;
-            }
-          );
-        };
-      }
-    } catch {
-      channel = null;
-    }
-
-    window.addEventListener('message', handleMessage);
-    window.addEventListener('storage', handleStorage);
-    window.addEventListener('focus', handleResumeCheck);
-    return () => {
-      window.removeEventListener('message', handleMessage);
-      window.removeEventListener('storage', handleStorage);
-      window.removeEventListener('focus', handleResumeCheck);
-      if (channel) channel.close();
-    };
-  }, [applyOAuthPayload, connecting, consumeStoredOAuthResult, refreshStatus]);
-
-  // Auto-reconcile when MAL becomes connected (after watchlist is ready) or user returns to tab
   useEffect(() => {
     if (!status.connected || !readyForSync) return;
-    if (Date.now() - lastAutoSyncRef.current > 45_000) {
-      void reconcileWithMal(true);
-    }
-
+    if (Date.now() - lastAutoSyncRef.current > 45_000) void reconcileWithMal(true);
     const onFocus = () => {
-      if (Date.now() - lastAutoSyncRef.current > 45_000) {
-        void reconcileWithMal(true);
-      }
+      if (Date.now() - lastAutoSyncRef.current > 45_000) void reconcileWithMal(true);
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [readyForSync, reconcileWithMal, status.connected]);
 
+  const requestAuthUrl = useCallback(
+    async (mode: 'popup' | 'redirect', omitRedirectUri?: boolean) => {
+      const res = await malJsonRequest<{ url?: string; state?: string; code?: string; error?: string }>(
+        `/api/mal/oauth/url?mode=${mode}${omitRedirectUri ? '&omitRedirectUri=1' : ''}`
+      );
+      if (res.nonJson) {
+        setSyncError('Backend API server is not reachable. Deploy as a Node Web Service running server.ts.');
+        return null;
+      }
+      if (!res.ok || !res.data?.url) {
+        if (res.data?.code === 'REDIRECT_URI_MISMATCH') setRedirectUriMismatch(true);
+        setSyncError(res.data?.error || 'Could not start MyAnimeList authorization.');
+        return null;
+      }
+      return res.data;
+    },
+    [malJsonRequest]
+  );
+
   const connectWithOAuth = useCallback(
-    async (sameTabRedirect = false) => {
+    async (mode: 'auto' | 'popup' | 'redirect' = 'popup', options?: { omitRedirectUri?: boolean }) => {
       setSyncError(null);
       setConnecting(true);
+      const resolvedMode: 'popup' | 'redirect' = mode === 'redirect' && !isEmbeddedInIframe() ? 'redirect' : 'popup';
 
-      if (sameTabRedirect) {
+      if (resolvedMode === 'redirect') {
         try {
-          const res = await fetch('/api/mal/oauth/url?mode=redirect', {
-            credentials: 'include',
-            headers: authHeaders(),
-          });
-          const data = (await res.json()) as { url?: string; error?: string };
-          if (!res.ok || !data.url) {
+          const data = await requestAuthUrl('redirect', options?.omitRedirectUri);
+          if (!data?.url) {
             setConnecting(false);
-            setSyncError(data.error || 'MAL OAuth is not configured on the server.');
             return;
           }
+          setPendingAuthUrl(data.url);
           window.location.href = data.url;
         } catch {
           setConnecting(false);
@@ -537,106 +518,121 @@ export function useMalSync({
         return;
       }
 
-      // Open blank popup synchronously inside the click gesture so Safari/Chrome never block it
-      const popup = window.open(
-        'about:blank',
-        'mal_oauth_popup',
-        'width=600,height=720,scrollbars=yes,resizable=yes'
-      );
-      if (!popup) {
-        setConnecting(false);
-        setSyncError('Popup blocked by browser. Use "Same-Tab Login" below or allow popups.');
-        return;
+      const popup = window.open('about:blank', 'mal_oauth_popup', 'width=600,height=720,scrollbars=yes,resizable=yes');
+      if (popup) {
+        try {
+          popup.document.write('<!doctype html><html><body style="background:#0b0d12;color:#f4f5f7;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><p>Opening MyAnimeList...</p></body></html>');
+          popup.document.close();
+        } catch {
+          // Ignore cross-origin errors
+        }
       }
 
       try {
-        popup.document.write(
-          '<!doctype html><html><body style="background:#0b0d12;color:#f4f5f7;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><p>Connecting to MyAnimeList...</p></body></html>'
-        );
-        popup.document.close();
-      } catch {
-        // Ignore cross-origin document access errors
-      }
-
-      try {
-        const res = await fetch('/api/mal/oauth/url?mode=popup', {
-          credentials: 'include',
-          headers: authHeaders(),
-        });
-        const contentType = (res.headers.get('content-type') || '').toLowerCase();
-        if (!contentType.includes('application/json')) {
-          popup.close();
+        const data = await requestAuthUrl('popup', options?.omitRedirectUri);
+        if (!data?.url) {
+          popup?.close();
           setConnecting(false);
-          setBackendUnavailable(true);
-          setSyncError('Backend API server is not reachable. Deploy as a Node Web Service running server.ts.');
           return;
         }
-        const data = (await res.json()) as {
-          url?: string;
-          configured?: boolean;
-          redirectUri?: string;
-          error?: string;
-        };
-
-        if (!res.ok || !data.url) {
-          popup.close();
+        setRedirectUriMismatch(Boolean(options?.omitRedirectUri));
+        setPendingAuthUrl(data.url);
+        if (data.state) startServerPolling(data.state);
+        if (!popup) {
           setConnecting(false);
-          setSyncError(data.error || 'MAL OAuth is not configured on the server.');
+          setSyncError('Popup was blocked by browser. Use the manual link below or allow popups.');
           return;
         }
-
         popup.location.href = data.url;
-
-        if (popupWatchTimerRef.current !== null) {
-          window.clearInterval(popupWatchTimerRef.current);
-        }
+        if (popupWatchTimerRef.current !== null) window.clearInterval(popupWatchTimerRef.current);
+        const authState = data.state || '';
         let ticks = 0;
         popupWatchTimerRef.current = window.setInterval(() => {
-          ticks += 1;
-          if (ticks > 360 || popup.closed) {
+          if (++ticks > 360 || popup.closed) {
             if (popupWatchTimerRef.current !== null) {
               window.clearInterval(popupWatchTimerRef.current);
               popupWatchTimerRef.current = null;
             }
-            setConnecting(false);
             if (!consumeStoredOAuthResult()) {
-              void refreshStatus();
+              void (async () => {
+                if (authState && (await pollOnce(authState))) return;
+                await new Promise((r) => setTimeout(r, 800));
+                if (authState && (await pollOnce(authState))) return;
+                const latest = await refreshStatus();
+                if (!latest?.connected) {
+                  stopAuthWatchers();
+                  setConnecting(false);
+                }
+              })();
             }
           }
-        }, 500);
+        }, 600);
       } catch {
-        popup.close();
+        popup?.close();
         setConnecting(false);
         setSyncError('Failed to start MyAnimeList authorization.');
       }
     },
-    [authHeaders, consumeStoredOAuthResult, refreshStatus]
+    [consumeStoredOAuthResult, pollOnce, refreshStatus, requestAuthUrl, startServerPolling, stopAuthWatchers]
+  );
+
+  const generateManualAuthLink = useCallback(
+    async (options?: { omitRedirectUri?: boolean }): Promise<string | null> => {
+      setSyncError(null);
+      try {
+        const data = await requestAuthUrl('popup', options?.omitRedirectUri);
+        if (!data?.url) return null;
+        setPendingAuthUrl(data.url);
+        if (data.state) startServerPolling(data.state);
+        return data.url;
+      } catch {
+        setSyncError('Failed to generate MAL authorization link.');
+        return null;
+      }
+    },
+    [requestAuthUrl, startServerPolling]
   );
 
   const disconnectOAuth = useCallback(async () => {
+    stopAuthWatchers();
     setSessionToken(null);
+    setPendingAuthUrl(null);
     try {
-      await fetch('/api/mal/oauth/disconnect', {
-        method: 'POST',
-        credentials: 'include',
-        headers: authHeaders(),
-      });
+      await malJsonRequest('/api/mal/oauth/disconnect', { method: 'POST' });
     } finally {
       setStatus((prev) => ({ ...prev, connected: false, username: '' }));
     }
-  }, [authHeaders, setSessionToken]);
+  }, [malJsonRequest, setSessionToken, stopAuthWatchers]);
 
   return {
     malStatus: status,
     malStatusLoaded: statusLoaded,
     malBackendUnavailable: backendUnavailable,
+    malRedirectUriMismatch: redirectUriMismatch,
+    malOAuthRedirectEvent: oauthRedirectEvent,
+    clearMalOAuthRedirectEvent: () => setOauthRedirectEvent(null),
     malConnecting: connecting,
+    malPendingAuthUrl: pendingAuthUrl,
     malSyncing: syncing,
     lastSyncedAt,
     malSyncError: syncError,
     clearMalSyncError: () => setSyncError(null),
     refreshStatus,
+    cancelConnecting: useCallback(() => {
+      stopAuthWatchers();
+      setConnecting(false);
+    }, [stopAuthWatchers]),
     connectWithOAuth,
+    generateManualAuthLink,
+    completeManualOAuth: useCallback(
+      (value: string) => submitTokenEndpoint('/api/mal/oauth/complete', { value }, 'Could not verify Connection Code or Callback URL.'),
+      [submitTokenEndpoint]
+    ),
+    connectWithAccessToken: useCallback(
+      (accessToken: string, refreshToken?: string) =>
+        submitTokenEndpoint('/api/mal/oauth/token', { accessToken, refreshToken }, 'Invalid MyAnimeList access token.'),
+      [submitTokenEndpoint]
+    ),
     disconnectOAuth,
     reconcileWithMal,
     pushEntryToMal,

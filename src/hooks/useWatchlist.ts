@@ -1,10 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-  type User,
-} from 'firebase/auth';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -19,13 +14,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import {
-  auth,
-  db,
-  googleProvider,
-  handleFirestoreError,
-  OperationType,
-} from '../lib/firebase';
+import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   clampInt,
   clearEpisodeProgressLocal,
@@ -34,23 +23,80 @@ import {
   loadLocalPreferences,
   loadLocalWatchlist,
   recordRecentlyWatched,
+  resolveStatusForEpisode,
   sanitizeWatchlistEntry,
   saveEpisodeProgressLocal,
   saveLocalPreferences,
   saveLocalWatchlist,
 } from '../lib/storage';
-import type {
-  AniListMedia,
-  AudioTrack,
-  UserPreferences,
-  WatchStatus,
-  WatchlistEntry,
-} from '../types/anime';
+import type { AniListMedia, AudioTrack, UserPreferences, WatchStatus, WatchlistEntry } from '../types/anime';
 
-function toMillis(val: unknown): number {
-  if (val instanceof Timestamp) return val.toMillis();
-  if (typeof val === 'number') return val;
-  return Date.now();
+const toMillis = (val: unknown): number =>
+  val instanceof Timestamp ? val.toMillis() : typeof val === 'number' ? val : Date.now();
+
+function docToWatchlistEntry(d: Record<string, unknown>, uid: string): WatchlistEntry {
+  return sanitizeWatchlistEntry(
+    {
+      ownerId: String(d.ownerId || uid),
+      anilistId: Number(d.anilistId),
+      malId: Number(d.malId || 0),
+      title: String(d.title || ''),
+      titleRomaji: String(d.titleRomaji || ''),
+      coverImage: String(d.coverImage || ''),
+      bannerImage: String(d.bannerImage || ''),
+      format: String(d.format || 'TV'),
+      releaseStatus: String(d.releaseStatus || 'FINISHED'),
+      watchStatus: (d.watchStatus as WatchStatus) || 'watching',
+      currentEpisode: Number(d.currentEpisode || 0),
+      totalEpisodes: Number(d.totalEpisodes || 0),
+      rating: Number(d.rating || 0),
+      preferredLang: (d.preferredLang as AudioTrack) || 'sub',
+      notes: String(d.notes || ''),
+      genres: Array.isArray(d.genres) ? (d.genres as string[]) : [],
+      nextAiringEpisode: Number(d.nextAiringEpisode || 0),
+      nextAiringAt: Number(d.nextAiringAt || 0),
+      resumeEpisode: Number(d.resumeEpisode || 0),
+      resumeSeconds: Number(d.resumeSeconds || 0),
+      resumeDuration: Number(d.resumeDuration || 0),
+      createdAtMs: toMillis(d.createdAt),
+      updatedAtMs: toMillis(d.updatedAt),
+    },
+    uid
+  );
+}
+
+function entryToMutableFields(clean: WatchlistEntry) {
+  return {
+    malId: clean.malId || 0,
+    title: clean.title,
+    titleRomaji: clean.titleRomaji,
+    coverImage: clean.coverImage,
+    bannerImage: clean.bannerImage,
+    format: clean.format,
+    releaseStatus: clean.releaseStatus,
+    watchStatus: clean.watchStatus,
+    currentEpisode: clean.currentEpisode,
+    totalEpisodes: clean.totalEpisodes,
+    rating: clean.rating,
+    preferredLang: clean.preferredLang,
+    notes: clean.notes,
+    genres: clean.genres,
+    nextAiringEpisode: clean.nextAiringEpisode,
+    nextAiringAt: clean.nextAiringAt,
+    resumeEpisode: clean.resumeEpisode || 0,
+    resumeSeconds: clean.resumeSeconds || 0,
+    resumeDuration: clean.resumeDuration || 0,
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function entryToCreateDoc(clean: WatchlistEntry, uid: string) {
+  return {
+    ownerId: uid,
+    anilistId: clean.anilistId,
+    ...entryToMutableFields(clean),
+    createdAt: serverTimestamp(),
+  };
 }
 
 export function useWatchlist() {
@@ -65,8 +111,16 @@ export function useWatchlist() {
   const lastCloudProgressSyncRef = useRef<Record<number, { timeMs: number; sec: number; ep: number }>>({});
   const lastLocalProgressSyncRef = useRef<Record<number, { timeMs: number; sec: number; ep: number }>>({});
 
+  const commitLocalEntries = useCallback((updater: (prev: WatchlistEntry[]) => WatchlistEntry[]) => {
+    setEntries((prev) => {
+      const next = updater(prev);
+      saveLocalWatchlist(next);
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (nextUser) => {
+    return onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
       if (!nextUser) {
@@ -76,17 +130,15 @@ export function useWatchlist() {
         setLoadingCloud(false);
       }
     });
-    return () => unsub();
   }, []);
 
   useEffect(() => {
     if (!authReady || !user) return;
     setLoadingCloud(true);
 
-    const userDocRef = doc(db, 'users', user.uid);
     const userPath = `users/${user.uid}`;
-
-    const initUserAndPrefs = async () => {
+    const userDocRef = doc(db, 'users', user.uid);
+    void (async () => {
       try {
         const snap = await getDoc(userDocRef);
         if (!snap.exists()) {
@@ -111,49 +163,14 @@ export function useWatchlist() {
       } catch (err) {
         handleFirestoreError(err, OperationType.GET, userPath);
       }
-    };
-
-    void initUserAndPrefs();
+    })();
 
     const watchlistPath = `users/${user.uid}/watchlist`;
-    const q = query(collection(db, watchlistPath), where('ownerId', '==', user.uid));
-
-    const unsub = onSnapshot(
-      q,
+    return onSnapshot(
+      query(collection(db, watchlistPath), where('ownerId', '==', user.uid)),
       async (snapshot) => {
-        const cloudEntries: WatchlistEntry[] = snapshot.docs.map((docSnap) => {
-          const d = docSnap.data();
-          return sanitizeWatchlistEntry(
-            {
-              ownerId: String(d.ownerId || user.uid),
-              anilistId: Number(d.anilistId),
-              malId: Number(d.malId || 0),
-              title: String(d.title || ''),
-              titleRomaji: String(d.titleRomaji || ''),
-              coverImage: String(d.coverImage || ''),
-              bannerImage: String(d.bannerImage || ''),
-              format: String(d.format || 'TV'),
-              releaseStatus: String(d.releaseStatus || 'FINISHED'),
-              watchStatus: (d.watchStatus as WatchStatus) || 'watching',
-              currentEpisode: Number(d.currentEpisode || 0),
-              totalEpisodes: Number(d.totalEpisodes || 0),
-              rating: Number(d.rating || 0),
-              preferredLang: (d.preferredLang as AudioTrack) || 'sub',
-              notes: String(d.notes || ''),
-              genres: Array.isArray(d.genres) ? (d.genres as string[]) : [],
-              nextAiringEpisode: Number(d.nextAiringEpisode || 0),
-              nextAiringAt: Number(d.nextAiringAt || 0),
-              resumeEpisode: Number(d.resumeEpisode || 0),
-              resumeSeconds: Number(d.resumeSeconds || 0),
-              resumeDuration: Number(d.resumeDuration || 0),
-              createdAtMs: toMillis(d.createdAt),
-              updatedAtMs: toMillis(d.updatedAt),
-            },
-            user.uid
-          );
-        });
+        const cloudEntries = snapshot.docs.map((docSnap) => docToWatchlistEntry(docSnap.data(), user.uid));
 
-        // One-time merge of any guest localStorage entries on sign-in
         if (migratedUidRef.current !== user.uid) {
           migratedUidRef.current = user.uid;
           const localGuest = loadLocalWatchlist();
@@ -163,33 +180,10 @@ export function useWatchlist() {
             if (toMigrate.length > 0) {
               try {
                 for (let i = 0; i < toMigrate.length; i += 400) {
-                  const chunk = toMigrate.slice(i, i + 400);
                   const batch = writeBatch(db);
-                  for (const item of chunk) {
+                  for (const item of toMigrate.slice(i, i + 400)) {
                     const clean = sanitizeWatchlistEntry(item, user.uid);
-                    const ref = doc(db, watchlistPath, String(clean.anilistId));
-                    batch.set(ref, {
-                      ownerId: user.uid,
-                      anilistId: clean.anilistId,
-                      malId: clean.malId || 0,
-                      title: clean.title,
-                      titleRomaji: clean.titleRomaji,
-                      coverImage: clean.coverImage,
-                      bannerImage: clean.bannerImage,
-                      format: clean.format,
-                      releaseStatus: clean.releaseStatus,
-                      watchStatus: clean.watchStatus,
-                      currentEpisode: clean.currentEpisode,
-                      totalEpisodes: clean.totalEpisodes,
-                      rating: clean.rating,
-                      preferredLang: clean.preferredLang,
-                      notes: clean.notes,
-                      genres: clean.genres,
-                      nextAiringEpisode: clean.nextAiringEpisode,
-                      nextAiringAt: clean.nextAiringAt,
-                      createdAt: serverTimestamp(),
-                      updatedAt: serverTimestamp(),
-                    });
+                    batch.set(doc(db, watchlistPath, String(clean.anilistId)), entryToCreateDoc(clean, user.uid));
                   }
                   await batch.commit();
                 }
@@ -210,31 +204,19 @@ export function useWatchlist() {
         handleFirestoreError(error, OperationType.LIST, watchlistPath);
       }
     );
-
-    return () => unsub();
   }, [authReady, user]);
 
-  const entryMap = useMemo(() => {
-    const map = new Map<number, WatchlistEntry>();
-    for (const item of entries) {
-      map.set(item.anilistId, item);
-    }
-    return map;
-  }, [entries]);
+  const entryMap = useMemo(() => new Map(entries.map((item) => [item.anilistId, item])), [entries]);
 
   const upsertEntry = useCallback(
     async (rawEntry: WatchlistEntry) => {
-      const ownerId = user ? user.uid : 'local';
-      const clean = sanitizeWatchlistEntry(rawEntry, ownerId);
-
+      const clean = sanitizeWatchlistEntry(rawEntry, user ? user.uid : 'local');
       if (!user) {
-        setEntries((prev) => {
+        commitLocalEntries((prev) => {
           const exists = prev.some((e) => e.anilistId === clean.anilistId);
-          const next = exists
+          return exists
             ? prev.map((e) => (e.anilistId === clean.anilistId ? { ...clean, updatedAtMs: Date.now() } : e))
             : [{ ...clean, createdAtMs: Date.now(), updatedAtMs: Date.now() }, ...prev];
-          saveLocalWatchlist(next);
-          return next;
         });
         return;
       }
@@ -242,99 +224,39 @@ export function useWatchlist() {
       const path = `users/${user.uid}/watchlist/${clean.anilistId}`;
       const docRef = doc(db, `users/${user.uid}/watchlist`, String(clean.anilistId));
       const existing = entryMap.get(clean.anilistId);
-
       try {
-        if (!existing) {
-          await setDoc(docRef, {
-            ownerId: user.uid,
-            anilistId: clean.anilistId,
-            malId: clean.malId || 0,
-            title: clean.title,
-            titleRomaji: clean.titleRomaji,
-            coverImage: clean.coverImage,
-            bannerImage: clean.bannerImage,
-            format: clean.format,
-            releaseStatus: clean.releaseStatus,
-            watchStatus: clean.watchStatus,
-            currentEpisode: clean.currentEpisode,
-            totalEpisodes: clean.totalEpisodes,
-            rating: clean.rating,
-            preferredLang: clean.preferredLang,
-            notes: clean.notes,
-            genres: clean.genres,
-            nextAiringEpisode: clean.nextAiringEpisode,
-            nextAiringAt: clean.nextAiringAt,
-            resumeEpisode: clean.resumeEpisode || 0,
-            resumeSeconds: clean.resumeSeconds || 0,
-            resumeDuration: clean.resumeDuration || 0,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          await updateDoc(docRef, {
-            malId: clean.malId || 0,
-            watchStatus: clean.watchStatus,
-            currentEpisode: clean.currentEpisode,
-            totalEpisodes: clean.totalEpisodes,
-            rating: clean.rating,
-            preferredLang: clean.preferredLang,
-            notes: clean.notes,
-            title: clean.title,
-            titleRomaji: clean.titleRomaji,
-            coverImage: clean.coverImage,
-            bannerImage: clean.bannerImage,
-            format: clean.format,
-            releaseStatus: clean.releaseStatus,
-            genres: clean.genres,
-            nextAiringEpisode: clean.nextAiringEpisode,
-            nextAiringAt: clean.nextAiringAt,
-            resumeEpisode: clean.resumeEpisode || 0,
-            resumeSeconds: clean.resumeSeconds || 0,
-            resumeDuration: clean.resumeDuration || 0,
-            updatedAt: serverTimestamp(),
-          });
-        }
+        if (!existing) await setDoc(docRef, entryToCreateDoc(clean, user.uid));
+        else await updateDoc(docRef, entryToMutableFields(clean));
       } catch (err) {
         handleFirestoreError(err, existing ? OperationType.UPDATE : OperationType.CREATE, path);
       }
     },
-    [entryMap, user]
+    [commitLocalEntries, entryMap, user]
   );
 
   const trackMedia = useCallback(
     async (
       media: AniListMedia,
-      options?: {
-        watchStatus?: WatchStatus;
-        currentEpisode?: number;
-        preferredLang?: AudioTrack;
-      }
+      options?: { watchStatus?: WatchStatus; currentEpisode?: number; preferredLang?: AudioTrack }
     ) => {
       const existing = entryMap.get(media.id);
-      if (existing) {
-        const updated: WatchlistEntry = {
-          ...existing,
-          malId: media.idMal ?? existing.malId ?? 0,
-          title: media.title.english || media.title.romaji || existing.title,
-          coverImage: media.coverImage.extraLarge || media.coverImage.large || existing.coverImage,
-          bannerImage: media.bannerImage || existing.bannerImage,
-          totalEpisodes: media.episodes ?? existing.totalEpisodes,
-          nextAiringEpisode: media.nextAiringEpisode?.episode ?? existing.nextAiringEpisode,
-          nextAiringAt: media.nextAiringEpisode?.airingAt ?? existing.nextAiringAt,
-          watchStatus: options?.watchStatus ?? existing.watchStatus,
-          currentEpisode: options?.currentEpisode ?? existing.currentEpisode,
-          preferredLang: options?.preferredLang ?? existing.preferredLang,
-        };
-        await upsertEntry(updated);
-        return updated;
-      }
-
-      const created = createEntryFromMedia(media, user ? user.uid : 'local', {
-        preferredLang: preferences.preferredLang,
-        ...options,
-      });
-      await upsertEntry(created);
-      return created;
+      const entry = existing
+        ? {
+            ...existing,
+            malId: media.idMal ?? existing.malId ?? 0,
+            title: media.title.english || media.title.romaji || existing.title,
+            coverImage: media.coverImage.extraLarge || media.coverImage.large || existing.coverImage,
+            bannerImage: media.bannerImage || existing.bannerImage,
+            totalEpisodes: media.episodes ?? existing.totalEpisodes,
+            nextAiringEpisode: media.nextAiringEpisode?.episode ?? existing.nextAiringEpisode,
+            nextAiringAt: media.nextAiringEpisode?.airingAt ?? existing.nextAiringAt,
+            watchStatus: options?.watchStatus ?? existing.watchStatus,
+            currentEpisode: options?.currentEpisode ?? existing.currentEpisode,
+            preferredLang: options?.preferredLang ?? existing.preferredLang,
+          }
+        : createEntryFromMedia(media, user ? user.uid : 'local', { preferredLang: preferences.preferredLang, ...options });
+      await upsertEntry(entry);
+      return entry;
     },
     [entryMap, preferences.preferredLang, upsertEntry, user]
   );
@@ -344,46 +266,35 @@ export function useWatchlist() {
       const existing = entryMap.get(anilistId);
       if (!existing) return;
 
-      const clampedEp = Math.max(0, Math.min(5000, Math.floor(nextEpisode)));
+      const clampedEp = clampInt(nextEpisode, 0, 5000);
       const maxKnown = existing.totalEpisodes > 0 ? Math.min(clampedEp, existing.totalEpisodes) : clampedEp;
-
-      let nextStatus: WatchStatus = existing.watchStatus;
-      if (existing.totalEpisodes > 0 && maxKnown >= existing.totalEpisodes) {
-        nextStatus = 'completed';
-      } else if (maxKnown > 0 && existing.watchStatus === 'plan_to_watch') {
-        nextStatus = 'watching';
-      }
+      const nextStatus = resolveStatusForEpisode(existing.watchStatus, maxKnown, existing.totalEpisodes);
 
       if (existing.resumeEpisode && existing.resumeEpisode <= maxKnown) {
         clearEpisodeProgressLocal(anilistId, existing.resumeEpisode);
       }
 
       if (!user) {
-        setEntries((prev) => {
-          const next = prev.map((e) =>
+        commitLocalEntries((prev) =>
+          prev.map((e) =>
             e.anilistId === anilistId
               ? {
                   ...e,
                   currentEpisode: maxKnown,
                   watchStatus: nextStatus,
-                  resumeEpisode:
-                    e.resumeEpisode && e.resumeEpisode <= maxKnown ? 0 : e.resumeEpisode,
-                  resumeSeconds:
-                    e.resumeEpisode && e.resumeEpisode <= maxKnown ? 0 : e.resumeSeconds,
+                  resumeEpisode: e.resumeEpisode && e.resumeEpisode <= maxKnown ? 0 : e.resumeEpisode,
+                  resumeSeconds: e.resumeEpisode && e.resumeEpisode <= maxKnown ? 0 : e.resumeSeconds,
                   updatedAtMs: Date.now(),
                 }
               : e
-          );
-          saveLocalWatchlist(next);
-          return next;
-        });
+          )
+        );
         return;
       }
 
       const path = `users/${user.uid}/watchlist/${anilistId}`;
-      const docRef = doc(db, `users/${user.uid}/watchlist`, String(anilistId));
       try {
-        await updateDoc(docRef, {
+        await updateDoc(doc(db, `users/${user.uid}/watchlist`, String(anilistId)), {
           currentEpisode: maxKnown,
           watchStatus: nextStatus,
           updatedAt: serverTimestamp(),
@@ -392,81 +303,46 @@ export function useWatchlist() {
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [entryMap, user]
+    [commitLocalEntries, entryMap, user]
   );
 
   const updatePlaybackProgress = useCallback(
-    async (
-      anilistId: number,
-      episode: number,
-      seconds: number,
-      duration: number,
-      flushNow = false
-    ) => {
+    async (anilistId: number, episode: number, seconds: number, duration: number, flushNow = false) => {
       const cleanEp = clampInt(episode, 1, 5000);
       const cleanSec = clampInt(seconds, 0, 86400);
       const cleanDur = clampInt(duration, 0, 86400);
       const now = Date.now();
 
-      if (cleanSec < 5) {
-        clearEpisodeProgressLocal(anilistId, cleanEp);
-      } else {
-        saveEpisodeProgressLocal({
-          anilistId,
-          episode: cleanEp,
-          seconds: cleanSec,
-          duration: cleanDur,
-          updatedAtMs: now,
-        });
-      }
+      if (cleanSec < 5) clearEpisodeProgressLocal(anilistId, cleanEp);
+      else saveEpisodeProgressLocal({ anilistId, episode: cleanEp, seconds: cleanSec, duration: cleanDur, updatedAtMs: now });
 
-      const existing = entryMap.get(anilistId);
       const resumeEpVal = cleanSec >= 5 ? cleanEp : 0;
       const resumeSecVal = cleanSec >= 5 ? cleanSec : 0;
       const resumeDurVal = cleanSec >= 5 ? cleanDur : 0;
 
       const throttleMap = user ? lastCloudProgressSyncRef.current : lastLocalProgressSyncRef.current;
       const last = throttleMap[anilistId];
-      const elapsed = last ? now - last.timeMs : Infinity;
-      const unchanged = last && last.ep === resumeEpVal && Math.abs(last.sec - resumeSecVal) < 2;
-      if (unchanged) return;
-      if (!flushNow && elapsed < 25000) return;
+      if (last && last.ep === resumeEpVal && Math.abs(last.sec - resumeSecVal) < 2) return;
+      if (!flushNow && last && now - last.timeMs < 25000) return;
 
-      throttleMap[anilistId] = {
-        timeMs: now,
-        sec: resumeSecVal,
-        ep: resumeEpVal,
-      };
-
-      if (cleanSec >= 5) {
-        recordRecentlyWatched(anilistId, cleanEp);
-      }
-
-      if (!existing) return;
+      throttleMap[anilistId] = { timeMs: now, sec: resumeSecVal, ep: resumeEpVal };
+      if (cleanSec >= 5) recordRecentlyWatched(anilistId, cleanEp);
+      if (!entryMap.has(anilistId)) return;
 
       if (!user) {
-        setEntries((prev) => {
-          const next = prev.map((e) =>
+        commitLocalEntries((prev) =>
+          prev.map((e) =>
             e.anilistId === anilistId
-              ? {
-                  ...e,
-                  resumeEpisode: resumeEpVal,
-                  resumeSeconds: resumeSecVal,
-                  resumeDuration: resumeDurVal,
-                  updatedAtMs: now,
-                }
+              ? { ...e, resumeEpisode: resumeEpVal, resumeSeconds: resumeSecVal, resumeDuration: resumeDurVal, updatedAtMs: now }
               : e
-          );
-          saveLocalWatchlist(next);
-          return next;
-        });
+          )
+        );
         return;
       }
 
       const path = `users/${user.uid}/watchlist/${anilistId}`;
-      const docRef = doc(db, `users/${user.uid}/watchlist`, String(anilistId));
       try {
-        await updateDoc(docRef, {
+        await updateDoc(doc(db, `users/${user.uid}/watchlist`, String(anilistId)), {
           resumeEpisode: resumeEpVal,
           resumeSeconds: resumeSecVal,
           resumeDuration: resumeDurVal,
@@ -476,29 +352,23 @@ export function useWatchlist() {
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [entryMap, user]
+    [commitLocalEntries, entryMap, user]
   );
 
   const removeEntry = useCallback(
     async (anilistId: number) => {
       if (!user) {
-        setEntries((prev) => {
-          const next = prev.filter((e) => e.anilistId !== anilistId);
-          saveLocalWatchlist(next);
-          return next;
-        });
+        commitLocalEntries((prev) => prev.filter((e) => e.anilistId !== anilistId));
         return;
       }
-
       const path = `users/${user.uid}/watchlist/${anilistId}`;
-      const docRef = doc(db, `users/${user.uid}/watchlist`, String(anilistId));
       try {
-        await deleteDoc(docRef);
+        await deleteDoc(doc(db, `users/${user.uid}/watchlist`, String(anilistId)));
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, path);
       }
     },
-    [user]
+    [commitLocalEntries, user]
   );
 
   const updatePreferences = useCallback(
@@ -506,36 +376,27 @@ export function useWatchlist() {
       const next: UserPreferences = {
         preferredLang: patch.preferredLang ?? preferences.preferredLang,
         autoplay: patch.autoplay ?? preferences.autoplay,
-        malUsername:
-          patch.malUsername !== undefined
-            ? patch.malUsername.trim().slice(0, 64)
-            : preferences.malUsername || '',
+        malUsername: patch.malUsername !== undefined ? patch.malUsername.trim().slice(0, 64) : preferences.malUsername || '',
       };
       setPreferences(next);
       saveLocalPreferences(next);
-
       if (!user) return;
-      const path = `users/${user.uid}`;
-      const userDocRef = doc(db, 'users', user.uid);
       try {
-        await updateDoc(userDocRef, {
+        await updateDoc(doc(db, 'users', user.uid), {
           preferredLang: next.preferredLang,
           autoplay: next.autoplay,
           malUsername: next.malUsername || '',
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
+        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
       }
     },
     [preferences, user]
   );
 
   const importEntries = useCallback(
-    async (
-      rawItems: Array<Partial<WatchlistEntry> & { anilistId: number }>,
-      mode: 'merge' | 'overwrite' = 'merge'
-    ) => {
+    async (rawItems: Array<Partial<WatchlistEntry> & { anilistId: number }>, mode: 'merge' | 'overwrite' = 'merge') => {
       const ownerId = user ? user.uid : 'local';
       const cleaned = rawItems
         .filter((item) => item && typeof item.anilistId === 'number' && item.anilistId > 0)
@@ -549,29 +410,17 @@ export function useWatchlist() {
                   currentEpisode: Math.max(existing.currentEpisode, item.currentEpisode ?? 0),
                   rating: existing.rating > 0 ? existing.rating : item.rating ?? 0,
                   notes: existing.notes || item.notes || '',
-                  watchStatus:
-                    existing.watchStatus === 'completed'
-                      ? 'completed'
-                      : item.watchStatus || existing.watchStatus,
+                  watchStatus: existing.watchStatus === 'completed' ? 'completed' : item.watchStatus || existing.watchStatus,
                 }
-              : ({
-                  ...item,
-                  ownerId,
-                  createdAtMs: existing?.createdAtMs || Date.now(),
-                  updatedAtMs: Date.now(),
-                } as WatchlistEntry);
+              : ({ ...item, ownerId, createdAtMs: existing?.createdAtMs || Date.now(), updatedAtMs: Date.now() } as WatchlistEntry);
           return sanitizeWatchlistEntry(mergedItem, ownerId);
         });
 
       if (!user) {
-        setEntries((prev) => {
+        commitLocalEntries((prev) => {
           const map = new Map(prev.map((e) => [e.anilistId, e]));
-          for (const item of cleaned) {
-            map.set(item.anilistId, item);
-          }
-          const merged = Array.from(map.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-          saveLocalWatchlist(merged);
-          return merged;
+          for (const item of cleaned) map.set(item.anilistId, item);
+          return Array.from(map.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
         });
         return cleaned.length;
       }
@@ -579,34 +428,11 @@ export function useWatchlist() {
       const watchlistPath = `users/${user.uid}/watchlist`;
       try {
         for (let i = 0; i < cleaned.length; i += 400) {
-          const chunk = cleaned.slice(i, i + 400);
           const batch = writeBatch(db);
-          for (const item of chunk) {
+          for (const item of cleaned.slice(i, i + 400)) {
             const ref = doc(db, watchlistPath, String(item.anilistId));
-            const existing = entryMap.get(item.anilistId);
-            if (!existing) {
-              batch.set(ref, {
-                ownerId: user.uid,
-                anilistId: item.anilistId,
-                malId: item.malId || 0,
-                title: item.title,
-                titleRomaji: item.titleRomaji,
-                coverImage: item.coverImage,
-                bannerImage: item.bannerImage,
-                format: item.format,
-                releaseStatus: item.releaseStatus,
-                watchStatus: item.watchStatus,
-                currentEpisode: item.currentEpisode,
-                totalEpisodes: item.totalEpisodes,
-                rating: item.rating,
-                preferredLang: item.preferredLang,
-                notes: item.notes,
-                genres: item.genres,
-                nextAiringEpisode: item.nextAiringEpisode,
-                nextAiringAt: item.nextAiringAt,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
+            if (!entryMap.has(item.anilistId)) {
+              batch.set(ref, entryToCreateDoc(item, user.uid));
             } else {
               batch.update(ref, {
                 malId: item.malId || 0,
@@ -625,10 +451,9 @@ export function useWatchlist() {
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, watchlistPath);
       }
-
       return cleaned.length;
     },
-    [entryMap, user]
+    [commitLocalEntries, entryMap, user]
   );
 
   const signInWithGoogle = useCallback(async () => {
@@ -638,9 +463,7 @@ export function useWatchlist() {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Sign-in failed.';
-      if (!message.includes('popup-closed-by-user')) {
-        setToastError(message);
-      }
+      if (!message.includes('popup-closed-by-user')) setToastError(message);
     } finally {
       setAuthBusy(false);
     }
@@ -655,8 +478,6 @@ export function useWatchlist() {
     }
   }, []);
 
-  const clearToastError = useCallback(() => setToastError(null), []);
-
   return {
     user,
     authReady,
@@ -666,7 +487,7 @@ export function useWatchlist() {
     entryMap,
     preferences,
     toastError,
-    clearToastError,
+    clearToastError: useCallback(() => setToastError(null), []),
     upsertEntry,
     trackMedia,
     updateEpisodeProgress,

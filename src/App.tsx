@@ -9,18 +9,15 @@ import { useMalSync } from './hooks/useMalSync';
 import { useWatchlist } from './hooks/useWatchlist';
 import { fetchAnimeById, resolveAnimeFromReference } from './lib/anilist';
 import {
+  clampInt,
   getSavedEpisodeSeconds,
   loadSavedTheaterSession,
   recordRecentlyWatched,
+  resolveStatusForEpisode,
   saveActiveTheaterSession,
 } from './lib/storage';
-import type {
-  AniListMedia,
-  NavTab,
-  TheaterSession,
-  WatchStatus,
-  WatchlistEntry,
-} from './types/anime';
+import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS } from './lib/ui';
+import type { AniListMedia, NavTab, TheaterSession, WatchStatus, WatchlistEntry } from './types/anime';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string }> = [
   { id: 'watchlist', label: 'Watchlist' },
@@ -31,6 +28,33 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string }> = [
 
 type PortalTheme = 'light' | 'dark';
 const THEME_STORAGE_KEY = 'kiroku_y2k_theme';
+
+function MhcLogo() {
+  return (
+    <svg viewBox="0 0 40 36" className="w-7 h-6 shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)] group-hover:brightness-110" aria-hidden="true">
+      <defs>
+        <linearGradient id="mhc-tv-shell" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#FFFFFF" />
+          <stop offset="100%" stopColor="#BFD6EC" />
+        </linearGradient>
+        <linearGradient id="mhc-tv-screen" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#1B4D80" />
+          <stop offset="100%" stopColor="#0D2847" />
+        </linearGradient>
+      </defs>
+      <path d="M14 9L8 2M26 9L32 2" stroke="#FFE27D" strokeWidth="2.2" strokeLinecap="round" />
+      <circle cx="8" cy="2" r="1.8" fill="#FFE27D" />
+      <circle cx="32" cy="2" r="1.8" fill="#FFE27D" />
+      <rect x="2" y="9" width="36" height="24" rx="4" fill="url(#mhc-tv-shell)" stroke="#2B5B8C" strokeWidth="1.5" />
+      <rect x="5.5" y="12.5" width="24" height="17" rx="2.2" fill="url(#mhc-tv-screen)" />
+      <circle cx="17.5" cy="21" r="6" fill="#F6A623" />
+      <path d="M17.5 17.5v7M14 21h7" stroke="#FFFFFF" strokeWidth="2.2" strokeLinecap="round" />
+      <circle cx="33.5" cy="16" r="1.8" fill="#3F73A6" />
+      <circle cx="33.5" cy="21.5" r="1.8" fill="#79AC30" />
+      <rect x="32" y="25.5" width="3" height="2.5" rx="0.6" fill="#5892CA" />
+    </svg>
+  );
+}
 
 export default function App() {
   const {
@@ -59,20 +83,7 @@ export default function App() {
     [updatePreferences]
   );
 
-  const {
-    malStatus,
-    malBackendUnavailable,
-    malConnecting,
-    malSyncing,
-    lastSyncedAt,
-    malSyncError,
-    refreshStatus,
-    connectWithOAuth,
-    disconnectOAuth,
-    reconcileWithMal,
-    pushEntryToMal,
-    deleteEntryFromMal,
-  } = useMalSync({
+  const mal = useMalSync({
     entries,
     entryMap,
     readyForSync: authReady && !loadingCloud,
@@ -82,8 +93,7 @@ export default function App() {
 
   const [theme, setTheme] = useState<PortalTheme>(() => {
     try {
-      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-      return saved === 'dark' ? 'dark' : 'light';
+      return window.localStorage.getItem(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light';
     } catch {
       return 'light';
     }
@@ -100,19 +110,14 @@ export default function App() {
 
   const [initialSavedTheater] = useState(() => loadSavedTheaterSession());
   const [activeTab, setActiveTab] = useState<NavTab>(() =>
-    initialSavedTheater?.activeTab === 'theater' && initialSavedTheater.session
-      ? 'theater'
-      : 'watchlist'
+    initialSavedTheater?.activeTab === 'theater' && initialSavedTheater.session ? 'theater' : 'watchlist'
   );
   const [watchlistSearch, setWatchlistSearch] = useState('');
   const [theaterSession, setTheaterSession] = useState<TheaterSession | null>(() => {
     const s = initialSavedTheater?.session;
     if (!s || initialSavedTheater?.activeTab !== 'theater') return null;
     const savedSec = getSavedEpisodeSeconds(s.anilistId, s.episode);
-    return {
-      ...s,
-      startSeconds: savedSec >= 5 ? savedSec : s.startSeconds || 0,
-    };
+    return { ...s, startSeconds: savedSec >= 5 ? savedSec : s.startSeconds || 0 };
   });
   const [streamOriginTab, setStreamOriginTab] = useState<NavTab | null>(null);
   const [editingEntry, setEditingEntry] = useState<WatchlistEntry | null>(null);
@@ -125,16 +130,18 @@ export default function App() {
     saveActiveTheaterSession(activeTab, theaterSession);
   }, [activeTab, theaterSession]);
 
-  // If cloud entries load after restore and have a newer saved timestamp for the active session, apply it
+  useEffect(() => {
+    if (mal.malOAuthRedirectEvent) {
+      setMalModalOpen(true);
+      mal.clearMalOAuthRedirectEvent();
+    }
+  }, [mal.clearMalOAuthRedirectEvent, mal.malOAuthRedirectEvent]);
+
   useEffect(() => {
     if (!theaterSession || theaterSession.startSeconds >= 5) return;
     const entry = entryMap.get(theaterSession.anilistId);
     if (!entry) return;
-    const cloudSec = getSavedEpisodeSeconds(
-      theaterSession.anilistId,
-      theaterSession.episode,
-      entry
-    );
+    const cloudSec = getSavedEpisodeSeconds(theaterSession.anilistId, theaterSession.episode, entry);
     if (cloudSec >= 5) {
       setTheaterSession((cur) =>
         cur && cur.anilistId === theaterSession.anilistId && cur.episode === theaterSession.episode && cur.startSeconds < 5
@@ -151,102 +158,69 @@ export default function App() {
         setStreamOriginTab(null);
         return;
       }
-      if (nextTab !== activeTab) {
-        setActiveTab(nextTab);
-      }
+      if (nextTab !== activeTab) setActiveTab(nextTab);
     },
     [activeTab, theaterSession]
   );
 
-  const handleUpdateTheaterSession = useCallback(
-    (next: TheaterSession | null) => {
-      if (!next) {
-        setStreamOriginTab(null);
-      }
-      setTheaterSession(next);
-    },
-    []
-  );
-
-  const handleBackFromStream = useCallback(() => {
-    if (!streamOriginTab || streamOriginTab === 'theater') return;
-    setActiveTab(streamOriginTab);
-    setStreamOriginTab(null);
-  }, [streamOriginTab]);
+  const handleUpdateTheaterSession = useCallback((next: TheaterSession | null) => {
+    if (!next) setStreamOriginTab(null);
+    setTheaterSession(next);
+  }, []);
 
   const streamOriginLabel =
     streamOriginTab && streamOriginTab !== 'theater'
       ? NAV_ITEMS.find((n) => n.id === streamOriginTab)?.label || ''
       : '';
 
-  const handleWatchEntry = (entry: WatchlistEntry, episode: number) => {
+  const startStream = (
+    anilistId: number,
+    episode: number,
+    lang: 'sub' | 'dub',
+    entry?: WatchlistEntry,
+    media?: AniListMedia
+  ) => {
     const targetEp = Math.max(1, episode);
-    const savedSec = getSavedEpisodeSeconds(entry.anilistId, targetEp, entry);
-    recordRecentlyWatched(entry.anilistId, targetEp);
+    recordRecentlyWatched(anilistId, targetEp);
     setStreamOriginTab(activeTab !== 'theater' ? activeTab : null);
     setTheaterSession({
-      anilistId: entry.anilistId,
+      anilistId,
       episode: targetEp,
-      lang: entry.preferredLang || preferences.preferredLang,
+      lang,
       autoplay: preferences.autoplay,
-      startSeconds: savedSec,
+      startSeconds: getSavedEpisodeSeconds(anilistId, targetEp, entry),
+      ...(media ? { media } : {}),
     });
     setActiveTab('theater');
   };
 
+  const handleWatchEntry = (entry: WatchlistEntry, episode: number) =>
+    startStream(entry.anilistId, episode, entry.preferredLang || preferences.preferredLang, entry);
+
   const handleWatchMedia = (media: AniListMedia, episode = 1) => {
     const tracked = entryMap.get(media.id);
-    const targetEp = Math.max(1, episode);
-    const savedSec = getSavedEpisodeSeconds(media.id, targetEp, tracked);
-    recordRecentlyWatched(media.id, targetEp);
-    setStreamOriginTab(activeTab !== 'theater' ? activeTab : null);
-    setTheaterSession({
-      anilistId: media.id,
-      episode: targetEp,
-      lang: tracked?.preferredLang || preferences.preferredLang,
-      autoplay: preferences.autoplay,
-      startSeconds: savedSec,
-      media,
-    });
-    setActiveTab('theater');
+    startStream(media.id, episode, tracked?.preferredLang || preferences.preferredLang, tracked, media);
   };
 
   const handleUpsertAndSync = async (entry: WatchlistEntry) => {
     await upsertEntry(entry);
-    if (malStatus.connected) {
-      void pushEntryToMal(entry);
-    }
+    if (mal.malStatus.connected) void mal.pushEntryToMal(entry);
   };
 
   const handleStepEpisodeAndSync = async (anilistId: number, nextEpisode: number) => {
     await updateEpisodeProgress(anilistId, nextEpisode);
-    if (malStatus.connected) {
-      const existing = entryMap.get(anilistId);
-      if (existing) {
-        const clamped = Math.max(0, Math.min(5000, Math.floor(nextEpisode)));
-        const maxKnown =
-          existing.totalEpisodes > 0 ? Math.min(clamped, existing.totalEpisodes) : clamped;
-        const nextStatus: WatchStatus =
-          existing.totalEpisodes > 0 && maxKnown >= existing.totalEpisodes
-            ? 'completed'
-            : maxKnown > 0 && existing.watchStatus === 'plan_to_watch'
-            ? 'watching'
-            : existing.watchStatus;
-        void pushEntryToMal({
-          ...existing,
-          currentEpisode: maxKnown,
-          watchStatus: nextStatus,
-        });
-      }
-    }
+    const existing = mal.malStatus.connected ? entryMap.get(anilistId) : undefined;
+    if (!existing) return;
+    const clamped = clampInt(nextEpisode, 0, 5000);
+    const maxKnown = existing.totalEpisodes > 0 ? Math.min(clamped, existing.totalEpisodes) : clamped;
+    const watchStatus = resolveStatusForEpisode(existing.watchStatus, maxKnown, existing.totalEpisodes);
+    void mal.pushEntryToMal({ ...existing, currentEpisode: maxKnown, watchStatus });
   };
 
   const handleRemoveAndSync = async (anilistId: number) => {
     const existing = entryMap.get(anilistId);
     await removeEntry(anilistId);
-    if (malStatus.connected && existing?.malId) {
-      void deleteEntryFromMal(existing.malId);
-    }
+    if (mal.malStatus.connected && existing?.malId) void mal.deleteEntryFromMal(existing.malId);
   };
 
   const handleTrackAndSync = async (
@@ -254,39 +228,21 @@ export default function App() {
     options?: { watchStatus?: WatchStatus; currentEpisode?: number }
   ) => {
     const saved = await trackMedia(media, options);
-    if (malStatus.connected) {
-      void pushEntryToMal(saved);
-    }
+    if (mal.malStatus.connected) void mal.pushEntryToMal(saved);
   };
 
-  const handleMarkEpisodeWatched = async (
-    anilistId: number,
-    episode: number,
-    media?: AniListMedia
-  ) => {
+  const handleMarkEpisodeWatched = async (anilistId: number, episode: number, media?: AniListMedia) => {
     recordRecentlyWatched(anilistId, episode);
     await updatePlaybackProgress(anilistId, episode, 0, 0, true);
     const existing = entryMap.get(anilistId);
     if (existing) {
-      const nextEp = Math.max(existing.currentEpisode, episode);
-      await handleStepEpisodeAndSync(anilistId, nextEp);
+      await handleStepEpisodeAndSync(anilistId, Math.max(existing.currentEpisode, episode));
       return;
     }
-
-    if (media) {
-      await handleTrackAndSync(media, {
-        watchStatus:
-          media.episodes && episode >= media.episodes ? 'completed' : 'watching',
-        currentEpisode: episode,
-      });
-      return;
-    }
-
-    const fetched = await fetchAnimeById(anilistId).catch(() => null);
-    if (fetched) {
-      await handleTrackAndSync(fetched, {
-        watchStatus:
-          fetched.episodes && episode >= fetched.episodes ? 'completed' : 'watching',
+    const targetMedia = media ?? (await fetchAnimeById(anilistId).catch(() => null));
+    if (targetMedia) {
+      await handleTrackAndSync(targetMedia, {
+        watchStatus: targetMedia.episodes && episode >= targetMedia.episodes ? 'completed' : 'watching',
         currentEpisode: episode,
       });
     }
@@ -294,17 +250,12 @@ export default function App() {
 
   const handleQuickAddByRef = async (input: string) => {
     const media = await resolveAnimeFromReference(input);
-    if (!media) {
-      throw new Error('Could not find that anime on AniList or MyAnimeList.');
-    }
+    if (!media) throw new Error('Could not find that anime on AniList or MyAnimeList.');
     await handleTrackAndSync(media, { watchStatus: 'plan_to_watch', currentEpisode: 0 });
   };
 
   const handleExportJson = () => {
-    const blob = new Blob([JSON.stringify(entries, null, 2)], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(new Blob([JSON.stringify(entries, null, 2)], { type: 'application/json' }));
     const link = document.createElement('a');
     link.href = url;
     link.download = `mhc-watchlist-${new Date().toISOString().slice(0, 10)}.json`;
@@ -317,99 +268,33 @@ export default function App() {
     e.target.value = '';
     if (!file) return;
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as WatchlistEntry[];
+      const parsed = JSON.parse(await file.text()) as WatchlistEntry[];
       if (!Array.isArray(parsed)) {
         setImportNotice('Invalid JSON format: expected an array of watchlist entries.');
         return;
       }
-      const count = await importEntries(parsed);
-      setImportNotice(`Imported ${count} anime entries into your watchlist.`);
+      setImportNotice(`Imported ${await importEntries(parsed)} anime entries into your watchlist.`);
     } catch {
       setImportNotice('Could not parse JSON file.');
     }
   };
 
-  const handleTrackFromTheater = async (media: AniListMedia, status?: WatchStatus) => {
-    await handleTrackAndSync(media, { watchStatus: status ?? 'watching', currentEpisode: 0 });
-  };
+  const malLabel = mal.malStatus.connected
+    ? `MAL Synced (@${mal.malStatus.username || preferences.malUsername})`
+    : 'Link MyAnimeList';
 
   return (
     <div className="min-h-screen bg-[#E9EFF5] dark:bg-[#080D14] text-[#1A2430] dark:text-[#E6EEF6] pb-10">
-      {/* Centered 2005 Portal Shell */}
       <div className="max-w-[1200px] mx-auto bg-white dark:bg-[#0F1722] border-x border-b border-[#98B2CD] dark:border-[#2A4365] shadow-sm min-h-screen flex flex-col">
-        {/* Glossy Y2K Portal Header */}
         <header className="bg-[linear-gradient(180deg,#A8CEE9_0%,#72A8D8_48%,#5892CA_100%)] dark:bg-[linear-gradient(180deg,#2C5582_0%,#1A3657_50%,#122742_100%)] border-b border-[#3F73A6] dark:border-[#2A496B]">
           <div className="px-4 sm:px-5 pt-3 pb-2.5 flex flex-col md:flex-row md:items-center gap-3">
-            {/* Brand Logo & Wordmark */}
-            <button
-              type="button"
-              onClick={() => setActiveTab('watchlist')}
-              className="flex items-center gap-2 shrink-0 text-left group"
-            >
-              <svg
-                viewBox="0 0 40 36"
-                className="w-7 h-6 shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)] group-hover:brightness-110"
-                aria-hidden="true"
-              >
-                <defs>
-                  <linearGradient id="mhc-tv-shell" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#FFFFFF" />
-                    <stop offset="100%" stopColor="#BFD6EC" />
-                  </linearGradient>
-                  <linearGradient id="mhc-tv-screen" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#1B4D80" />
-                    <stop offset="100%" stopColor="#0D2847" />
-                  </linearGradient>
-                </defs>
-                {/* Retro Rabbit-Ear Antennas */}
-                <path
-                  d="M14 9L8 2M26 9L32 2"
-                  stroke="#FFE27D"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                />
-                <circle cx="8" cy="2" r="1.8" fill="#FFE27D" />
-                <circle cx="32" cy="2" r="1.8" fill="#FFE27D" />
-                {/* Glossy CRT Frame */}
-                <rect
-                  x="2"
-                  y="9"
-                  width="36"
-                  height="24"
-                  rx="4"
-                  fill="url(#mhc-tv-shell)"
-                  stroke="#2B5B8C"
-                  strokeWidth="1.5"
-                />
-                {/* Screen */}
-                <rect
-                  x="5.5"
-                  y="12.5"
-                  width="24"
-                  height="17"
-                  rx="2.2"
-                  fill="url(#mhc-tv-screen)"
-                />
-                {/* Screen Broadcast Emblem / Help Signal */}
-                <circle cx="17.5" cy="21" r="6" fill="#F6A623" />
-                <path
-                  d="M17.5 17.5v7M14 21h7"
-                  stroke="#FFFFFF"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                />
-                {/* Side Channel Dials */}
-                <circle cx="33.5" cy="16" r="1.8" fill="#3F73A6" />
-                <circle cx="33.5" cy="21.5" r="1.8" fill="#79AC30" />
-                <rect x="32" y="25.5" width="3" height="2.5" rx="0.6" fill="#5892CA" />
-              </svg>
+            <button type="button" onClick={() => setActiveTab('watchlist')} className="flex items-center gap-2 shrink-0 text-left group">
+              <MhcLogo />
               <span className="text-[14px] sm:text-[15px] font-extrabold tracking-tight text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.38)] group-hover:brightness-110 leading-tight whitespace-nowrap">
                 MHC
               </span>
             </button>
 
-            {/* Lime-Green Portal Search Well */}
             <div className="flex-1 min-w-0 w-full">
               <div className="flex items-center gap-1.5 bg-[#D6EBAD] dark:bg-[#1E2E14] border border-[#79AC30] dark:border-[#5D8C22] p-1 rounded-xs shadow-inner">
                 <input
@@ -421,43 +306,27 @@ export default function App() {
                   }}
                   placeholder="Filter your anime list..."
                   aria-label="Filter your anime list"
-                  className="flex-1 min-w-0 bg-white dark:bg-[#090E14] border border-[#6E8EA8] dark:border-[#3A5778] px-2.5 py-1 text-xs text-[#111111] dark:text-[#F0F6FC] placeholder:text-[#6E849C] focus:outline-none"
+                  className={`flex-1 min-w-0 px-2.5 py-1 text-xs ${INPUT_CLS}`}
                 />
                 <button
                   type="button"
-                  onClick={() => {
-                    if (watchlistSearch) {
-                      setWatchlistSearch('');
-                    } else {
-                      navigateToTab('discover');
-                    }
-                  }}
-                  className="px-3 py-1 text-xs font-bold text-[#1D3B06] dark:text-[#ECFCCB] bg-[linear-gradient(180deg,#FAFFF0_0%,#CAE497_100%)] dark:bg-[linear-gradient(180deg,#4D7C1C_0%,#345811_100%)] border border-[#6E9E2A] dark:border-[#6FA32F] rounded-xs hover:brightness-105 whitespace-nowrap shrink-0"
+                  onClick={() => (watchlistSearch ? setWatchlistSearch('') : navigateToTab('discover'))}
+                  className={`px-3 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_GREEN}`}
                 >
                   {watchlistSearch ? 'Clear' : 'Browse All'}
                 </button>
               </div>
             </div>
 
-            {/* Right Controls: Y2K Light/Dark Theme Switch + Account */}
             <div className="flex items-center justify-end gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
                 aria-label={theme === 'light' ? 'Switch to Dark Y2K theme' : 'Switch to Light Y2K theme'}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#D9E4F0_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border border-[#5B7C9E] dark:border-[#4A6B8F] text-[#1E3A56] dark:text-[#E6EEF6] rounded-xs shadow-xs hover:brightness-105 whitespace-nowrap shrink-0"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold shadow-xs whitespace-nowrap shrink-0 ${BTN_SILVER}`}
               >
-                {theme === 'light' ? (
-                  <>
-                    <Moon className="w-3.5 h-3.5 text-[#1E4770]" />
-                    Dark Mode
-                  </>
-                ) : (
-                  <>
-                    <Sun className="w-3.5 h-3.5 text-[#FBBF24]" />
-                    Light Mode
-                  </>
-                )}
+                {theme === 'light' ? <Moon className="w-3.5 h-3.5 text-[#1E4770]" /> : <Sun className="w-3.5 h-3.5 text-[#FBBF24]" />}
+                {theme === 'light' ? 'Dark Mode' : 'Light Mode'}
               </button>
 
               <div className="relative">
@@ -468,7 +337,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setAccountMenuOpen((o) => !o)}
-                      className="px-3 py-1.5 text-xs font-bold bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#FBBF24_0%,#D97706_100%)] border border-[#B5720C] text-[#2F1D00] dark:text-[#1C0F00] rounded-xs shadow-xs hover:brightness-105 whitespace-nowrap max-w-[160px] truncate"
+                      className={`px-3 py-1.5 text-xs font-bold shadow-xs whitespace-nowrap max-w-[160px] truncate ${BTN_GOLD}`}
                     >
                       {user.displayName || user.email || 'Account'}
                     </button>
@@ -478,20 +347,13 @@ export default function App() {
                         onMouseLeave={() => setAccountMenuOpen(false)}
                       >
                         <div className="px-2.5 py-1.5 border-b border-[#D7E1EC] dark:border-[#213347]">
-                          <p className="text-xs font-bold truncate">
-                            {user.displayName || 'Signed in'}
-                          </p>
-                          <p className="text-[11px] text-[#5D738A] dark:text-[#93ADC7] truncate">
-                            {user.email}
-                          </p>
+                          <p className="text-xs font-bold truncate">{user.displayName || 'Signed in'}</p>
+                          <p className="text-[11px] text-[#5D738A] dark:text-[#93ADC7] truncate">{user.email}</p>
                         </div>
                         <button
                           type="button"
                           onClick={() =>
-                            void updatePreferences({
-                              preferredLang:
-                                preferences.preferredLang === 'sub' ? 'dub' : 'sub',
-                            })
+                            void updatePreferences({ preferredLang: preferences.preferredLang === 'sub' ? 'dub' : 'sub' })
                           }
                           className="w-full text-left px-2.5 py-1.5 text-xs hover:bg-[#EDF4FB] dark:hover:bg-[#19283B]"
                         >
@@ -505,11 +367,11 @@ export default function App() {
                           }}
                           className="w-full text-left px-2.5 py-1.5 text-xs text-[#004C99] dark:text-[#7CC4FA] font-bold hover:bg-[#EDF4FB] dark:hover:bg-[#19283B]"
                         >
-                          {malStatus.connected
-                            ? `MAL Sync: @${malStatus.username || preferences.malUsername}`
+                          {mal.malStatus.connected
+                            ? `MAL Sync: @${mal.malStatus.username || preferences.malUsername}`
                             : preferences.malUsername
-                            ? `MyAnimeList: @${preferences.malUsername}`
-                            : 'Link MyAnimeList'}
+                              ? `MyAnimeList: @${preferences.malUsername}`
+                              : 'Link MyAnimeList'}
                         </button>
                         <button
                           type="button"
@@ -531,7 +393,7 @@ export default function App() {
                     type="button"
                     onClick={() => void signInWithGoogle()}
                     disabled={authBusy}
-                    className="px-3.5 py-1.5 text-xs font-bold bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] border border-[#B5720C] text-[#2F1D00] rounded-xs hover:brightness-105 disabled:opacity-50 whitespace-nowrap"
+                    className={`px-3.5 py-1.5 text-xs font-bold disabled:opacity-50 whitespace-nowrap ${BTN_GOLD}`}
                   >
                     {authBusy ? 'Connecting...' : 'Sign in to Sync'}
                   </button>
@@ -540,26 +402,22 @@ export default function App() {
             </div>
           </div>
 
-          {/* Portal Navigation Folder Tabs */}
           <div className="px-4 sm:px-5 flex items-end justify-between gap-4 pt-1">
             <nav aria-label="Primary navigation" className="flex items-end gap-1.5 text-xs font-bold">
-              {NAV_ITEMS.map((item) => {
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => navigateToTab(item.id)}
-                    className={`px-3.5 py-1.5 rounded-t-md transition-colors whitespace-nowrap shrink-0 ${
-                      active
-                        ? 'bg-white dark:bg-[#0F1722] text-[#1E4770] dark:text-[#7CC4FA] border-t border-x border-[#497FB3] dark:border-[#345982] shadow-xs'
-                        : 'text-white hover:underline'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
+              {NAV_ITEMS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigateToTab(item.id)}
+                  className={`px-3.5 py-1.5 rounded-t-md transition-colors whitespace-nowrap shrink-0 ${
+                    activeTab === item.id
+                      ? 'bg-white dark:bg-[#0F1722] text-[#1E4770] dark:text-[#7CC4FA] border-t border-x border-[#497FB3] dark:border-[#345982] shadow-xs'
+                      : 'text-white hover:underline'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
             </nav>
 
             <button
@@ -567,14 +425,11 @@ export default function App() {
               onClick={() => setMalModalOpen(true)}
               className="hidden sm:inline pb-1.5 text-[11px] font-bold text-[#FFE27D] hover:underline whitespace-nowrap"
             >
-              {malStatus.connected
-                ? `MAL Synced (@${malStatus.username || preferences.malUsername})`
-                : 'Link MyAnimeList'}
+              {malLabel}
             </button>
           </div>
         </header>
 
-        {/* Main Content */}
         <main className="flex-1 p-4 sm:p-5">
           {toastError && (
             <div className="mb-4 bg-[#FEF2F2] dark:bg-rose-950/40 border border-[#FCA5A5] dark:border-rose-700/60 px-4 py-2.5 flex items-center justify-between gap-4">
@@ -609,9 +464,9 @@ export default function App() {
               userName={user?.displayName || ''}
               searchQuery={watchlistSearch}
               onSearchQueryChange={setWatchlistSearch}
-              linkedMalUsername={malStatus.username || preferences.malUsername}
-              malConnected={malStatus.connected}
-              malSyncing={malSyncing}
+              linkedMalUsername={mal.malStatus.username || preferences.malUsername}
+              malConnected={mal.malStatus.connected}
+              malSyncing={mal.malSyncing}
               onWatch={handleWatchEntry}
               onStepEpisode={handleStepEpisodeAndSync}
               onEdit={setEditingEntry}
@@ -620,35 +475,22 @@ export default function App() {
               onQuickAddByRef={handleQuickAddByRef}
               onOpenMalSync={() => setMalModalOpen(true)}
               onSyncMalNow={async () => {
-                const res = await reconcileWithMal(false);
-                if (res) {
-                  setImportNotice(
-                    `Synced with MyAnimeList (${res.pulled} pulled, ${res.pushed} pushed).`
-                  );
-                }
+                const res = await mal.reconcileWithMal(false);
+                if (res) setImportNotice(`Synced with MyAnimeList (${res.pulled} pulled, ${res.pushed} pushed).`);
               }}
             />
           )}
 
-          {activeTab === 'discover' && (
+          {(activeTab === 'discover' || activeTab === 'airing') && (
             <DiscoverView
-              mode="discover"
+              mode={activeTab}
               entryMap={entryMap}
               onWatchMedia={handleWatchMedia}
               onTrackMedia={(media) =>
-                handleTrackAndSync(media, { watchStatus: 'plan_to_watch', currentEpisode: 0 })
-              }
-              onEditEntry={setEditingEntry}
-            />
-          )}
-
-          {activeTab === 'airing' && (
-            <DiscoverView
-              mode="airing"
-              entryMap={entryMap}
-              onWatchMedia={handleWatchMedia}
-              onTrackMedia={(media) =>
-                handleTrackAndSync(media, { watchStatus: 'watching', currentEpisode: 0 })
+                handleTrackAndSync(media, {
+                  watchStatus: activeTab === 'airing' ? 'watching' : 'plan_to_watch',
+                  currentEpisode: 0,
+                })
               }
               onEditEntry={setEditingEntry}
             />
@@ -667,21 +509,29 @@ export default function App() {
               onMarkEpisodeWatched={handleMarkEpisodeWatched}
               onSavePlaybackProgress={updatePlaybackProgress}
               onUpdateEntry={handleUpsertAndSync}
-              onTrackMedia={handleTrackFromTheater}
+              onTrackMedia={(media, status) =>
+                handleTrackAndSync(media, { watchStatus: status ?? 'watching', currentEpisode: 0 })
+              }
               onGoDiscover={() => navigateToTab('discover')}
-              onBack={streamOriginLabel ? handleBackFromStream : undefined}
+              onBack={
+                streamOriginLabel
+                  ? () => {
+                      if (streamOriginTab && streamOriginTab !== 'theater') {
+                        setActiveTab(streamOriginTab);
+                        setStreamOriginTab(null);
+                      }
+                    }
+                  : undefined
+              }
               backLabel={streamOriginLabel}
             />
           )}
         </main>
 
-        {/* Quiet Classic Portal Footer */}
         <footer className="border-t border-[#C5D5E5] dark:border-[#2A425C] bg-[#F4F8FC] dark:bg-[#131E2C] px-4 sm:px-5 py-3.5">
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#4C5F73] dark:text-[#93ADC7]">
             <div className="flex items-center gap-2">
-              <strong className="text-[#1E4770] dark:text-[#E6EEF6]">
-                MHC
-              </strong>
+              <strong className="text-[#1E4770] dark:text-[#E6EEF6]">MHC</strong>
               <span aria-hidden="true">·</span>
               <span>Catalog via AniList</span>
               <span aria-hidden="true">·</span>
@@ -728,18 +578,24 @@ export default function App() {
 
       <MalSyncModal
         open={malModalOpen}
-        linkedUsername={malStatus.username || preferences.malUsername || ''}
-        malStatus={malStatus}
-        malBackendUnavailable={malBackendUnavailable}
-        malConnecting={malConnecting}
-        malSyncing={malSyncing}
-        lastSyncedAt={lastSyncedAt}
-        malSyncError={malSyncError}
+        linkedUsername={mal.malStatus.username || preferences.malUsername || ''}
+        malStatus={mal.malStatus}
+        malBackendUnavailable={mal.malBackendUnavailable}
+        malRedirectUriMismatch={mal.malRedirectUriMismatch}
+        malConnecting={mal.malConnecting}
+        malPendingAuthUrl={mal.malPendingAuthUrl}
+        malSyncing={mal.malSyncing}
+        lastSyncedAt={mal.lastSyncedAt}
+        malSyncError={mal.malSyncError}
         onClose={() => setMalModalOpen(false)}
-        onRefreshStatus={refreshStatus}
-        onConnectOAuth={connectWithOAuth}
-        onDisconnectOAuth={disconnectOAuth}
-        onReconcileNow={() => reconcileWithMal(false)}
+        onRefreshStatus={mal.refreshStatus}
+        onCancelConnect={mal.cancelConnecting}
+        onConnectOAuth={mal.connectWithOAuth}
+        onGenerateManualAuthLink={mal.generateManualAuthLink}
+        onCompleteManualOAuth={mal.completeManualOAuth}
+        onConnectWithAccessToken={mal.connectWithAccessToken}
+        onDisconnectOAuth={mal.disconnectOAuth}
+        onReconcileNow={() => mal.reconcileWithMal(false)}
         onImportEntries={importEntries}
         onSaveUsername={handleSaveMalUsername}
       />

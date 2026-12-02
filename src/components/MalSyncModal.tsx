@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, ExternalLink, RefreshCw, Unlink, Upload, X } from 'lucide-react';
-import type { MalOAuthStatus } from '../hooks/useMalSync';
+import { Check, ChevronDown, Copy, ExternalLink, KeyRound, RefreshCw, Unlink, Upload, X } from 'lucide-react';
+import { isEmbeddedInIframe, type MalOAuthStatus } from '../hooks/useMalSync';
 import { fetchMalUserList, parseAndResolveMalXml } from '../lib/anilist';
+import { BTN_GOLD, BTN_SILVER, folderTabCls, INPUT_CLS, MODAL_HEADER, TAB_BAR_CLS } from '../lib/ui';
 import type { WatchlistEntry } from '../types/anime';
 
 interface MalSyncModalProps {
@@ -9,34 +10,49 @@ interface MalSyncModalProps {
   linkedUsername: string;
   malStatus: MalOAuthStatus;
   malBackendUnavailable: boolean;
+  malRedirectUriMismatch?: boolean;
   malConnecting: boolean;
+  malPendingAuthUrl: string | null;
   malSyncing: boolean;
   lastSyncedAt: number | null;
   malSyncError: string | null;
   onClose: () => void;
-  onRefreshStatus: () => Promise<void>;
-  onConnectOAuth: (sameTabRedirect?: boolean) => Promise<void>;
+  onRefreshStatus: (fresh?: boolean) => Promise<unknown>;
+  onCancelConnect?: () => void;
+  onConnectOAuth: (mode?: 'auto' | 'popup' | 'redirect', options?: { omitRedirectUri?: boolean }) => Promise<void>;
+  onGenerateManualAuthLink: (options?: { omitRedirectUri?: boolean }) => Promise<string | null>;
+  onCompleteManualOAuth: (value: string) => Promise<boolean>;
+  onConnectWithAccessToken: (accessToken: string, refreshToken?: string) => Promise<boolean>;
   onDisconnectOAuth: () => Promise<void>;
   onReconcileNow: () => Promise<{ pulled: number; pushed: number } | null>;
-  onImportEntries: (
-    items: Array<Partial<WatchlistEntry> & { anilistId: number }>,
-    mode: 'merge' | 'overwrite'
-  ) => Promise<number>;
+  onImportEntries: (items: Array<Partial<WatchlistEntry> & { anilistId: number }>, mode: 'merge' | 'overwrite') => Promise<number>;
   onSaveUsername: (username: string) => Promise<void>;
 }
+
+const MODAL_TABS = [
+  { id: 'oauth', label: 'Two-Way OAuth' },
+  { id: 'username', label: 'Public Import' },
+  { id: 'xml', label: 'XML Export' },
+] as const;
 
 export function MalSyncModal({
   open,
   linkedUsername,
   malStatus,
   malBackendUnavailable,
+  malRedirectUriMismatch = false,
   malConnecting,
+  malPendingAuthUrl,
   malSyncing,
   lastSyncedAt,
   malSyncError,
   onClose,
   onRefreshStatus,
+  onCancelConnect,
   onConnectOAuth,
+  onGenerateManualAuthLink,
+  onCompleteManualOAuth,
+  onConnectWithAccessToken,
   onDisconnectOAuth,
   onReconcileNow,
   onImportEntries,
@@ -46,93 +62,71 @@ export function MalSyncModal({
   const [usernameInput, setUsernameInput] = useState(linkedUsername);
   const [syncMode, setSyncMode] = useState<'merge' | 'overwrite'>('merge');
   const [busy, setBusy] = useState(false);
+  const [manualBusy, setManualBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
   const [copiedUri, setCopiedUri] = useState(false);
+  const [showManual, setShowManual] = useState(false);
+  const [manualCodeInput, setManualCodeInput] = useState('');
+  const [accessTokenInput, setAccessTokenInput] = useState('');
+  const [copiedAuthLink, setCopiedAuthLink] = useState(false);
   const xmlInputRef = useRef<HTMLInputElement | null>(null);
+  const inIframe = isEmbeddedInIframe();
 
   useEffect(() => {
     if (open) {
       setUsernameInput(linkedUsername);
       setError(null);
       setResultMsg(null);
-      void onRefreshStatus();
+      void onRefreshStatus(true);
     }
   }, [linkedUsername, onRefreshStatus, open]);
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, open]);
 
   if (!open) return null;
 
-  const callbackUrl =
-    malStatus.redirectUri || `${window.location.origin}/auth/mal/callback`;
+  const callbackUrl = malStatus.redirectUri || `${window.location.origin}/auth/mal/callback`;
+  const hasMismatch = malRedirectUriMismatch || malStatus.redirectUriRegistered === false;
 
-  const handleCopyCallback = async () => {
+  const copyText = async (value: string, setCopied: (v: boolean) => void) => {
     try {
-      await navigator.clipboard.writeText(callbackUrl);
-      setCopiedUri(true);
-      setTimeout(() => setCopiedUri(false), 1800);
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Ignore clipboard failure
+      // Ignore clipboard failures
     }
   };
 
-  const handleTwoWaySync = async () => {
+  const runManualAction = async (action: () => Promise<boolean>, resetInput: () => void) => {
     setError(null);
     setResultMsg(null);
-    const res = await onReconcileNow();
-    if (res) {
-      setResultMsg(
-        `Two-way sync complete: ${res.pulled} updated from MyAnimeList, ${res.pushed} pushed to MyAnimeList.`
-      );
-    }
-  };
-
-  const handleUsernameSync = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!usernameInput.trim()) return;
-    setBusy(true);
-    setError(null);
-    setResultMsg(null);
+    setManualBusy(true);
     try {
-      const data = await fetchMalUserList(usernameInput);
-      const count = await onImportEntries(data.entries, syncMode);
-      if (data.username) {
-        await onSaveUsername(data.username);
+      if (await action()) {
+        resetInput();
+        setShowManual(false);
+        setResultMsg('Connected to MyAnimeList!');
       }
-      setResultMsg(
-        `Imported ${count} of ${data.totalMalCount} MyAnimeList titles from @${data.username || usernameInput}.`
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to sync MyAnimeList.');
     } finally {
-      setBusy(false);
+      setManualBusy(false);
     }
   };
 
-  const handleXmlUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const runImportAction = async (fn: () => Promise<string>, fallbackErr: string) => {
     setBusy(true);
     setError(null);
     setResultMsg(null);
     try {
-      const text = await file.text();
-      const data = await parseAndResolveMalXml(text);
-      const count = await onImportEntries(data.entries, syncMode);
-      setResultMsg(
-        `Imported ${count} of ${data.totalMalCount} titles from your MyAnimeList XML export.`
-      );
+      setResultMsg(await fn());
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to import MAL XML.');
+      setError(err instanceof Error ? err.message : fallbackErr);
     } finally {
       setBusy(false);
     }
@@ -140,19 +134,31 @@ export function MalSyncModal({
 
   const displayedError = error || malSyncError;
 
+  const callbackBox = (
+    <div className="flex items-center gap-2 bg-white dark:bg-[#090E14] border border-[#B7C8DA] dark:border-[#2E4866] px-2.5 py-1.5">
+      <span className="text-[11px] font-bold text-[#4C5F73] dark:text-[#93ADC7] shrink-0">Callback URL:</span>
+      <code className="flex-1 text-[11px] font-mono text-[#004C99] dark:text-[#7CC4FA] truncate">{callbackUrl}</code>
+      <button
+        type="button"
+        onClick={() => void copyText(callbackUrl, setCopiedUri)}
+        className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold shrink-0 ${BTN_SILVER}`}
+      >
+        {copiedUri ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+        {copiedUri ? 'Copied' : 'Copy'}
+      </button>
+    </div>
+  );
+
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
-      onClick={onClose}
-    >
+    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4" onClick={onClose}>
       <div
-        className="w-full max-w-lg bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-sm overflow-hidden shadow-2xl"
+        className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-sm shadow-2xl"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-labelledby="mal-sync-title"
       >
-        <div className="bg-[linear-gradient(180deg,#70A3D1_0%,#4982B8_100%)] dark:bg-[linear-gradient(180deg,#2C5582_0%,#1A3657_100%)] px-4 py-3 flex items-center justify-between gap-4 border-b border-[#3D6E9E] dark:border-[#2A496B] text-white">
+        <div className={`${MODAL_HEADER} px-4 py-3 flex items-center justify-between gap-4 sticky top-0 z-10`}>
           <div>
             <h2 id="mal-sync-title" className="text-base font-bold text-white drop-shadow-xs">
               MyAnimeList Sync
@@ -165,54 +171,32 @@ export function MalSyncModal({
             type="button"
             onClick={onClose}
             aria-label="Close MyAnimeList modal"
-            className="p-1.5 bg-[linear-gradient(180deg,#FFFFFF_0%,#DCE5EF_100%)] dark:bg-[linear-gradient(180deg,#2A3B52_0%,#1A2738_100%)] border border-[#5B7C9E] dark:border-[#3E5878] text-[#1A2430] dark:text-[#E6EEF6] rounded-xs hover:brightness-105"
+            className={`p-1.5 ${BTN_SILVER}`}
           >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
 
         <div className="p-5 space-y-4 bg-white dark:bg-[#0F1722] text-[#1A2430] dark:text-[#E6EEF6]">
-          {/* Folder Tabs */}
-          <div className="grid grid-cols-3 gap-1 border-b border-[#B7C8DA] dark:border-[#2E4866] bg-[#F4F8FC] dark:bg-[#131E2C] px-1 pt-1">
-            {([
-              { id: 'oauth', label: 'Two-Way OAuth' },
-              { id: 'username', label: 'Public Import' },
-              { id: 'xml', label: 'XML Export' },
-            ] as const).map((item) => {
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTab(item.id)}
-                  className={`py-2 text-xs font-bold border-t border-x rounded-t-xs transition-colors ${
-                    active
-                      ? 'bg-white dark:bg-[#0F1722] border-[#8EA8C3] dark:border-[#3A5A7D] text-[#111111] dark:text-white -mb-[1px]'
-                      : 'bg-[linear-gradient(180deg,#FFFFFF_0%,#E6EEF6_100%)] dark:bg-[linear-gradient(180deg,#223247_0%,#182433_100%)] border-[#B8C9DA] dark:border-[#2B435F] text-[#355A82] dark:text-[#93ADC7]'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
+          <div className={`${TAB_BAR_CLS} grid grid-cols-3`}>
+            {MODAL_TABS.map((item) => (
+              <button key={item.id} type="button" onClick={() => setTab(item.id)} className={folderTabCls(tab === item.id)}>
+                {item.label}
+              </button>
+            ))}
           </div>
 
           {tab === 'oauth' && (
-            <div className="space-y-4">
+            <div className="space-y-3">
               {malBackendUnavailable ? (
                 <div className="bg-[#FFF7ED] dark:bg-amber-950/30 border border-[#FDBA74] dark:border-amber-700/60 p-4 space-y-2.5 text-xs text-[#9A3412] dark:text-amber-200 leading-relaxed">
-                  <p className="font-bold">
-                    Backend server routes are not active on this host.
-                  </p>
+                  <p className="font-bold">Backend server routes are not active on this host.</p>
                   <p>
-                    Two-Way MAL OAuth requires the Node server (<code className="font-mono font-bold">server.ts</code>).
-                    If deploying on Render, use a <strong className="font-semibold">Web Service</strong> (not a Static Site)
-                    with Build Command <code className="font-mono font-bold">npm install && npm run build</code> and Start
-                    Command <code className="font-mono font-bold">npm start</code>.
+                    Two-Way MAL OAuth requires running <code className="font-mono font-bold">server.ts</code> as a Node Web Service.
                   </p>
                   <button
                     type="button"
-                    onClick={() => void onRefreshStatus()}
+                    onClick={() => void onRefreshStatus(true)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-white dark:bg-[#192330] border border-[#D97706]/50 text-[#9A3412] dark:text-amber-300 rounded-xs"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
@@ -247,9 +231,18 @@ export function MalSyncModal({
                     </button>
                     <button
                       type="button"
-                      onClick={() => void handleTwoWaySync()}
+                      onClick={async () => {
+                        setError(null);
+                        setResultMsg(null);
+                        const res = await onReconcileNow();
+                        if (res) {
+                          setResultMsg(
+                            `Two-way sync complete: ${res.pulled} updated from MyAnimeList, ${res.pushed} pushed to MyAnimeList.`
+                          );
+                        }
+                      }}
                       disabled={malSyncing}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#FBBF24_0%,#D97706_100%)] border border-[#B5720C] text-[#2F1D00] dark:text-[#1C0F00] rounded-xs hover:brightness-105 disabled:opacity-50"
+                      className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold disabled:opacity-50 ${BTN_GOLD}`}
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${malSyncing ? 'animate-spin' : ''}`} />
                       {malSyncing ? 'Syncing...' : 'Sync Both Ways Now'}
@@ -257,59 +250,198 @@ export function MalSyncModal({
                   </div>
                 </div>
               ) : malStatus.configured ? (
-                <div className="bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9EB6CE] dark:border-[#2E4866] p-4 space-y-3">
-                  <p className="text-xs text-[#24374A] dark:text-[#C7DAEE] leading-relaxed">
-                    Authorize MHC with your MyAnimeList account so any episode watched, score
-                    changed, or status updated here or on MyAnimeList updates both lists automatically.
-                  </p>
-                  {malStatus.hasSecret === false && (
-                    <p className="text-[11px] text-[#9A3412] dark:text-amber-300 bg-[#FFF7ED] dark:bg-amber-950/30 border border-[#FDBA74] dark:border-amber-700/50 px-2.5 py-1.5">
-                      Note: <code className="font-mono font-bold">MAL_CLIENT_SECRET</code> is not set. If your MAL app type is <strong className="font-semibold">web</strong>, token exchange requires saving <code className="font-mono font-bold">MAL_CLIENT_SECRET</code> in server secrets.
+                <div className="space-y-3">
+                  <div className="bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9EB6CE] dark:border-[#2E4866] p-4 space-y-3">
+                    <p className="text-xs text-[#24374A] dark:text-[#C7DAEE] leading-relaxed">
+                      Authorize MHC with your MyAnimeList account to enable automatic two-way sync.
                     </p>
-                  )}
-                  <div className="flex items-center gap-2 bg-white dark:bg-[#090E14] border border-[#B7C8DA] dark:border-[#2E4866] px-2.5 py-1.5">
-                    <span className="text-[11px] font-bold text-[#4C5F73] dark:text-[#93ADC7] shrink-0">
-                      Callback URL:
-                    </span>
-                    <code className="flex-1 text-[11px] font-mono text-[#004C99] dark:text-[#7CC4FA] truncate">
-                      {callbackUrl}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyCallback()}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#D9E4F0_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border border-[#8CA2B8] dark:border-[#3E5571] text-[#1E3A56] dark:text-[#D8E6F5] rounded-xs shrink-0"
-                    >
-                      {copiedUri ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                      {copiedUri ? 'Copied' : 'Copy'}
-                    </button>
+                    {callbackBox}
+                    {hasMismatch && (
+                      <div className="bg-[#FFF7ED] dark:bg-amber-950/30 border border-[#FDBA74] dark:border-amber-700/60 p-3 space-y-1.5 text-[11px] text-[#9A3412] dark:text-amber-200 leading-relaxed">
+                        <p className="font-bold">Your MyAnimeList app is currently pointing to a different Redirect URL.</p>
+                        <p>
+                          Copy the Callback URL above, set it as your <strong>App Redirect URL</strong> at{' '}
+                          <a
+                            href="https://myanimelist.net/apiconfig"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-0.5 underline font-bold"
+                          >
+                            myanimelist.net/apiconfig
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                          , click Save, and then click Re-check or Connect below.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => void onRefreshStatus(true)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-white dark:bg-[#192330] border border-[#D97706]/50 rounded-xs"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          Re-check MAL App URL
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void onConnectOAuth('popup')}
+                        disabled={malConnecting}
+                        className={`flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold shadow-xs disabled:opacity-60 ${BTN_GOLD}`}
+                      >
+                        {malConnecting ? 'Waiting for MyAnimeList...' : 'Connect MyAnimeList Account'}
+                      </button>
+                      {malConnecting && onCancelConnect && (
+                        <button
+                          type="button"
+                          onClick={onCancelConnect}
+                          className={`px-3 py-2.5 text-xs font-bold whitespace-nowrap ${BTN_SILVER}`}
+                        >
+                          Cancel
+                        </button>
+                      )}
+                      {!inIframe && !malConnecting && (
+                        <button
+                          type="button"
+                          onClick={() => void onConnectOAuth('redirect')}
+                          className={`px-3 py-2.5 text-xs font-bold whitespace-nowrap ${BTN_SILVER}`}
+                        >
+                          Same-Tab Login
+                        </button>
+                      )}
+                    </div>
+
+                    {malPendingAuthUrl && (
+                      <div className="pt-1 flex items-center justify-between gap-2 text-[11px] text-[#355A82] dark:text-[#93ADC7]">
+                        <a
+                          href={malPendingAuthUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 underline font-bold text-[#004C99] dark:text-[#7CC4FA]"
+                        >
+                          Open MAL authorize page manually
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const url = malPendingAuthUrl || (await onGenerateManualAuthLink());
+                            if (url) await copyText(url, setCopiedAuthLink);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold border border-[#8CA2B8] dark:border-[#3E5571] rounded-xs"
+                        >
+                          {copiedAuthLink ? 'Link Copied' : 'Copy Login Link'}
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  <div className="flex flex-col sm:flex-row gap-2">
+
+                  <div className="border border-[#B7C8DA] dark:border-[#2E4866] bg-[#F8FAFD] dark:bg-[#101824]">
                     <button
                       type="button"
-                      onClick={() => void onConnectOAuth(false)}
-                      disabled={malConnecting}
-                      className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#FBBF24_0%,#D97706_100%)] border border-[#B5720C] text-[#2F1D00] dark:text-[#1C0F00] rounded-xs hover:brightness-105 shadow-xs disabled:opacity-60"
+                      onClick={() => setShowManual((v) => !v)}
+                      className="w-full px-3.5 py-2 flex items-center justify-between text-xs font-bold text-[#244363] dark:text-[#B4CCE4] hover:bg-[#EDF3F9] dark:hover:bg-[#162233]"
                     >
-                      {malConnecting ? 'Opening MyAnimeList...' : 'Connect MyAnimeList Account'}
+                      <span className="inline-flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5" />
+                        Manual Connect (Paste Callback URL or Token)
+                      </span>
+                      <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showManual ? 'rotate-180' : ''}`} />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => void onConnectOAuth(true)}
-                      disabled={malConnecting}
-                      title="Use if popup login is blocked on your browser or phone"
-                      className="px-3 py-2.5 text-xs font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#D9E4F0_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border border-[#8CA2B8] dark:border-[#3E5571] text-[#1E3A56] dark:text-[#D8E6F5] rounded-xs hover:brightness-105 whitespace-nowrap disabled:opacity-60"
-                    >
-                      Same-Tab Login
-                    </button>
+
+                    {showManual && (
+                      <div className="p-3.5 pt-2 border-t border-[#D2DFEC] dark:border-[#243B54] space-y-3.5 text-xs">
+                        {hasMismatch && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#EEF4FA] dark:bg-[#162233] border border-[#B7C8DA] dark:border-[#2E4866] p-2.5 text-[11px]">
+                            <span className="text-[#24374A] dark:text-[#C7DAEE]">
+                              Keeping Render URL on MAL? Open MAL with your saved URL, click Allow, then paste the redirected{' '}
+                              <code className="font-mono">?code=...</code> URL below:
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void onConnectOAuth('popup', { omitRedirectUri: true })}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold ${BTN_GOLD}`}
+                            >
+                              Open with saved URL
+                              <ExternalLink className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (manualCodeInput.trim()) {
+                              void runManualAction(() => onCompleteManualOAuth(manualCodeInput), () => setManualCodeInput(''));
+                            }
+                          }}
+                          className="space-y-1.5"
+                        >
+                          <label htmlFor="mal-manual-code" className="block font-bold text-[#355A82] dark:text-[#93ADC7]">
+                            1. Paste Connection Code or Callback URL
+                          </label>
+                          <div className="flex gap-2">
+                            <input
+                              id="mal-manual-code"
+                              type="text"
+                              value={manualCodeInput}
+                              onChange={(e) => setManualCodeInput(e.target.value)}
+                              placeholder="Paste connection code or ?code=... URL"
+                              className={`flex-1 min-w-0 px-2.5 py-1.5 text-xs ${INPUT_CLS}`}
+                            />
+                            <button
+                              type="submit"
+                              disabled={manualBusy || !manualCodeInput.trim()}
+                              className={`px-3 py-1.5 text-xs font-bold disabled:opacity-50 shrink-0 ${BTN_GOLD}`}
+                            >
+                              {manualBusy ? 'Connecting...' : 'Connect'}
+                            </button>
+                          </div>
+                        </form>
+
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (accessTokenInput.trim()) {
+                              void runManualAction(
+                                () => onConnectWithAccessToken(accessTokenInput),
+                                () => setAccessTokenInput('')
+                              );
+                            }
+                          }}
+                          className="space-y-1.5 pt-2 border-t border-[#E2ECF5] dark:border-[#1E3147]"
+                        >
+                          <label htmlFor="mal-access-token" className="block font-bold text-[#355A82] dark:text-[#93ADC7]">
+                            2. Or Connect with a MAL OAuth Access Token
+                          </label>
+                          <div className="flex gap-2">
+                            <input
+                              id="mal-access-token"
+                              type="password"
+                              value={accessTokenInput}
+                              onChange={(e) => setAccessTokenInput(e.target.value)}
+                              placeholder="Paste your MAL Bearer access token..."
+                              className={`flex-1 min-w-0 px-2.5 py-1.5 text-xs ${INPUT_CLS}`}
+                            />
+                            <button
+                              type="submit"
+                              disabled={manualBusy || !accessTokenInput.trim()}
+                              className={`px-3 py-1.5 text-xs font-bold disabled:opacity-50 shrink-0 ${BTN_SILVER}`}
+                            >
+                              {manualBusy ? 'Verifying...' : 'Verify & Link'}
+                            </button>
+                          </div>
+                        </form>
+                      </div>
+                    )}
                   </div>
                 </div>
               ) : (
                 <div className="space-y-3">
                   <div className="bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9EB6CE] dark:border-[#2E4866] p-4 space-y-3 text-xs text-[#24374A] dark:text-[#C7DAEE] leading-relaxed">
                     <div className="flex items-center justify-between gap-2">
-                      <p className="font-bold text-[#1E4770] dark:text-[#E6EEF6]">
-                        One-time MyAnimeList API App Setup
-                      </p>
+                      <p className="font-bold text-[#1E4770] dark:text-[#E6EEF6]">One-time MyAnimeList API App Setup</p>
                       <span className="text-[11px] font-mono text-[#B45309] dark:text-amber-400">
                         MAL_CLIENT_ID not detected yet
                       </span>
@@ -329,28 +461,11 @@ export function MalSyncModal({
                     </p>
                     <div>
                       <p className="mb-1.5">2. Add this App Redirect URL in your MAL app settings:</p>
-                      <div className="flex items-center gap-2 bg-white dark:bg-[#090E14] border border-[#8EA8C3] dark:border-[#35506E] px-2.5 py-2">
-                        <code className="flex-1 text-[11px] font-mono text-[#004C99] dark:text-[#7CC4FA] truncate">
-                          {callbackUrl}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyCallback()}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#D9E4F0_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border border-[#8CA2B8] dark:border-[#3E5571] text-[#1E3A56] dark:text-[#D8E6F5] rounded-xs shrink-0"
-                        >
-                          {copiedUri ? (
-                            <Check className="w-3 h-3 text-emerald-600" />
-                          ) : (
-                            <Copy className="w-3 h-3" />
-                          )}
-                          {copiedUri ? 'Copied' : 'Copy'}
-                        </button>
-                      </div>
+                      {callbackBox}
                     </div>
                     <p>
                       3. Save <code className="font-mono font-bold">MAL_CLIENT_ID</code> and{' '}
-                      <code className="font-mono font-bold">MAL_CLIENT_SECRET</code> in your
-                      environment secrets, then click Check Server Secrets below.
+                      <code className="font-mono font-bold">MAL_CLIENT_SECRET</code> in your environment secrets, then click Check Server Secrets below.
                     </p>
                   </div>
 
@@ -359,11 +474,11 @@ export function MalSyncModal({
                       type="button"
                       onClick={async () => {
                         setBusy(true);
-                        await onRefreshStatus();
+                        await onRefreshStatus(true);
                         setBusy(false);
                       }}
                       disabled={busy}
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#D9E4F0_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border border-[#8CA2B8] dark:border-[#3E5571] text-[#1E3A56] dark:text-[#D8E6F5] rounded-xs whitespace-nowrap shrink-0"
+                      className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
                       Check Server Secrets
@@ -387,41 +502,44 @@ export function MalSyncModal({
                 Conflict handling
               </label>
               <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSyncMode('merge')}
-                  className={`px-3 py-2 text-xs text-left border transition-colors ${
-                    syncMode === 'merge'
-                      ? 'bg-[#EEF4FA] dark:bg-[#17283D] border-[#4982B8] text-[#111111] dark:text-white'
-                      : 'bg-white dark:bg-[#090E14] border-[#C2D2E2] dark:border-[#2E4866] text-[#4C5F73] dark:text-[#93ADC7]'
-                  }`}
-                >
-                  <span className="font-bold block">Merge progress</span>
-                  <span className="text-[11px]">Keep highest watched ep &amp; notes</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSyncMode('overwrite')}
-                  className={`px-3 py-2 text-xs text-left border transition-colors ${
-                    syncMode === 'overwrite'
-                      ? 'bg-[#EEF4FA] dark:bg-[#17283D] border-[#4982B8] text-[#111111] dark:text-white'
-                      : 'bg-white dark:bg-[#090E14] border-[#C2D2E2] dark:border-[#2E4866] text-[#4C5F73] dark:text-[#93ADC7]'
-                  }`}
-                >
-                  <span className="font-bold block">Overwrite from MAL</span>
-                  <span className="text-[11px]">Match MAL status &amp; scores</span>
-                </button>
+                {([
+                  { id: 'merge', title: 'Merge progress', desc: 'Keep highest watched ep & notes' },
+                  { id: 'overwrite', title: 'Overwrite from MAL', desc: 'Match MAL status & scores' },
+                ] as const).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setSyncMode(opt.id)}
+                    className={`px-3 py-2 text-xs text-left border transition-colors ${
+                      syncMode === opt.id
+                        ? 'bg-[#EEF4FA] dark:bg-[#17283D] border-[#4982B8] text-[#111111] dark:text-white'
+                        : 'bg-white dark:bg-[#090E14] border-[#C2D2E2] dark:border-[#2E4866] text-[#4C5F73] dark:text-[#93ADC7]'
+                    }`}
+                  >
+                    <span className="font-bold block">{opt.title}</span>
+                    <span className="text-[11px]">{opt.desc}</span>
+                  </button>
+                ))}
               </div>
             </div>
           )}
 
           {tab === 'username' && (
-            <form onSubmit={handleUsernameSync} className="space-y-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!usernameInput.trim()) return;
+                void runImportAction(async () => {
+                  const data = await fetchMalUserList(usernameInput);
+                  const count = await onImportEntries(data.entries, syncMode);
+                  if (data.username) await onSaveUsername(data.username);
+                  return `Imported ${count} of ${data.totalMalCount} MyAnimeList titles from @${data.username || usernameInput}.`;
+                }, 'Failed to sync MyAnimeList.');
+              }}
+              className="space-y-4"
+            >
               <div>
-                <label
-                  htmlFor="mal-username-input"
-                  className="block text-xs font-bold text-[#355A82] dark:text-[#93ADC7] mb-1.5"
-                >
+                <label htmlFor="mal-username-input" className="block text-xs font-bold text-[#355A82] dark:text-[#93ADC7] mb-1.5">
                   MyAnimeList username or profile URL
                 </label>
                 <input
@@ -430,18 +548,17 @@ export function MalSyncModal({
                   value={usernameInput}
                   onChange={(e) => setUsernameInput(e.target.value)}
                   placeholder="e.g. TrainRat or myanimelist.net/profile/..."
-                  className="w-full px-3 py-2 text-xs bg-white dark:bg-[#090E14] border border-[#6E8EA8] dark:border-[#3A5778] text-[#111111] dark:text-[#F0F6FC] placeholder:text-[#6E849C] focus:outline-none"
+                  className={`w-full px-3 py-2 text-xs ${INPUT_CLS}`}
                 />
                 <p className="mt-1.5 text-[11px] text-[#4C5F73] dark:text-[#93ADC7]">
                   Pulls public MAL lists into MHC (read-only; use Two-Way OAuth to write updates back).
                 </p>
               </div>
-
               <div className="flex justify-end">
                 <button
                   type="submit"
                   disabled={busy || !usernameInput.trim()}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#FBBF24_0%,#D97706_100%)] border border-[#B5720C] text-[#2F1D00] dark:text-[#1C0F00] rounded-xs hover:brightness-105 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold disabled:opacity-50 whitespace-nowrap shrink-0 ${BTN_GOLD}`}
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
                   {busy ? 'Importing...' : 'Import Public List'}
@@ -473,14 +590,23 @@ export function MalSyncModal({
                 ref={xmlInputRef}
                 type="file"
                 accept=".xml,text/xml,application/xml"
-                onChange={(e) => void handleXmlUpload(e)}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  void runImportAction(async () => {
+                    const data = await parseAndResolveMalXml(await file.text());
+                    const count = await onImportEntries(data.entries, syncMode);
+                    return `Imported ${count} of ${data.totalMalCount} titles from your MyAnimeList XML export.`;
+                  }, 'Failed to import MAL XML.');
+                }}
                 className="hidden"
               />
               <button
                 type="button"
                 onClick={() => xmlInputRef.current?.click()}
                 disabled={busy}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#FBBF24_0%,#D97706_100%)] border border-[#B5720C] text-[#2F1D00] dark:text-[#1C0F00] rounded-xs hover:brightness-105 disabled:opacity-50"
+                className={`w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold disabled:opacity-50 ${BTN_GOLD}`}
               >
                 <Upload className="w-3.5 h-3.5" />
                 {busy ? 'Resolving titles...' : 'Choose MyAnimeList .xml File'}

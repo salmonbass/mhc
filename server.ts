@@ -10,33 +10,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 
-function loadOrCreateSealKey(): Buffer {
-  const envSecret = (process.env.SESSION_SECRET || '').trim();
-  if (envSecret) {
-    return crypto.createHash('sha256').update(envSecret).digest();
-  }
-  const keyPath = path.join(os.tmpdir(), '.mhc_mal_seal_key');
-  try {
-    const existing = fs.readFileSync(keyPath, 'utf8').trim();
-    if (/^[a-f0-9]{64}$/i.test(existing)) {
-      return Buffer.from(existing, 'hex');
-    }
-  } catch {
-    // Key file not created yet
-  }
-  const generated = crypto.randomBytes(32);
-  try {
-    fs.writeFileSync(keyPath, generated.toString('hex'), { mode: 0o600 });
-  } catch {
-    // Ignore write failure in read-only filesystems
-  }
-  return generated;
-}
-
-const SEAL_KEY = loadOrCreateSealKey();
-
 const MAL_COOKIE_NAME = 'kiroku_mal_session';
 const MAL_PKCE_COOKIE_NAME = 'kiroku_mal_pkce';
+const OAUTH_STATE_FILE = path.join(os.tmpdir(), '.mhc_mal_oauth_state.json');
 
 interface DevaluePayload {
   type?: string;
@@ -53,6 +29,18 @@ interface MalLoadItem {
   anime_id?: number;
   notes?: string;
   editable_notes?: string;
+}
+
+interface MalApiListNode {
+  node: { id: number; title: string; num_episodes?: number; media_type?: string };
+  list_status: {
+    status?: string;
+    score?: number;
+    num_episodes_watched?: number;
+    num_watched_episodes?: number;
+    updated_at?: string;
+    comments?: string;
+  };
 }
 
 interface AniListResolvedMedia {
@@ -79,6 +67,7 @@ interface MalTokenSession {
 interface PendingPkceState {
   codeVerifier: string;
   redirectUri: string;
+  omitRedirectUri?: boolean;
   mode: 'popup' | 'redirect';
   createdAt: number;
 }
@@ -87,13 +76,111 @@ interface SealedPkceCookie extends PendingPkceState {
   state: string;
 }
 
-const pendingPkceMap = new Map<string, PendingPkceState>();
+interface CompletedOAuthResult {
+  type: 'MAL_OAUTH_SUCCESS' | 'MAL_OAUTH_ERROR';
+  username?: string;
+  sessionToken?: string;
+  error?: string;
+  createdAt: number;
+}
 
-function prunePendingPkce() {
-  const cutoff = Date.now() - 10 * 60 * 1000;
-  for (const [key, val] of pendingPkceMap.entries()) {
-    if (val.createdAt < cutoff) pendingPkceMap.delete(key);
+function loadOrCreateSealKey(): Buffer {
+  const envSecret = (process.env.SESSION_SECRET || '').trim();
+  if (envSecret) return crypto.createHash('sha256').update(envSecret).digest();
+  const keyPath = path.join(os.tmpdir(), '.mhc_mal_seal_key');
+  try {
+    const existing = fs.readFileSync(keyPath, 'utf8').trim();
+    if (/^[a-f0-9]{64}$/i.test(existing)) return Buffer.from(existing, 'hex');
+  } catch {
+    // First run
   }
+  const generated = crypto.randomBytes(32);
+  try {
+    fs.writeFileSync(keyPath, generated.toString('hex'), { mode: 0o600 });
+  } catch {
+    // Read-only filesystem
+  }
+  return generated;
+}
+
+const SEAL_KEY = loadOrCreateSealKey();
+
+function sealObject<T>(payload: T): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', SEAL_KEY, iv);
+  const encrypted = Buffer.concat([cipher.update(Buffer.from(JSON.stringify(payload), 'utf8')), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64url');
+}
+
+function unsealObject<T>(token: string): T | null {
+  try {
+    const raw = Buffer.from(token, 'base64url');
+    if (raw.length < 29) return null;
+    const decipher = crypto.createDecipheriv('aes-256-gcm', SEAL_KEY, raw.subarray(0, 12));
+    decipher.setAuthTag(raw.subarray(12, 28));
+    const decrypted = Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8');
+    return JSON.parse(decrypted) as T;
+  } catch {
+    return null;
+  }
+}
+
+function unsealSession(token: string): MalTokenSession | null {
+  const parsed = unsealObject<MalTokenSession>(token);
+  return parsed && typeof parsed.accessToken === 'string' ? parsed : null;
+}
+
+const pendingPkceMap = new Map<string, PendingPkceState>();
+const completedOAuthMap = new Map<string, CompletedOAuthResult>();
+
+function saveOAuthStoreToDisk() {
+  try {
+    fs.writeFileSync(
+      OAUTH_STATE_FILE,
+      sealObject({
+        pending: Array.from(pendingPkceMap.entries()),
+        completed: Array.from(completedOAuthMap.entries()),
+      }),
+      { mode: 0o600 }
+    );
+  } catch {
+    // Ignore write failures
+  }
+}
+
+function loadOAuthStoreFromDisk() {
+  try {
+    if (!fs.existsSync(OAUTH_STATE_FILE)) return;
+    const parsed = unsealObject<{
+      pending?: Array<[string, PendingPkceState]>;
+      completed?: Array<[string, CompletedOAuthResult]>;
+    }>(fs.readFileSync(OAUTH_STATE_FILE, 'utf8').trim());
+    if (!parsed) return;
+    const pkceCutoff = Date.now() - 15 * 60 * 1000;
+    const doneCutoff = Date.now() - 5 * 60 * 1000;
+    for (const [k, v] of parsed.pending || []) {
+      if (k && v && typeof v.codeVerifier === 'string' && v.createdAt >= pkceCutoff) pendingPkceMap.set(k, v);
+    }
+    for (const [k, v] of parsed.completed || []) {
+      if (k && v && v.createdAt >= doneCutoff) completedOAuthMap.set(k, v);
+    }
+  } catch {
+    // Ignore corrupt cache
+  }
+}
+
+loadOAuthStoreFromDisk();
+
+function pruneMapByAge<T extends { createdAt: number }>(map: Map<string, T>, maxAgeMs: number) {
+  const cutoff = Date.now() - maxAgeMs;
+  let changed = false;
+  for (const [k, v] of map.entries()) {
+    if (v.createdAt < cutoff) {
+      map.delete(k);
+      changed = true;
+    }
+  }
+  if (changed) saveOAuthStoreToDisk();
 }
 
 function createTtlCache<T>(maxSize = 250) {
@@ -121,41 +208,7 @@ function createTtlCache<T>(maxSize = 250) {
 const malAniListCache = createTtlCache<AniListResolvedMedia>(1500);
 const aniembedCheckCache = createTtlCache<Record<string, unknown>>(250);
 const aniembedReleasesCache = createTtlCache<Record<string, unknown>>(30);
-
-function sealObject<T>(payload: T): string {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', SEAL_KEY, iv);
-  const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
-  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return Buffer.concat([iv, tag, encrypted]).toString('base64url');
-}
-
-function unsealObject<T>(token: string): T | null {
-  try {
-    const raw = Buffer.from(token, 'base64url');
-    if (raw.length < 29) return null;
-    const iv = raw.subarray(0, 12);
-    const tag = raw.subarray(12, 28);
-    const ciphertext = raw.subarray(28);
-    const decipher = crypto.createDecipheriv('aes-256-gcm', SEAL_KEY, iv);
-    decipher.setAuthTag(tag);
-    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-    return JSON.parse(decrypted) as T;
-  } catch {
-    return null;
-  }
-}
-
-function sealSession(payload: MalTokenSession): string {
-  return sealObject(payload);
-}
-
-function unsealSession(token: string): MalTokenSession | null {
-  const parsed = unsealObject<MalTokenSession>(token);
-  if (!parsed || typeof parsed.accessToken !== 'string') return null;
-  return parsed;
-}
+const malRedirectCheckCache = createTtlCache<boolean | null>(20);
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
@@ -164,96 +217,58 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
     const eq = part.indexOf('=');
     if (eq === -1) continue;
     const key = part.slice(0, eq).trim();
-    const val = part.slice(eq + 1).trim();
-    if (key) out[key] = decodeURIComponent(val);
+    if (key) out[key] = decodeURIComponent(part.slice(eq + 1).trim());
   }
   return out;
 }
 
-function appendSetCookie(res: express.Response, cookieLine: string) {
+function setCookie(
+  res: express.Response,
+  name: string,
+  value: string,
+  maxAgeSec: number,
+  req?: express.Request
+) {
+  const rawHost = (req?.get('x-forwarded-host') || req?.get('host') || '').split(',')[0].trim();
+  const rawProto = (req?.get('x-forwarded-proto') || req?.protocol || '').split(',')[0].trim().toLowerCase();
+  const localHttp = rawProto === 'http' && /^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(rawHost);
+  const line = [
+    `${name}=${value ? encodeURIComponent(value) : ''}`,
+    'Path=/',
+    'HttpOnly',
+    ...(localHttp ? ['SameSite=Lax'] : ['Secure', 'SameSite=None']),
+    `Max-Age=${maxAgeSec}`,
+  ].join('; ');
   const prev = res.getHeader('Set-Cookie');
-  if (!prev) {
-    res.setHeader('Set-Cookie', cookieLine);
-  } else if (Array.isArray(prev)) {
-    res.setHeader('Set-Cookie', [...prev, cookieLine]);
-  } else {
-    res.setHeader('Set-Cookie', [String(prev), cookieLine]);
-  }
+  res.setHeader('Set-Cookie', !prev ? line : Array.isArray(prev) ? [...prev, line] : [String(prev), line]);
 }
 
-function isInsecureLocalRequest(req?: express.Request): boolean {
-  if (!req) return false;
-  const rawHost = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
-  const rawProto = (req.get('x-forwarded-proto') || req.protocol || '').split(',')[0].trim().toLowerCase();
-  return rawProto === 'http' && /^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(rawHost);
-}
-
-function setMalSessionCookie(res: express.Response, sealed: string, req?: express.Request) {
-  const localHttp = isInsecureLocalRequest(req);
-  const parts = [
-    `${MAL_COOKIE_NAME}=${encodeURIComponent(sealed)}`,
-    'Path=/',
-    'HttpOnly',
-    ...(localHttp ? ['SameSite=Lax'] : ['Secure', 'SameSite=None']),
-    `Max-Age=${30 * 24 * 60 * 60}`,
-  ];
-  appendSetCookie(res, parts.join('; '));
-}
-
-function clearMalSessionCookie(res: express.Response, req?: express.Request) {
-  const localHttp = isInsecureLocalRequest(req);
-  const parts = [
-    `${MAL_COOKIE_NAME}=`,
-    'Path=/',
-    'HttpOnly',
-    ...(localHttp ? ['SameSite=Lax'] : ['Secure', 'SameSite=None']),
-    'Max-Age=0',
-  ];
-  appendSetCookie(res, parts.join('; '));
-}
-
-function setMalPkceCookie(res: express.Response, sealed: string, req?: express.Request) {
-  const localHttp = isInsecureLocalRequest(req);
-  const parts = [
-    `${MAL_PKCE_COOKIE_NAME}=${encodeURIComponent(sealed)}`,
-    'Path=/',
-    'HttpOnly',
-    ...(localHttp ? ['SameSite=Lax'] : ['Secure', 'SameSite=None']),
-    'Max-Age=900',
-  ];
-  appendSetCookie(res, parts.join('; '));
-}
-
-function clearMalPkceCookie(res: express.Response, req?: express.Request) {
-  const localHttp = isInsecureLocalRequest(req);
-  const parts = [
-    `${MAL_PKCE_COOKIE_NAME}=`,
-    'Path=/',
-    'HttpOnly',
-    ...(localHttp ? ['SameSite=Lax'] : ['Secure', 'SameSite=None']),
-    'Max-Age=0',
-  ];
-  appendSetCookie(res, parts.join('; '));
-}
-
-function extractMalSession(req: express.Request): { session: MalTokenSession | null; viaCookie: boolean } {
+function extractMalSession(req: express.Request): MalTokenSession | null {
   const authHeader = req.get('authorization');
-  if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
-    const token = authHeader.slice(7).trim();
-    const session = unsealSession(token);
-    if (session) return { session, viaCookie: false };
+  if (authHeader?.toLowerCase().startsWith('bearer ')) {
+    const s = unsealSession(authHeader.slice(7).trim());
+    if (s) return s;
   }
-  const cookies = parseCookies(req.get('cookie'));
-  if (cookies[MAL_COOKIE_NAME]) {
-    const session = unsealSession(cookies[MAL_COOKIE_NAME]);
-    if (session) return { session, viaCookie: true };
-  }
-  return { session: null, viaCookie: false };
+  const cookieToken = parseCookies(req.get('cookie'))[MAL_COOKIE_NAME];
+  return cookieToken ? unsealSession(cookieToken) : null;
 }
 
-function normalizeHostName(rawHost: string): string {
-  const first = rawHost.split(',')[0].trim().toLowerCase();
-  return first.replace(/:(80|443)$/, '');
+function getPkceFromRequest(state: string, req: express.Request): PendingPkceState | undefined {
+  if (!state) return undefined;
+  const hit = pendingPkceMap.get(state);
+  if (hit) return hit;
+  const rawCookie = parseCookies(req.get('cookie'))[MAL_PKCE_COOKIE_NAME];
+  if (!rawCookie) return undefined;
+  const fromCookie = unsealObject<SealedPkceCookie>(rawCookie);
+  if (
+    fromCookie &&
+    fromCookie.state === state &&
+    typeof fromCookie.codeVerifier === 'string' &&
+    Date.now() - Number(fromCookie.createdAt || 0) < 15 * 60 * 1000
+  ) {
+    return fromCookie;
+  }
+  return undefined;
 }
 
 function verifySameOriginMutation(req: express.Request): boolean {
@@ -261,10 +276,8 @@ function verifySameOriginMutation(req: express.Request): boolean {
   const rawHost = req.get('x-forwarded-host') || req.get('host');
   if (origin && rawHost) {
     try {
-      const originHost = normalizeHostName(new URL(origin).host);
-      const reqHost = normalizeHostName(rawHost);
-      if (originHost !== reqHost) return false;
-      return true;
+      const norm = (h: string) => h.split(',')[0].trim().toLowerCase().replace(/:(80|443)$/, '');
+      return norm(new URL(origin).host) === norm(rawHost);
     } catch {
       return false;
     }
@@ -276,8 +289,7 @@ function verifySameOriginMutation(req: express.Request): boolean {
 function normalizeBaseUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
   if (!trimmed || trimmed.includes('MY_APP_URL')) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `https://${trimmed}`;
+  return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
 }
 
 function getMalRedirectUri(req: express.Request): string {
@@ -286,50 +298,59 @@ function getMalRedirectUri(req: express.Request): string {
   const isLocal = /^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(rawHost);
   const reqProto = isLocal ? (rawProto === 'https' ? 'https' : 'http') : 'https';
   const reqBase = rawHost ? `${reqProto}://${rawHost.replace(/:(80|443)$/, '')}` : '';
-
-  const envBase = normalizeBaseUrl(process.env.APP_URL || '');
-  const renderBase = normalizeBaseUrl(process.env.RENDER_EXTERNAL_URL || '');
-
-  // If APP_URL is configured and matches this deployment (or request host is internal/unavailable), honor APP_URL.
-  // If hosted on Render / custom domain while APP_URL still points elsewhere (e.g. copied .run.app URL), prefer live reqBase.
-  let chosenBase = '';
-  if (envBase) {
-    try {
-      const envHost = new URL(envBase).hostname.toLowerCase();
-      const liveHost = rawHost.split(':')[0].toLowerCase();
-      if (!liveHost || isLocal || envHost === liveHost || (envHost.endsWith('.run.app') && liveHost.endsWith('.run.app'))) {
-        chosenBase = envBase;
-      } else {
-        chosenBase = reqBase || envBase;
-      }
-    } catch {
-      chosenBase = reqBase || renderBase;
-    }
-  } else {
-    chosenBase = reqBase || renderBase;
-  }
-
+  const chosenBase =
+    reqBase && !isLocal
+      ? reqBase
+      : normalizeBaseUrl(process.env.APP_URL || '') || reqBase || normalizeBaseUrl(process.env.RENDER_EXTERNAL_URL || '');
   return `${chosenBase.replace(/\/+$/, '')}/auth/mal/callback`;
+}
+
+function buildMalAuthorizeUrl(opts: { clientId: string; codeChallenge: string; state: string; redirectUri?: string }) {
+  const params = new URLSearchParams({
+    response_type: 'code',
+    client_id: opts.clientId,
+    code_challenge: opts.codeChallenge,
+    code_challenge_method: 'plain',
+    state: opts.state,
+  });
+  if (opts.redirectUri) params.set('redirect_uri', opts.redirectUri);
+  return `https://myanimelist.net/v1/oauth2/authorize?${params.toString()}`;
+}
+
+async function probeMalAuthorizeUrl(url: string): Promise<{ ok: boolean; status: number }> {
+  try {
+    const res = await fetch(url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(4500) });
+    return { ok: res.status >= 200 && res.status < 400, status: res.status };
+  } catch {
+    return { ok: true, status: 0 };
+  }
+}
+
+async function fetchMalProfileName(accessToken: string): Promise<string> {
+  const res = await fetch('https://api.myanimelist.net/v2/users/@me?fields=id,name', {
+    signal: AbortSignal.timeout(6000),
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) return '';
+  const profile = (await res.json()) as { name?: string };
+  return profile.name || '';
 }
 
 async function refreshMalToken(
   session: MalTokenSession,
-  res: express.Response
+  res: express.Response,
+  req?: express.Request
 ): Promise<{ session: MalTokenSession; refreshedToken: string } | null> {
   const clientId = (process.env.MAL_CLIENT_ID || '').trim();
   const clientSecret = (process.env.MAL_CLIENT_SECRET || '').trim();
-  if (!clientId || !session.refreshToken) {
-    return null;
-  }
+  if (!clientId || !session.refreshToken) return null;
 
   const body = new URLSearchParams({
     client_id: clientId,
     grant_type: 'refresh_token',
     refresh_token: session.refreshToken,
   });
-  if (clientSecret) {
-    body.set('client_secret', clientSecret);
-  }
+  if (clientSecret) body.set('client_secret', clientSecret);
 
   try {
     const tokenRes = await fetch('https://myanimelist.net/v1/oauth2/token', {
@@ -338,16 +359,8 @@ async function refreshMalToken(
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body,
     });
-
-    if (!tokenRes.ok) {
-      return null;
-    }
-
-    const tokenData = (await tokenRes.json()) as {
-      access_token?: string;
-      refresh_token?: string;
-      expires_in?: number;
-    };
+    if (!tokenRes.ok) return null;
+    const tokenData = (await tokenRes.json()) as { access_token?: string; refresh_token?: string; expires_in?: number };
     if (!tokenData.access_token) return null;
 
     const updated: MalTokenSession = {
@@ -356,44 +369,125 @@ async function refreshMalToken(
       expiresAt: Date.now() + Number(tokenData.expires_in || 3600) * 1000,
       username: session.username,
     };
-    const sealed = sealSession(updated);
-    setMalSessionCookie(res, sealed);
+    const sealed = sealObject(updated);
+    setCookie(res, MAL_COOKIE_NAME, sealed, 30 * 24 * 60 * 60, req);
     return { session: updated, refreshedToken: sealed };
   } catch {
     return null;
   }
 }
 
-async function ensureValidMalToken(
-  session: MalTokenSession,
-  res: express.Response
-): Promise<{ session: MalTokenSession; refreshedToken?: string } | null> {
-  if (session.expiresAt > Date.now() + 60_000) {
-    return { session };
+async function exchangeCodeForMalSession(opts: {
+  code: string;
+  state: string;
+  pkce: PendingPkceState;
+  req: express.Request;
+}): Promise<{ session: MalTokenSession; sealed: string } | { error: string; status: number }> {
+  const clientId = (process.env.MAL_CLIENT_ID || '').trim();
+  const clientSecret = (process.env.MAL_CLIENT_SECRET || '').trim();
+  if (!clientId) return { error: 'MAL_CLIENT_ID is not configured on the server.', status: 400 };
+
+  const body = new URLSearchParams({
+    client_id: clientId,
+    grant_type: 'authorization_code',
+    code: opts.code,
+    code_verifier: opts.pkce.codeVerifier,
+  });
+  if (!opts.pkce.omitRedirectUri) body.set('redirect_uri', opts.pkce.redirectUri || getMalRedirectUri(opts.req));
+  if (clientSecret) body.set('client_secret', clientSecret);
+
+  const tokenRes = await fetch('https://myanimelist.net/v1/oauth2/token', {
+    method: 'POST',
+    signal: AbortSignal.timeout(8000),
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body,
+  });
+  if (!tokenRes.ok) {
+    const errText = await tokenRes.text();
+    console.error('[MAL OAuth] Token exchange failed:', tokenRes.status, errText.slice(0, 200));
+    return { error: `Token exchange failed (${tokenRes.status}): ${errText.slice(0, 160)}`, status: 502 };
   }
-  return refreshMalToken(session, res);
+
+  const tokenData = (await tokenRes.json()) as { access_token?: string; refresh_token?: string; expires_in?: number };
+  if (!tokenData.access_token) return { error: 'Missing access token from MyAnimeList.', status: 502 };
+
+  pendingPkceMap.delete(opts.state);
+  const session: MalTokenSession = {
+    accessToken: tokenData.access_token,
+    refreshToken: tokenData.refresh_token || '',
+    expiresAt: Date.now() + Number(tokenData.expires_in || 3600) * 1000,
+    username: await fetchMalProfileName(tokenData.access_token),
+  };
+  const sealed = sealObject(session);
+  completedOAuthMap.set(opts.state, {
+    type: 'MAL_OAUTH_SUCCESS',
+    username: session.username,
+    sessionToken: sealed,
+    createdAt: Date.now(),
+  });
+  saveOAuthStoreToDisk();
+  return { session, sealed };
+}
+
+async function malApiFetch(
+  req: express.Request,
+  res: express.Response,
+  url: string,
+  init: RequestInit = {},
+  stateRef?: { session: MalTokenSession; refreshedToken?: string }
+): Promise<{ response: Response; state: { session: MalTokenSession; refreshedToken?: string } } | null> {
+  let state = stateRef;
+  if (!state) {
+    const rawSession = extractMalSession(req);
+    if (!rawSession) {
+      res.status(401).json({ error: 'Not authenticated with MyAnimeList.' });
+      return null;
+    }
+    if (rawSession.expiresAt > Date.now() + 60_000) {
+      state = { session: rawSession };
+    } else {
+      const refreshed = await refreshMalToken(rawSession, res, req);
+      if (!refreshed) {
+        setCookie(res, MAL_COOKIE_NAME, '', 0, req);
+        res.status(401).json({ error: 'MyAnimeList session expired. Please reconnect.' });
+        return null;
+      }
+      state = refreshed;
+    }
+  }
+
+  const doFetch = (token: string) =>
+    fetch(url, {
+      ...init,
+      signal: AbortSignal.timeout(8000),
+      headers: { ...((init.headers as Record<string, string>) || {}), Authorization: `Bearer ${token}` },
+    });
+
+  let apiRes = await doFetch(state.session.accessToken);
+  if (apiRes.status === 401 && state.session.refreshToken) {
+    const refreshed = await refreshMalToken(state.session, res, req);
+    if (refreshed) {
+      state = refreshed;
+      apiRes = await doFetch(state.session.accessToken);
+    }
+  }
+  if (apiRes.status === 401) {
+    setCookie(res, MAL_COOKIE_NAME, '', 0, req);
+    res.status(401).json({ error: 'MyAnimeList session expired or revoked.' });
+    return null;
+  }
+  return { response: apiRes, state };
 }
 
 function resolveDevalueValue(table: unknown[], idx: unknown, seen = new Set<number>()): unknown {
   if (typeof idx !== 'number') return idx;
-  if (idx < 0 || idx >= table.length) return null;
-  if (seen.has(idx)) return null;
-
+  if (idx < 0 || idx >= table.length || seen.has(idx)) return null;
   const raw = table[idx];
   if (raw === null || typeof raw !== 'object') return raw;
-
   seen.add(idx);
-  if (Array.isArray(raw)) {
-    const out = raw.map((item) => resolveDevalueValue(table, item, seen));
-    seen.delete(idx);
-    return out;
-  }
-
-  const obj = raw as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  for (const [key, valIdx] of Object.entries(obj)) {
-    out[key] = resolveDevalueValue(table, valIdx, seen);
-  }
+  const out = Array.isArray(raw)
+    ? raw.map((item) => resolveDevalueValue(table, item, seen))
+    : Object.fromEntries(Object.entries(raw as Record<string, unknown>).map(([k, v]) => [k, resolveDevalueValue(table, v, seen)]));
   seen.delete(idx);
   return out;
 }
@@ -402,124 +496,115 @@ function parseSvelteKitNodeData(json: DevaluePayload, nodeIndex: number): Record
   const node = json?.nodes?.[nodeIndex];
   if (!node || !Array.isArray(node.data) || node.data.length === 0) return null;
   const resolved = resolveDevalueValue(node.data, 0);
-  if (!resolved || typeof resolved !== 'object' || Array.isArray(resolved)) return null;
-  return resolved as Record<string, unknown>;
+  return resolved && typeof resolved === 'object' && !Array.isArray(resolved) ? (resolved as Record<string, unknown>) : null;
 }
 
-function mapMalStatusCode(code: number | undefined): string {
-  switch (code) {
-    case 1:
-      return 'watching';
-    case 2:
-      return 'completed';
-    case 3:
-      return 'on_hold';
-    case 4:
-      return 'dropped';
-    case 6:
-    default:
-      return 'plan_to_watch';
-  }
-}
+const MAL_CODE_TO_STATUS: Record<number, string> = {
+  1: 'watching',
+  2: 'completed',
+  3: 'on_hold',
+  4: 'dropped',
+  6: 'plan_to_watch',
+};
 
 function mapMalStringStatus(status: string | undefined): string {
-  switch (status) {
-    case 'watching':
-    case 'completed':
-    case 'on_hold':
-    case 'dropped':
-    case 'plan_to_watch':
-      return status;
-    default:
-      return 'plan_to_watch';
-  }
+  return status === 'watching' || status === 'completed' || status === 'on_hold' || status === 'dropped' || status === 'plan_to_watch'
+    ? status
+    : 'plan_to_watch';
+}
+
+function mapResolvedEntry(opts: {
+  al: AniListResolvedMedia;
+  malId: number;
+  watchStatus: string;
+  currentEpisode: number;
+  totalEpisodesFallback?: number;
+  rating: number;
+  notes?: string;
+  fallbackTitle?: string;
+  fallbackFormat?: string;
+}) {
+  const { al } = opts;
+  const totalEpisodes = Math.max(0, Math.min(5000, Number(al.episodes ?? opts.totalEpisodesFallback ?? 0)));
+  const currentEpisode =
+    opts.watchStatus === 'completed' && totalEpisodes > 0
+      ? totalEpisodes
+      : Math.max(0, Math.min(5000, Number(opts.currentEpisode || 0)));
+  return {
+    anilistId: al.id,
+    malId: opts.malId,
+    title: al.title.english || al.title.romaji || opts.fallbackTitle || `Anime #${al.id}`,
+    titleRomaji: al.title.romaji || opts.fallbackTitle || '',
+    coverImage: al.coverImage.extraLarge || al.coverImage.large || al.coverImage.medium || '',
+    bannerImage: al.bannerImage || '',
+    format: al.format || opts.fallbackFormat || 'TV',
+    releaseStatus: al.status || 'FINISHED',
+    watchStatus: opts.watchStatus,
+    currentEpisode,
+    totalEpisodes,
+    rating: Math.max(0, Math.min(10, Number(opts.rating || 0))),
+    preferredLang: 'sub' as const,
+    notes: String(opts.notes || '').slice(0, 1000),
+    genres: (al.genres || []).slice(0, 10),
+    nextAiringEpisode: al.nextAiringEpisode?.episode ?? 0,
+    nextAiringAt: al.nextAiringEpisode?.airingAt ?? 0,
+  };
 }
 
 async function resolveMalIdsViaAniList(malIds: number[]): Promise<Map<number, AniListResolvedMedia>> {
   const map = new Map<number, AniListResolvedMedia>();
-  const unique = Array.from(new Set(malIds.filter((id) => Number.isInteger(id) && id > 0)));
   const missing: number[] = [];
-
-  for (const malId of unique) {
+  for (const malId of new Set(malIds.filter((id) => Number.isInteger(id) && id > 0))) {
     const cached = malAniListCache.get(String(malId));
-    if (cached) {
-      map.set(malId, cached);
-    } else {
-      missing.push(malId);
-    }
+    if (cached) map.set(malId, cached);
+    else missing.push(malId);
   }
+  if (missing.length === 0) return map;
 
-  if (missing.length === 0) {
-    return map;
-  }
-
-  const query = `
-    query ResolveMalBatch($ids: [Int]) {
-      Page(page: 1, perPage: 50) {
-        media(idMal_in: $ids, type: ANIME) {
-          id
-          idMal
-          isAdult
-          title { romaji english native }
-          coverImage { extraLarge large medium }
-          bannerImage
-          format
-          status
-          episodes
-          genres
-          nextAiringEpisode { episode airingAt }
-        }
-      }
-    }
-  `;
-
-  for (let i = 0; i < missing.length; i += 50) {
-    const chunk = missing.slice(i, i + 50);
-    let res = await fetch('https://graphql.anilist.co', {
+  const query = `query($ids:[Int]){Page(page:1,perPage:50){media(idMal_in:$ids,type:ANIME){id idMal isAdult title{romaji english native}coverImage{extraLarge large medium}bannerImage format status episodes genres nextAiringEpisode{episode airingAt}}}}`;
+  const postBatch = (chunk: number[]) =>
+    fetch('https://graphql.anilist.co', {
       method: 'POST',
       signal: AbortSignal.timeout(8000),
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ query, variables: { ids: chunk } }),
     });
 
+  for (let i = 0; i < missing.length; i += 50) {
+    const chunk = missing.slice(i, i + 50);
+    let res = await postBatch(chunk);
     if (res.status === 429) {
-      const retryAfterSec = Math.min(5, Math.max(1, Number(res.headers.get('retry-after') || 2)));
-      await new Promise((r) => setTimeout(r, retryAfterSec * 1000));
-      res = await fetch('https://graphql.anilist.co', {
-        method: 'POST',
-        signal: AbortSignal.timeout(8000),
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({ query, variables: { ids: chunk } }),
-      });
+      await new Promise((r) => setTimeout(r, Math.min(5, Math.max(1, Number(res.headers.get('retry-after') || 2))) * 1000));
+      res = await postBatch(chunk);
     }
-
-    if (!res.ok) {
-      throw new Error(`AniList batch mapping failed (${res.status})`);
-    }
-
-    const json = (await res.json()) as {
-      data?: { Page?: { media?: AniListResolvedMedia[] } };
-    };
-    const list = json?.data?.Page?.media || [];
-    for (const m of list) {
+    if (!res.ok) throw new Error(`AniList batch mapping failed (${res.status})`);
+    const json = (await res.json()) as { data?: { Page?: { media?: AniListResolvedMedia[] } } };
+    for (const m of json?.data?.Page?.media || []) {
       if (typeof m.idMal === 'number') {
         map.set(m.idMal, m);
         malAniListCache.set(String(m.idMal), m, 30 * 60 * 1000);
       }
     }
-
-    if (i + 50 < missing.length) {
-      await new Promise((r) => setTimeout(r, 250));
-    }
+    if (i + 50 < missing.length) await new Promise((r) => setTimeout(r, 250));
   }
-
   return map;
+}
+
+function renderOAuthCallbackHtml(
+  payload: { type: 'MAL_OAUTH_SUCCESS' | 'MAL_OAUTH_ERROR'; username?: string; sessionToken?: string; error?: string },
+  flowMode: 'popup' | 'redirect'
+) {
+  const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  const isOk = payload.type === 'MAL_OAUTH_SUCCESS';
+  const safeMsg = (isOk ? 'MyAnimeList connected. Returning to MHC...' : String(payload.error || 'Authorization failed. You may close this window.'))
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const safeToken = String(payload.sessionToken || '').replace(/[^A-Za-z0-9_-]/g, '');
+  const tokenBox = isOk && safeToken
+    ? `<div style="margin:14px 0;padding:10px;background:#131E2C;border:1px solid #35506E;text-align:left;"><p style="margin:0 0 6px;font-size:11px;color:#93ADC7;">If the original window didn't update automatically, copy this Connection Code:</p><div style="display:flex;gap:6px;align-items:center;"><input id="conn-code" readonly value="${safeToken}" style="flex:1;padding:6px;background:#090E14;color:#7CC4FA;border:1px solid #2E4866;font-family:monospace;font-size:11px;" /><button type="button" onclick="navigator.clipboard&&navigator.clipboard.writeText(document.getElementById('conn-code').value)" style="padding:6px 10px;background:#263547;color:#fff;border:1px solid #4982B8;cursor:pointer;font-size:11px;font-weight:bold;">Copy</button></div></div>`
+    : '';
+  const errParam = !isOk && payload.error ? `&mal_error=${encodeURIComponent(payload.error)}` : '';
+  const redirectTarget = isOk ? '/?mal_oauth=connected' : `/?mal_oauth=error${errParam}`;
+  return `<!doctype html><html><body style="background:#0b0d12;color:#f4f5f7;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><div style="text-align:center;padding:24px;max-width:460px;"><p id="msg" style="margin:0 0 16px;font-size:14px;line-height:1.5;">${safeMsg}</p>${tokenBox}<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;"><button type="button" onclick="window.close()" style="padding:8px 16px;background:#263547;color:#f4f5f7;border:1px solid #4982B8;cursor:pointer;font-weight:bold;font-size:12px;">Close Window</button><a href="/" style="padding:8px 16px;background:#F6A623;color:#2F1D00;border:1px solid #B5720C;text-decoration:none;font-weight:bold;font-size:12px;">Return to MHC</a></div></div><script>(function(){var p=${safeJson},m=${JSON.stringify(flowMode)};try{if(p.type==='MAL_OAUTH_SUCCESS'&&p.sessionToken)localStorage.setItem('mhc_mal_session_v1',String(p.sessionToken))}catch(e){}try{localStorage.setItem('mhc_mal_oauth_result_v1',JSON.stringify({payload:p,ts:Date.now()}))}catch(e){}try{if(typeof BroadcastChannel!=='undefined'){var c=new BroadcastChannel('mhc_mal_oauth');c.postMessage(p);c.close()}}catch(e){}var s=false;try{if(window.opener&&!window.opener.closed){window.opener.postMessage(p,'*');s=true}}catch(e){}if(m==='redirect'&&!s){setTimeout(function(){window.location.replace(${JSON.stringify(redirectTarget)})},${isOk ? '250' : '1200'})}else if(${isOk ? 'true' : 'false'}&&s){setTimeout(function(){window.close()},650)}})()</script></body></html>`;
 }
 
 const app = express();
@@ -528,59 +613,191 @@ app.use(express.json({ limit: '2mb' }));
 
 // --- MyAnimeList OAuth 2.0 (PKCE) & Two-Way Sync Routes ---
 
-app.get('/api/mal/oauth/status', (req, res) => {
-  const configured = Boolean((process.env.MAL_CLIENT_ID || '').trim());
+app.get('/api/mal/oauth/status', async (req, res) => {
+  const clientId = (process.env.MAL_CLIENT_ID || '').trim();
+  const configured = Boolean(clientId);
   const hasSecret = Boolean((process.env.MAL_CLIENT_SECRET || '').trim());
-  const { session } = extractMalSession(req);
-  res.json({
-    configured,
-    hasSecret,
-    connected: Boolean(session),
-    username: session?.username || '',
-    redirectUri: getMalRedirectUri(req),
-  });
+  const session = extractMalSession(req);
+  const redirectUri = getMalRedirectUri(req);
+
+  let redirectUriRegistered: boolean | null = null;
+  if (configured && redirectUri) {
+    const cacheKey = `${clientId}:${redirectUri}`;
+    const cached = req.query.fresh === '1' ? undefined : malRedirectCheckCache.get(cacheKey);
+    if (cached !== undefined) {
+      redirectUriRegistered = cached;
+    } else {
+      const probe = await probeMalAuthorizeUrl(
+        buildMalAuthorizeUrl({ clientId, codeChallenge: 'check_redirect_uri_registration_0123456789_abcdef', state: 'check', redirectUri })
+      );
+      redirectUriRegistered = probe.status === 401 ? false : probe.ok ? true : null;
+      malRedirectCheckCache.set(cacheKey, redirectUriRegistered, 45 * 1000);
+    }
+  }
+
+  res.json({ configured, hasSecret, connected: Boolean(session), username: session?.username || '', redirectUri, redirectUriRegistered });
 });
 
-app.get('/api/mal/oauth/url', (req, res) => {
+app.get('/api/mal/oauth/url', async (req, res) => {
   const clientId = (process.env.MAL_CLIENT_ID || '').trim();
   const redirectUri = getMalRedirectUri(req);
   if (!clientId) {
-    res.status(400).json({
-      error: 'MAL_CLIENT_ID is not configured on the server.',
-      configured: false,
-      redirectUri,
-    });
+    res.status(400).json({ error: 'MAL_CLIENT_ID is not configured on the server.', configured: false, redirectUri });
     return;
   }
 
-  prunePendingPkce();
+  pruneMapByAge(pendingPkceMap, 15 * 60 * 1000);
   const state = crypto.randomBytes(16).toString('hex');
-  // MAL PKCE uses plain code_challenge (43-128 chars from unreserved set)
   const codeVerifier = crypto.randomBytes(48).toString('base64url');
   const mode: 'popup' | 'redirect' = req.query.mode === 'redirect' ? 'redirect' : 'popup';
-  const pkceEntry: PendingPkceState = {
-    codeVerifier,
-    redirectUri,
-    mode,
-    createdAt: Date.now(),
-  };
-  pendingPkceMap.set(state, pkceEntry);
-  setMalPkceCookie(res, sealObject<SealedPkceCookie>({ ...pkceEntry, state }), req);
+  const omitRedirectUri = req.query.omitRedirectUri === '1' || req.query.omitRedirectUri === 'true';
 
-  const params = new URLSearchParams({
-    response_type: 'code',
-    client_id: clientId,
-    code_challenge: codeVerifier,
-    code_challenge_method: 'plain',
+  const primaryUrl = buildMalAuthorizeUrl({
+    clientId,
+    codeChallenge: codeVerifier,
     state,
-    redirect_uri: redirectUri,
+    redirectUri: omitRedirectUri ? undefined : redirectUri,
   });
 
-  res.json({
-    configured: true,
-    redirectUri,
-    url: `https://myanimelist.net/v1/oauth2/authorize?${params.toString()}`,
-  });
+  if (!omitRedirectUri) {
+    const probe = await probeMalAuthorizeUrl(primaryUrl);
+    if (!probe.ok && probe.status === 401) {
+      const noRedirProbe = await probeMalAuthorizeUrl(buildMalAuthorizeUrl({ clientId, codeChallenge: codeVerifier, state }));
+      const isBadClient = !noRedirProbe.ok && noRedirProbe.status === 401;
+      res.status(400).json({
+        configured: true,
+        code: isBadClient ? 'INVALID_CLIENT_ID' : 'REDIRECT_URI_MISMATCH',
+        redirectUri,
+        error: isBadClient
+          ? 'MyAnimeList rejected MAL_CLIENT_ID (invalid_client). Double-check that MAL_CLIENT_ID in your server environment matches your app at myanimelist.net/apiconfig.'
+          : `MyAnimeList rejected Callback URL "${redirectUri}" (invalid_client). Add this exact Callback URL in myanimelist.net/apiconfig under App Redirect URL, or use Manual Connect -> "Open with saved URL".`,
+      });
+      return;
+    }
+  }
+
+  const pkceEntry: PendingPkceState = { codeVerifier, redirectUri, omitRedirectUri, mode, createdAt: Date.now() };
+  pendingPkceMap.set(state, pkceEntry);
+  saveOAuthStoreToDisk();
+  setCookie(res, MAL_PKCE_COOKIE_NAME, sealObject<SealedPkceCookie>({ ...pkceEntry, state }), 900, req);
+  res.json({ configured: true, state, redirectUri, omitRedirectUri, url: primaryUrl });
+});
+
+app.get('/api/mal/oauth/poll', (req, res) => {
+  pruneMapByAge(completedOAuthMap, 5 * 60 * 1000);
+  const state = String(req.query.state || '').trim();
+  if (!state) {
+    res.status(400).json({ ready: false, error: 'Missing state.' });
+    return;
+  }
+  const hit = completedOAuthMap.get(state);
+  if (!hit) {
+    res.json({ ready: false });
+    return;
+  }
+  if (hit.type === 'MAL_OAUTH_SUCCESS' && hit.sessionToken) {
+    setCookie(res, MAL_COOKIE_NAME, hit.sessionToken, 30 * 24 * 60 * 60, req);
+  }
+  res.json({ ready: true, type: hit.type, username: hit.username || '', sessionToken: hit.sessionToken, error: hit.error });
+});
+
+app.post('/api/mal/oauth/complete', async (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    res.status(403).json({ error: 'Forbidden origin.' });
+    return;
+  }
+  const rawValue = String(req.body?.value || '').trim();
+  if (!rawValue) {
+    res.status(400).json({ error: 'Paste a Connection Code or Callback URL.' });
+    return;
+  }
+
+  const directSession = unsealSession(rawValue);
+  if (directSession) {
+    const sealed = sealObject(directSession);
+    setCookie(res, MAL_COOKIE_NAME, sealed, 30 * 24 * 60 * 60, req);
+    res.json({ ok: true, username: directSession.username, sessionToken: sealed });
+    return;
+  }
+
+  let code = '';
+  let state = '';
+  try {
+    const parsedUrl = new URL(rawValue.startsWith('http') ? rawValue : `https://placeholder.local/${rawValue.replace(/^\/+/, '')}`);
+    code = parsedUrl.searchParams.get('code') || '';
+    state = parsedUrl.searchParams.get('state') || '';
+  } catch {
+    res.status(400).json({ error: 'Unrecognized Connection Code or Callback URL.' });
+    return;
+  }
+  if (!code || !state) {
+    res.status(400).json({ error: 'Invalid Connection Code or Callback URL (missing code or state).' });
+    return;
+  }
+
+  const prior = completedOAuthMap.get(state);
+  if (prior?.type === 'MAL_OAUTH_SUCCESS' && prior.sessionToken) {
+    setCookie(res, MAL_COOKIE_NAME, prior.sessionToken, 30 * 24 * 60 * 60, req);
+    res.json({ ok: true, username: prior.username || '', sessionToken: prior.sessionToken });
+    return;
+  }
+
+  const pkce = getPkceFromRequest(state, req);
+  if (!pkce) {
+    res.status(400).json({ error: 'OAuth code/state expired. Generate a fresh authorization link and try again.' });
+    return;
+  }
+
+  try {
+    const result = await exchangeCodeForMalSession({ code, state, pkce, req });
+    if ('error' in result) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    setCookie(res, MAL_COOKIE_NAME, result.sealed, 30 * 24 * 60 * 60, req);
+    res.json({ ok: true, username: result.session.username, sessionToken: result.sealed });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Manual MAL connection failed.' });
+  }
+});
+
+app.post('/api/mal/oauth/token', async (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    res.status(403).json({ error: 'Forbidden origin.' });
+    return;
+  }
+  const accessToken = String(req.body?.accessToken || '').trim();
+  const refreshToken = String(req.body?.refreshToken || '').trim();
+  if (accessToken.length < 20) {
+    res.status(400).json({ error: 'Enter a valid MyAnimeList OAuth Access Token.' });
+    return;
+  }
+  try {
+    const profileRes = await fetch('https://api.myanimelist.net/v2/users/@me?fields=id,name', {
+      signal: AbortSignal.timeout(7000),
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (profileRes.status === 401) {
+      res.status(401).json({ error: 'MyAnimeList rejected that access token (401 Unauthorized).' });
+      return;
+    }
+    if (!profileRes.ok) {
+      res.status(502).json({ error: `MyAnimeList returned ${profileRes.status} while verifying token.` });
+      return;
+    }
+    const profile = (await profileRes.json()) as { name?: string };
+    const session: MalTokenSession = {
+      accessToken,
+      refreshToken,
+      expiresAt: Date.now() + 28 * 24 * 60 * 60 * 1000,
+      username: profile.name || '',
+    };
+    const sealed = sealObject(session);
+    setCookie(res, MAL_COOKIE_NAME, sealed, 30 * 24 * 60 * 60, req);
+    res.json({ ok: true, username: session.username, sessionToken: sealed });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to verify MAL token.' });
+  }
 });
 
 async function handleMalOAuthCallback(req: express.Request, res: express.Response) {
@@ -588,173 +805,52 @@ async function handleMalOAuthCallback(req: express.Request, res: express.Respons
   const state = String(req.query.state || '');
   const oauthError = String(req.query.error || '');
   const oauthErrorDesc = String(req.query.error_description || req.query.message || '');
-
-  let pkce = pendingPkceMap.get(state);
-  pendingPkceMap.delete(state);
-  if (!pkce && state) {
-    const cookies = parseCookies(req.get('cookie'));
-    if (cookies[MAL_PKCE_COOKIE_NAME]) {
-      const fromCookie = unsealObject<SealedPkceCookie>(cookies[MAL_PKCE_COOKIE_NAME]);
-      if (
-        fromCookie &&
-        fromCookie.state === state &&
-        typeof fromCookie.codeVerifier === 'string' &&
-        Date.now() - Number(fromCookie.createdAt || 0) < 15 * 60 * 1000
-      ) {
-        pkce = fromCookie;
-      }
-    }
-  }
-  clearMalPkceCookie(res, req);
+  const pkce = getPkceFromRequest(state, req);
   const flowMode: 'popup' | 'redirect' = pkce?.mode === 'redirect' ? 'redirect' : 'popup';
 
-  const sendPopupResult = (payload: Record<string, unknown>) => {
-    const safeJson = JSON.stringify(payload)
-      .replace(/</g, '\\u003c')
-      .replace(/>/g, '\\u003e')
-      .replace(/\u2028/g, '\\u2028')
-      .replace(/\u2029/g, '\\u2029');
-    const isOk = payload.type === 'MAL_OAUTH_SUCCESS';
-    const rawMsg = isOk
-      ? 'MyAnimeList connected. Returning to MHC...'
-      : String(payload.error || 'Authorization failed. You may close this window.');
-    const safeMsg = rawMsg
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
+  const sendResult = (payload: { type: 'MAL_OAUTH_SUCCESS' | 'MAL_OAUTH_ERROR'; username?: string; sessionToken?: string; error?: string }) => {
+    if (state) {
+      pruneMapByAge(completedOAuthMap, 5 * 60 * 1000);
+      completedOAuthMap.set(state, { ...payload, createdAt: Date.now() });
+      saveOAuthStoreToDisk();
+    }
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.send(`<!doctype html>
-<html>
-  <body style="background:#0b0d12;color:#f4f5f7;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
-    <div style="text-align:center;padding:24px;max-width:440px;">
-      <p id="msg" style="margin:0 0 16px;font-size:14px;line-height:1.5;">${safeMsg}</p>
-      <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
-        <button type="button" onclick="window.close()" style="padding:8px 16px;background:#263547;color:#f4f5f7;border:1px solid #4982B8;cursor:pointer;font-weight:bold;font-size:12px;">Close Window</button>
-        <a href="/" style="padding:8px 16px;background:#F6A623;color:#2F1D00;border:1px solid #B5720C;text-decoration:none;font-weight:bold;font-size:12px;">Return to MHC</a>
-      </div>
-    </div>
-    <script>
-      (function() {
-        var payload = ${safeJson};
-        var flowMode = ${JSON.stringify(flowMode)};
-        try {
-          if (payload.type === 'MAL_OAUTH_SUCCESS' && payload.sessionToken) {
-            localStorage.setItem('mhc_mal_session_v1', String(payload.sessionToken));
-          }
-        } catch (e) {}
-        try {
-          localStorage.setItem('mhc_mal_oauth_result_v1', JSON.stringify({ payload: payload, ts: Date.now() }));
-        } catch (e) {}
-        try {
-          if (typeof BroadcastChannel !== 'undefined') {
-            var ch = new BroadcastChannel('mhc_mal_oauth');
-            ch.postMessage(payload);
-            ch.close();
-          }
-        } catch (e) {}
-        try {
-          if (window.opener && !window.opener.closed) {
-            window.opener.postMessage(payload, '*');
-          }
-        } catch (e) {}
-        if (${isOk ? 'true' : 'false'}) {
-          if (flowMode === 'redirect' && !window.opener) {
-            setTimeout(function() { window.location.replace('/'); }, 250);
-          } else {
-            setTimeout(function() { window.close(); }, 350);
-          }
-        }
-      })();
-    </script>
-  </body>
-</html>`);
+    res.send(renderOAuthCallbackHtml(payload, flowMode));
   };
+
+  if (state) {
+    const prior = completedOAuthMap.get(state);
+    if (prior?.type === 'MAL_OAUTH_SUCCESS' && prior.sessionToken) {
+      setCookie(res, MAL_COOKIE_NAME, prior.sessionToken, 30 * 24 * 60 * 60, req);
+      sendResult({ type: 'MAL_OAUTH_SUCCESS', username: prior.username, sessionToken: prior.sessionToken });
+      return;
+    }
+  }
 
   if (oauthError || !code || !state) {
     const msg = oauthErrorDesc ? `${oauthError}: ${oauthErrorDesc}` : oauthError || 'Missing authorization code.';
-    sendPopupResult({ type: 'MAL_OAUTH_ERROR', error: msg });
+    console.error('[MAL OAuth] Callback error:', msg);
+    sendResult({ type: 'MAL_OAUTH_ERROR', error: msg });
     return;
   }
-
   if (!pkce) {
-    sendPopupResult({ type: 'MAL_OAUTH_ERROR', error: 'Expired or invalid OAuth state. Please try connecting again.' });
+    console.error('[MAL OAuth] Missing/expired PKCE state on callback:', state.slice(0, 8));
+    sendResult({ type: 'MAL_OAUTH_ERROR', error: 'Expired or invalid OAuth state. Please try connecting again.' });
     return;
   }
 
-  const clientId = (process.env.MAL_CLIENT_ID || '').trim();
-  const clientSecret = (process.env.MAL_CLIENT_SECRET || '').trim();
-  if (!clientId) {
-    sendPopupResult({ type: 'MAL_OAUTH_ERROR', error: 'MAL_CLIENT_ID is not configured.' });
-    return;
-  }
-
+  setCookie(res, MAL_PKCE_COOKIE_NAME, '', 0, req);
   try {
-    const body = new URLSearchParams({
-      client_id: clientId,
-      grant_type: 'authorization_code',
-      code,
-      code_verifier: pkce.codeVerifier,
-      redirect_uri: pkce.redirectUri || getMalRedirectUri(req),
-    });
-    if (clientSecret) {
-      body.set('client_secret', clientSecret);
-    }
-
-    const tokenRes = await fetch('https://myanimelist.net/v1/oauth2/token', {
-      method: 'POST',
-      signal: AbortSignal.timeout(8000),
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body,
-    });
-
-    if (!tokenRes.ok) {
-      const errText = await tokenRes.text();
-      sendPopupResult({
-        type: 'MAL_OAUTH_ERROR',
-        error: `Token exchange failed (${tokenRes.status}): ${errText.slice(0, 160)}`,
-      });
+    const result = await exchangeCodeForMalSession({ code, state, pkce, req });
+    if ('error' in result) {
+      sendResult({ type: 'MAL_OAUTH_ERROR', error: result.error });
       return;
     }
-
-    const tokenData = (await tokenRes.json()) as {
-      access_token?: string;
-      refresh_token?: string;
-      expires_in?: number;
-    };
-
-    if (!tokenData.access_token) {
-      sendPopupResult({ type: 'MAL_OAUTH_ERROR', error: 'Missing access token from MyAnimeList.' });
-      return;
-    }
-
-    const profileRes = await fetch('https://api.myanimelist.net/v2/users/@me?fields=id,name', {
-      signal: AbortSignal.timeout(6000),
-      headers: { Authorization: `Bearer ${tokenData.access_token}` },
-    });
-
-    const profile = profileRes.ok
-      ? ((await profileRes.json()) as { name?: string })
-      : { name: '' };
-
-    const session: MalTokenSession = {
-      accessToken: tokenData.access_token,
-      refreshToken: tokenData.refresh_token || '',
-      expiresAt: Date.now() + Number(tokenData.expires_in || 3600) * 1000,
-      username: profile.name || '',
-    };
-
-    const sealed = sealSession(session);
-    setMalSessionCookie(res, sealed, req);
-    sendPopupResult({
-      type: 'MAL_OAUTH_SUCCESS',
-      username: session.username,
-      sessionToken: sealed,
-    });
+    setCookie(res, MAL_COOKIE_NAME, result.sealed, 30 * 24 * 60 * 60, req);
+    sendResult({ type: 'MAL_OAUTH_SUCCESS', username: result.session.username, sessionToken: result.sealed });
   } catch (err) {
-    sendPopupResult({
-      type: 'MAL_OAUTH_ERROR',
-      error: err instanceof Error ? err.message : 'MyAnimeList OAuth exchange error.',
-    });
+    console.error('[MAL OAuth] Callback exception:', err);
+    sendResult({ type: 'MAL_OAUTH_ERROR', error: err instanceof Error ? err.message : 'MyAnimeList OAuth exchange error.' });
   }
 }
 
@@ -765,149 +861,64 @@ app.post('/api/mal/oauth/disconnect', (req, res) => {
     res.status(403).json({ error: 'Forbidden origin.' });
     return;
   }
-  clearMalSessionCookie(res, req);
+  setCookie(res, MAL_COOKIE_NAME, '', 0, req);
   res.json({ disconnected: true });
 });
 
 app.get('/api/mal/me/list', async (req, res) => {
-  const { session } = extractMalSession(req);
-  if (!session) {
-    res.status(401).json({ error: 'Not authenticated with MyAnimeList.' });
-    return;
-  }
-
-  let valid = await ensureValidMalToken(session, res);
-  if (!valid) {
-    clearMalSessionCookie(res);
-    res.status(401).json({ error: 'MyAnimeList session expired. Please reconnect.' });
-    return;
-  }
-
   try {
-    interface MalApiListNode {
-      node: {
-        id: number;
-        title: string;
-        num_episodes?: number;
-        media_type?: string;
-        status?: string;
-        genres?: Array<{ name: string }>;
-      };
-      list_status: {
-        status?: string;
-        score?: number;
-        num_episodes_watched?: number;
-        num_watched_episodes?: number;
-        updated_at?: string;
-        comments?: string;
-      };
-    }
-
     const rawItems: MalApiListNode[] = [];
     let nextUrl: string | null =
       'https://api.myanimelist.net/v2/users/@me/animelist?fields=list_status{status,score,num_episodes_watched,updated_at,comments},num_episodes,media_type,status,genres&limit=500&nsfw=true';
-    let triedRefreshOn401 = false;
+    let tokenState: { session: MalTokenSession; refreshedToken?: string } | undefined;
 
     for (let page = 0; page < 6 && nextUrl; page += 1) {
-      let apiRes = await fetch(nextUrl, {
-        signal: AbortSignal.timeout(8000),
-        headers: { Authorization: `Bearer ${valid.session.accessToken}` },
-      });
-
-      if (apiRes.status === 401 && !triedRefreshOn401 && valid.session.refreshToken) {
-        triedRefreshOn401 = true;
-        const refreshed = await refreshMalToken(valid.session, res);
-        if (refreshed) {
-          valid = refreshed;
-          apiRes = await fetch(nextUrl, {
-            signal: AbortSignal.timeout(8000),
-            headers: { Authorization: `Bearer ${valid.session.accessToken}` },
-          });
-        }
-      }
-
-      if (apiRes.status === 401) {
-        clearMalSessionCookie(res);
-        res.status(401).json({ error: 'MyAnimeList access revoked or expired.' });
-        return;
-      }
-
-      if (!apiRes.ok) {
-        const errBody = await apiRes.text().catch(() => '');
+      const fetched = await malApiFetch(req, res, nextUrl, {}, tokenState);
+      if (!fetched) return;
+      tokenState = fetched.state;
+      if (!fetched.response.ok) {
+        const errBody = await fetched.response.text().catch(() => '');
         res.status(502).json({
-          error: `MyAnimeList API responded with ${apiRes.status}${errBody ? `: ${errBody.slice(0, 120)}` : '.'}`,
+          error: `MyAnimeList API responded with ${fetched.response.status}${errBody ? `: ${errBody.slice(0, 120)}` : '.'}`,
         });
         return;
       }
-
-      const json = (await apiRes.json()) as {
-        data?: MalApiListNode[];
-        paging?: { next?: string };
-      };
-      if (Array.isArray(json.data)) {
-        rawItems.push(...json.data);
-      }
+      const json = (await fetched.response.json()) as { data?: MalApiListNode[]; paging?: { next?: string } };
+      if (Array.isArray(json.data)) rawItems.push(...json.data);
       nextUrl = json.paging?.next || null;
     }
 
-    const malIds = rawItems.map((item) => item.node.id);
-    const anilistMap = await resolveMalIdsViaAniList(malIds);
-
+    const anilistMap = await resolveMalIdsViaAniList(rawItems.map((item) => item.node.id));
     const entries = rawItems
       .map((item) => {
-        const malId = item.node.id;
-        const al = anilistMap.get(malId);
+        const al = anilistMap.get(item.node.id);
         if (!al || al.isAdult) return null;
-
-        const updatedAtMs = item.list_status?.updated_at
-          ? Date.parse(item.list_status.updated_at) || Date.now()
-          : Date.now();
-
-        const watchedRaw =
-          item.list_status?.num_episodes_watched ??
-          item.list_status?.num_watched_episodes ??
-          0;
-        const watchStatus = mapMalStringStatus(item.list_status?.status);
-        const totalEpisodes = Math.max(0, Math.min(5000, Number(al.episodes ?? item.node.num_episodes ?? 0)));
-        const currentEpisode =
-          watchStatus === 'completed' && totalEpisodes > 0
-            ? totalEpisodes
-            : Math.max(0, Math.min(5000, Number(watchedRaw || 0)));
-
         return {
-          anilistId: al.id,
-          malId,
-          title: al.title.english || al.title.romaji || item.node.title || `Anime #${al.id}`,
-          titleRomaji: al.title.romaji || item.node.title || '',
-          coverImage: al.coverImage.extraLarge || al.coverImage.large || al.coverImage.medium || '',
-          bannerImage: al.bannerImage || '',
-          format: al.format || (item.node.media_type ? item.node.media_type.toUpperCase() : 'TV'),
-          releaseStatus: al.status || 'FINISHED',
-          watchStatus,
-          currentEpisode,
-          totalEpisodes,
-          rating: Math.max(0, Math.min(10, Number(item.list_status?.score || 0))),
-          preferredLang: 'sub',
-          notes: String(item.list_status?.comments || '').slice(0, 1000),
-          genres: (al.genres || []).slice(0, 10),
-          nextAiringEpisode: al.nextAiringEpisode?.episode ?? 0,
-          nextAiringAt: al.nextAiringEpisode?.airingAt ?? 0,
-          malUpdatedAtMs: updatedAtMs,
+          ...mapResolvedEntry({
+            al,
+            malId: item.node.id,
+            watchStatus: mapMalStringStatus(item.list_status?.status),
+            currentEpisode: Number(item.list_status?.num_episodes_watched ?? item.list_status?.num_watched_episodes ?? 0),
+            totalEpisodesFallback: item.node.num_episodes,
+            rating: Number(item.list_status?.score || 0),
+            notes: item.list_status?.comments,
+            fallbackTitle: item.node.title,
+            fallbackFormat: item.node.media_type?.toUpperCase(),
+          }),
+          malUpdatedAtMs: item.list_status?.updated_at ? Date.parse(item.list_status.updated_at) || Date.now() : Date.now(),
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
     res.json({
-      username: valid.session.username,
+      username: tokenState?.session.username || '',
       totalMalCount: rawItems.length,
       matchedCount: entries.length,
-      refreshedToken: valid.refreshedToken,
+      refreshedToken: tokenState?.refreshedToken,
       entries,
     });
   } catch (err) {
-    res.status(502).json({
-      error: err instanceof Error ? err.message : 'Failed to fetch authenticated MAL list.',
-    });
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to fetch authenticated MAL list.' });
   }
 });
 
@@ -916,92 +927,34 @@ app.put('/api/mal/status', async (req, res) => {
     res.status(403).json({ error: 'Forbidden origin.' });
     return;
   }
-
-  const { session } = extractMalSession(req);
-  if (!session) {
-    res.status(401).json({ error: 'Not authenticated with MyAnimeList.' });
-    return;
-  }
-
-  let valid = await ensureValidMalToken(session, res);
-  if (!valid) {
-    clearMalSessionCookie(res);
-    res.status(401).json({ error: 'MyAnimeList session expired.' });
-    return;
-  }
-
   const malId = Number(req.body?.malId);
   if (!Number.isInteger(malId) || malId <= 0) {
     res.status(400).json({ error: 'Valid positive integer malId is required.' });
     return;
   }
 
-  const status = mapMalStringStatus(String(req.body?.watchStatus || 'watching'));
-  const numWatched = Math.max(0, Math.min(5000, Math.floor(Number(req.body?.currentEpisode || 0))));
-  const score = Math.max(0, Math.min(10, Math.floor(Number(req.body?.rating || 0))));
-  const comments = typeof req.body?.notes === 'string' ? req.body.notes.slice(0, 1000) : undefined;
-
   const form = new URLSearchParams({
-    status,
-    num_watched_episodes: String(numWatched),
-    score: String(score),
+    status: mapMalStringStatus(String(req.body?.watchStatus || 'watching')),
+    num_watched_episodes: String(Math.max(0, Math.min(5000, Math.floor(Number(req.body?.currentEpisode || 0))))),
+    score: String(Math.max(0, Math.min(10, Math.floor(Number(req.body?.rating || 0))))),
   });
-  if (comments !== undefined) {
-    form.set('comments', comments);
-  }
+  if (typeof req.body?.notes === 'string') form.set('comments', req.body.notes.slice(0, 1000));
 
   try {
-    let malRes = await fetch(`https://api.myanimelist.net/v2/anime/${malId}/my_list_status`, {
+    const fetched = await malApiFetch(req, res, `https://api.myanimelist.net/v2/anime/${malId}/my_list_status`, {
       method: 'PUT',
-      signal: AbortSignal.timeout(8000),
-      headers: {
-        Authorization: `Bearer ${valid.session.accessToken}`,
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: form,
     });
-
-    if (malRes.status === 401 && valid.session.refreshToken) {
-      const refreshed = await refreshMalToken(valid.session, res);
-      if (refreshed) {
-        valid = refreshed;
-        malRes = await fetch(`https://api.myanimelist.net/v2/anime/${malId}/my_list_status`, {
-          method: 'PUT',
-          signal: AbortSignal.timeout(8000),
-          headers: {
-            Authorization: `Bearer ${valid.session.accessToken}`,
-            'Content-Type': 'application/x-www-form-urlencoded',
-          },
-          body: form,
-        });
-      }
-    }
-
-    if (malRes.status === 401) {
-      clearMalSessionCookie(res);
-      res.status(401).json({ error: 'MyAnimeList session expired or revoked.' });
+    if (!fetched) return;
+    if (!fetched.response.ok) {
+      const errBody = await fetched.response.text();
+      res.status(502).json({ error: `MyAnimeList update failed (${fetched.response.status}): ${errBody.slice(0, 140)}` });
       return;
     }
-
-    if (!malRes.ok) {
-      const errBody = await malRes.text();
-      res.status(502).json({
-        error: `MyAnimeList update failed (${malRes.status}): ${errBody.slice(0, 140)}`,
-      });
-      return;
-    }
-
-    const updated = await malRes.json();
-    res.json({
-      ok: true,
-      malId,
-      refreshedToken: valid.refreshedToken,
-      listStatus: updated,
-    });
+    res.json({ ok: true, malId, refreshedToken: fetched.state.refreshedToken, listStatus: await fetched.response.json() });
   } catch (err) {
-    res.status(502).json({
-      error: err instanceof Error ? err.message : 'Failed to push update to MyAnimeList.',
-    });
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to push update to MyAnimeList.' });
   }
 });
 
@@ -1010,67 +963,21 @@ app.delete('/api/mal/status/:malId', async (req, res) => {
     res.status(403).json({ error: 'Forbidden origin.' });
     return;
   }
-
-  const { session } = extractMalSession(req);
-  if (!session) {
-    res.status(401).json({ error: 'Not authenticated with MyAnimeList.' });
-    return;
-  }
-
-  let valid = await ensureValidMalToken(session, res);
-  if (!valid) {
-    clearMalSessionCookie(res);
-    res.status(401).json({ error: 'MyAnimeList session expired.' });
-    return;
-  }
-
   const malId = Number(req.params.malId);
   if (!Number.isInteger(malId) || malId <= 0) {
     res.status(400).json({ error: 'Invalid malId.' });
     return;
   }
-
   try {
-    let malRes = await fetch(`https://api.myanimelist.net/v2/anime/${malId}/my_list_status`, {
-      method: 'DELETE',
-      signal: AbortSignal.timeout(8000),
-      headers: {
-        Authorization: `Bearer ${valid.session.accessToken}`,
-      },
-    });
-
-    if (malRes.status === 401 && valid.session.refreshToken) {
-      const refreshed = await refreshMalToken(valid.session, res);
-      if (refreshed) {
-        valid = refreshed;
-        malRes = await fetch(`https://api.myanimelist.net/v2/anime/${malId}/my_list_status`, {
-          method: 'DELETE',
-          signal: AbortSignal.timeout(8000),
-          headers: {
-            Authorization: `Bearer ${valid.session.accessToken}`,
-          },
-        });
-      }
-    }
-
-    if (malRes.status === 401) {
-      clearMalSessionCookie(res);
-      res.status(401).json({ error: 'MyAnimeList session expired or revoked.' });
+    const fetched = await malApiFetch(req, res, `https://api.myanimelist.net/v2/anime/${malId}/my_list_status`, { method: 'DELETE' });
+    if (!fetched) return;
+    if (!fetched.response.ok && fetched.response.status !== 404) {
+      res.status(502).json({ error: `MyAnimeList delete failed (${fetched.response.status}).` });
       return;
     }
-
-    if (!malRes.ok && malRes.status !== 404) {
-      res.status(502).json({
-        error: `MyAnimeList delete failed (${malRes.status}).`,
-      });
-      return;
-    }
-
-    res.json({ ok: true, malId, refreshedToken: valid.refreshedToken });
+    res.json({ ok: true, malId, refreshedToken: fetched.state.refreshedToken });
   } catch (err) {
-    res.status(502).json({
-      error: err instanceof Error ? err.message : 'Failed to delete from MyAnimeList.',
-    });
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to delete from MyAnimeList.' });
   }
 });
 
@@ -1079,12 +986,10 @@ app.delete('/api/mal/status/:malId', async (req, res) => {
 app.get('/api/aniembed/check', async (req, res) => {
   const rawId = String(req.query.id || '').trim();
   const rawEp = String(req.query.ep || '1').trim();
-
   if (!/^\d{1,10}$/.test(rawId) || !/^\d{1,5}$/.test(rawEp)) {
     res.status(400).json({ available: false, error: 'Invalid AniList ID or episode number.' });
     return;
   }
-
   const anilistId = Number(rawId);
   const episode = Math.max(1, Number(rawEp));
   const cacheKey = `${anilistId}:${episode}`;
@@ -1097,47 +1002,22 @@ app.get('/api/aniembed/check', async (req, res) => {
   try {
     const response = await fetch(`https://aniembed.se/e/${anilistId}/${episode}/__data.json`, {
       signal: AbortSignal.timeout(6500),
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': 'MHC-Tracker/1.0',
-      },
+      headers: { Accept: 'application/json', 'User-Agent': 'MHC-Tracker/1.0' },
     });
-
     if (!response.ok) {
-      const errPayload = {
-        available: false,
-        error: `AniEmbed responded with ${response.status}`,
-        subProviders: [],
-        dubProviders: [],
-      };
-      if (response.status === 404) {
-        aniembedCheckCache.set(cacheKey, errPayload, 60 * 1000);
-      }
+      const errPayload = { available: false, error: `AniEmbed responded with ${response.status}`, subProviders: [], dubProviders: [] };
+      if (response.status === 404) aniembedCheckCache.set(cacheKey, errPayload, 60 * 1000);
       res.json(errPayload);
       return;
     }
-
-    const payload = (await response.json()) as DevaluePayload;
-    const data = parseSvelteKitNodeData(payload, 1);
+    const data = parseSvelteKitNodeData((await response.json()) as DevaluePayload, 1);
     if (!data) {
-      res.json({
-        available: false,
-        error: 'Unexpected response from AniEmbed.',
-        subProviders: [],
-        dubProviders: [],
-      });
+      res.json({ available: false, error: 'Unexpected response from AniEmbed.', subProviders: [], dubProviders: [] });
       return;
     }
 
     const errText = typeof data.error === 'string' && data.error ? data.error : null;
-    const servers = data.servers as
-      | {
-          subProviders?: Array<{ id: string; default?: boolean; tip?: string }>;
-          dubProviders?: Array<{ id: string; default?: boolean; tip?: string }>;
-        }
-      | null
-      | undefined;
-
+    const servers = data.servers as { subProviders?: Array<{ id: string; default?: boolean; tip?: string }>; dubProviders?: Array<{ id: string; default?: boolean; tip?: string }> } | undefined;
     let anmxAvailable = false;
     if (errText) {
       try {
@@ -1145,10 +1025,7 @@ app.get('/api/aniembed/check', async (req, res) => {
           signal: AbortSignal.timeout(3000),
           headers: { Accept: 'application/json' },
         });
-        if (anmxRes.ok) {
-          const anmxJson = (await anmxRes.json()) as { episode?: { episodeId?: number } };
-          anmxAvailable = Boolean(anmxJson?.episode?.episodeId);
-        }
+        if (anmxRes.ok) anmxAvailable = Boolean(((await anmxRes.json()) as { episode?: { episodeId?: number } })?.episode?.episodeId);
       } catch {
         // Optional probe only
       }
@@ -1165,22 +1042,12 @@ app.get('/api/aniembed/check', async (req, res) => {
     aniembedCheckCache.set(cacheKey, resultPayload, 2 * 60 * 1000);
     res.json(resultPayload);
   } catch {
-    res.json({
-      available: true,
-      error: null,
-      subProviders: [
-        { id: 'nero', default: true, tip: 'Sub and dub' },
-        { id: 'yuki', default: false, tip: 'Multi quality' },
-        { id: 'sora', default: false, tip: 'Soft sub' },
-      ],
-      dubProviders: [
-        { id: 'nero', default: true, tip: 'Sub and dub' },
-        { id: 'yuki', default: false, tip: 'Multi quality' },
-        { id: 'sora', default: false, tip: 'Soft sub' },
-      ],
-      anmxAvailable: false,
-      probeFallback: true,
-    });
+    const fallbackProviders = [
+      { id: 'nero', default: true, tip: 'Sub and dub' },
+      { id: 'yuki', default: false, tip: 'Multi quality' },
+      { id: 'sora', default: false, tip: 'Soft sub' },
+    ];
+    res.json({ available: true, error: null, subProviders: fallbackProviders, dubProviders: fallbackProviders, anmxAvailable: false, probeFallback: true });
   }
 });
 
@@ -1196,23 +1063,14 @@ app.get('/api/aniembed/releases', async (req, res) => {
   try {
     const response = await fetch(`https://aniembed.se/__data.json?page=${page}`, {
       signal: AbortSignal.timeout(6500),
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': 'MHC-Tracker/1.0',
-      },
+      headers: { Accept: 'application/json', 'User-Agent': 'MHC-Tracker/1.0' },
     });
-
     if (!response.ok) {
       res.status(502).json({ error: `AniEmbed responded with ${response.status}`, results: [] });
       return;
     }
-
-    const payload = (await response.json()) as DevaluePayload;
-    const data = parseSvelteKitNodeData(payload, 1);
-    const recent = data?.recent as
-      | { page?: number; hasNextPage?: boolean; results?: Array<Record<string, unknown>> }
-      | undefined;
-
+    const data = parseSvelteKitNodeData((await response.json()) as DevaluePayload, 1);
+    const recent = data?.recent as { page?: number; hasNextPage?: boolean; results?: Array<Record<string, unknown>> } | undefined;
     const results = Array.isArray(recent?.results)
       ? recent.results
           .filter((item) => item && typeof item.anilistId === 'number' && !item.isAdult)
@@ -1234,18 +1092,11 @@ app.get('/api/aniembed/releases', async (req, res) => {
           }))
       : [];
 
-    const releasePayload = {
-      page: recent?.page ?? page,
-      hasNextPage: Boolean(recent?.hasNextPage),
-      results,
-    };
+    const releasePayload = { page: recent?.page ?? page, hasNextPage: Boolean(recent?.hasNextPage), results };
     aniembedReleasesCache.set(cacheKey, releasePayload, 90 * 1000);
     res.json(releasePayload);
   } catch (err) {
-    res.status(502).json({
-      error: err instanceof Error ? err.message : 'Unable to reach AniEmbed releases.',
-      results: [],
-    });
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Unable to reach AniEmbed releases.', results: [] });
   }
 });
 
@@ -1253,7 +1104,6 @@ app.get('/api/mal/list', async (req, res) => {
   const rawUser = String(req.query.username || '').trim();
   const matchUrl = rawUser.match(/myanimelist\.net\/(?:animelist|profile)\/([a-zA-Z0-9_-]+)/i);
   const username = matchUrl ? matchUrl[1] : rawUser;
-
   if (!/^[a-zA-Z0-9_-]{2,32}$/.test(username)) {
     res.status(400).json({ error: 'Enter a valid MyAnimeList username (2-32 characters).' });
     return;
@@ -1262,87 +1112,51 @@ app.get('/api/mal/list', async (req, res) => {
   try {
     const rawItems: MalLoadItem[] = [];
     for (let offset = 0; offset < 1500; offset += 300) {
-      const url = `https://myanimelist.net/animelist/${encodeURIComponent(username)}/load.json?status=7&offset=${offset}`;
-      const malRes = await fetch(url, {
+      const malRes = await fetch(`https://myanimelist.net/animelist/${encodeURIComponent(username)}/load.json?status=7&offset=${offset}`, {
         signal: AbortSignal.timeout(8000),
-        headers: {
-          Accept: 'application/json',
-          'User-Agent': 'Mozilla/5.0 (compatible; Kiroku/1.0)',
-        },
+        headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; Kiroku/1.0)' },
       });
-
       if (malRes.status === 400 || malRes.status === 403 || malRes.status === 404) {
         res.status(malRes.status).json({
-          error:
-            malRes.status === 404
-              ? `MyAnimeList user "${username}" was not found.`
-              : `Could not access "${username}"'s list. Make sure your MyAnimeList anime list privacy is set to Public, or use Two-Way OAuth / XML Import.`,
+          error: malRes.status === 404
+            ? `MyAnimeList user "${username}" was not found.`
+            : `Could not access "${username}"'s list. Make sure your MyAnimeList anime list privacy is set to Public, or use Two-Way OAuth / XML Import.`,
         });
         return;
       }
-
       if (!malRes.ok) {
         res.status(502).json({ error: `MyAnimeList responded with ${malRes.status}.` });
         return;
       }
-
       const pageData = (await malRes.json()) as MalLoadItem[];
       if (!Array.isArray(pageData) || pageData.length === 0) break;
       rawItems.push(...pageData);
       if (pageData.length < 300) break;
     }
 
-    const malIds = rawItems
-      .map((item) => Number(item.anime_id))
-      .filter((id) => Number.isInteger(id) && id > 0);
-
-    const anilistMap = await resolveMalIdsViaAniList(malIds);
-
+    const anilistMap = await resolveMalIdsViaAniList(rawItems.map((item) => Number(item.anime_id)));
     const entries = rawItems
       .map((item) => {
         const malId = Number(item.anime_id);
         const al = anilistMap.get(malId);
-        if (!al) return null;
-
-        const title =
-          al.title.english ||
-          al.title.romaji ||
-          item.anime_title_eng ||
-          item.anime_title ||
-          `Anime #${al.id}`;
-
-        return {
-          anilistId: al.id,
-          malId,
-          title,
-          titleRomaji: al.title.romaji || item.anime_title || '',
-          coverImage: al.coverImage.extraLarge || al.coverImage.large || al.coverImage.medium || '',
-          bannerImage: al.bannerImage || '',
-          format: al.format || 'TV',
-          releaseStatus: al.status || 'FINISHED',
-          watchStatus: mapMalStatusCode(item.status),
-          currentEpisode: Math.max(0, Math.min(5000, Number(item.num_watched_episodes || 0))),
-          totalEpisodes: Math.max(0, Math.min(5000, Number(al.episodes ?? item.anime_num_episodes ?? 0))),
-          rating: Math.max(0, Math.min(10, Number(item.score || 0))),
-          preferredLang: 'sub',
-          notes: String(item.editable_notes || item.notes || '').slice(0, 1000),
-          genres: (al.genres || []).slice(0, 10),
-          nextAiringEpisode: al.nextAiringEpisode?.episode ?? 0,
-          nextAiringAt: al.nextAiringEpisode?.airingAt ?? 0,
-        };
+        return al
+          ? mapResolvedEntry({
+              al,
+              malId,
+              watchStatus: MAL_CODE_TO_STATUS[item.status ?? 6] || 'plan_to_watch',
+              currentEpisode: Number(item.num_watched_episodes || 0),
+              totalEpisodesFallback: item.anime_num_episodes,
+              rating: Number(item.score || 0),
+              notes: item.editable_notes || item.notes,
+              fallbackTitle: item.anime_title_eng || item.anime_title,
+            })
+          : null;
       })
-      .filter((item): item is NonNullable<typeof item> => item !== null);
+      .filter((x): x is NonNullable<typeof x> => x !== null);
 
-    res.json({
-      username,
-      totalMalCount: rawItems.length,
-      matchedCount: entries.length,
-      entries,
-    });
+    res.json({ username, totalMalCount: rawItems.length, matchedCount: entries.length, entries });
   } catch (err) {
-    res.status(502).json({
-      error: err instanceof Error ? err.message : 'Failed to fetch MyAnimeList profile.',
-    });
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to fetch MyAnimeList profile.' });
   }
 });
 
@@ -1352,68 +1166,37 @@ app.post('/api/mal/resolve', async (req, res) => {
     res.status(400).json({ error: 'No MyAnimeList entries provided.' });
     return;
   }
-
-  const trimmed = items.slice(0, 1500) as Array<{
-    malId: number;
-    watchStatus: string;
-    currentEpisode: number;
-    rating: number;
-    notes?: string;
-    title?: string;
-  }>;
-
+  const trimmed = items.slice(0, 1500) as Array<{ malId: number; watchStatus: string; currentEpisode: number; rating: number; notes?: string; title?: string }>;
   try {
-    const malIds = trimmed.map((x) => Number(x.malId)).filter((id) => Number.isInteger(id) && id > 0);
-    const anilistMap = await resolveMalIdsViaAniList(malIds);
-
+    const anilistMap = await resolveMalIdsViaAniList(trimmed.map((x) => Number(x.malId)));
     const entries = trimmed
       .map((item) => {
-        const al = anilistMap.get(Number(item.malId));
-        if (!al) return null;
-        return {
-          anilistId: al.id,
-          malId: Number(item.malId),
-          title: al.title.english || al.title.romaji || item.title || `Anime #${al.id}`,
-          titleRomaji: al.title.romaji || '',
-          coverImage: al.coverImage.extraLarge || al.coverImage.large || al.coverImage.medium || '',
-          bannerImage: al.bannerImage || '',
-          format: al.format || 'TV',
-          releaseStatus: al.status || 'FINISHED',
-          watchStatus: item.watchStatus || 'plan_to_watch',
-          currentEpisode: Math.max(0, Math.min(5000, Number(item.currentEpisode || 0))),
-          totalEpisodes: Math.max(0, Math.min(5000, Number(al.episodes ?? 0))),
-          rating: Math.max(0, Math.min(10, Number(item.rating || 0))),
-          preferredLang: 'sub',
-          notes: String(item.notes || '').slice(0, 1000),
-          genres: (al.genres || []).slice(0, 10),
-          nextAiringEpisode: al.nextAiringEpisode?.episode ?? 0,
-          nextAiringAt: al.nextAiringEpisode?.airingAt ?? 0,
-        };
+        const malId = Number(item.malId);
+        const al = anilistMap.get(malId);
+        return al
+          ? mapResolvedEntry({
+              al,
+              malId,
+              watchStatus: item.watchStatus || 'plan_to_watch',
+              currentEpisode: item.currentEpisode,
+              rating: item.rating,
+              notes: item.notes,
+              fallbackTitle: item.title,
+            })
+          : null;
       })
-      .filter((item): item is NonNullable<typeof item> => item !== null);
-
-    res.json({
-      totalMalCount: trimmed.length,
-      matchedCount: entries.length,
-      entries,
-    });
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+    res.json({ totalMalCount: trimmed.length, matchedCount: entries.length, entries });
   } catch (err) {
-    res.status(502).json({
-      error: err instanceof Error ? err.message : 'Failed to map MyAnimeList export.',
-    });
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to map MyAnimeList export.' });
   }
 });
 
 async function startServer() {
-  const isProd =
-    process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
-
+  const isProd = process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
   if (!isProd) {
     const { createServer } = await import('vite');
-    const vite = await createServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
+    const vite = await createServer({ server: { middlewareMode: true }, appType: 'spa' });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
@@ -1424,18 +1207,14 @@ async function startServer() {
         return;
       }
       const indexHtml = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexHtml)) {
-        res.sendFile(indexHtml);
-      } else {
-        res.status(404).send('Build not found. Run npm run build first.');
-      }
+      if (fs.existsSync(indexHtml)) res.sendFile(indexHtml);
+      else res.status(404).send('Build not found. Run npm run build first.');
     });
   }
 
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Kiroku server listening on http://0.0.0.0:${PORT} (${isProd ? 'production' : 'development'})`);
   });
-
   const shutdown = () => {
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();

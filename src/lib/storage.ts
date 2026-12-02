@@ -31,32 +31,47 @@ export const WATCH_STATUS_LABELS: Record<WatchStatus, string> = {
   dropped: 'Dropped',
 };
 
-export function clampText(value: string, maxLen: number): string {
-  return value.trim().slice(0, maxLen);
-}
+const VALID_STATUSES: WatchStatus[] = ['watching', 'plan_to_watch', 'completed', 'on_hold', 'dropped'];
+
+export const clampText = (value: string, maxLen: number): string => value.trim().slice(0, maxLen);
 
 export function clampInt(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) return min;
-  return Math.min(max, Math.max(min, Math.floor(value)));
+  return Number.isFinite(value) ? Math.min(max, Math.max(min, Math.floor(value))) : min;
+}
+
+function readJsonStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonStorage(key: string, value: unknown): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota errors in restricted environments
+  }
+}
+
+export function getNextEpisodeForEntry(entry: WatchlistEntry): number {
+  const maxAired = entry.nextAiringEpisode > 1 ? entry.nextAiringEpisode - 1 : entry.totalEpisodes;
+  const rawNext = Math.max(1, entry.currentEpisode + 1);
+  return maxAired > 0 ? Math.min(maxAired, rawNext) : rawNext;
+}
+
+export function resolveStatusForEpisode(currentStatus: WatchStatus, episode: number, totalEpisodes: number): WatchStatus {
+  if (totalEpisodes > 0 && episode >= totalEpisodes) return 'completed';
+  if (episode > 0 && currentStatus === 'plan_to_watch') return 'watching';
+  return currentStatus;
 }
 
 export function sanitizeWatchlistEntry(entry: WatchlistEntry, ownerId: string): WatchlistEntry {
-  const validStatuses: WatchStatus[] = [
-    'watching',
-    'plan_to_watch',
-    'completed',
-    'on_hold',
-    'dropped',
-  ];
-  const watchStatus: WatchStatus = validStatuses.includes(entry.watchStatus)
-    ? entry.watchStatus
-    : 'watching';
-  const preferredLang: AudioTrack = entry.preferredLang === 'dub' ? 'dub' : 'sub';
+  const watchStatus: WatchStatus = VALID_STATUSES.includes(entry.watchStatus) ? entry.watchStatus : 'watching';
   const totalEpisodes = clampInt(entry.totalEpisodes, 0, 5000);
   const rawCurrent = clampInt(entry.currentEpisode, 0, 5000);
-  const currentEpisode =
-    watchStatus === 'completed' && totalEpisodes > 0 ? totalEpisodes : rawCurrent;
-
   return {
     ownerId,
     anilistId: clampInt(entry.anilistId, 1, 999999999),
@@ -68,10 +83,10 @@ export function sanitizeWatchlistEntry(entry: WatchlistEntry, ownerId: string): 
     format: clampText(entry.format || 'TV', 40),
     releaseStatus: clampText(entry.releaseStatus || 'FINISHED', 40),
     watchStatus,
-    currentEpisode,
+    currentEpisode: watchStatus === 'completed' && totalEpisodes > 0 ? totalEpisodes : rawCurrent,
     totalEpisodes,
     rating: clampInt(entry.rating, 0, 10),
-    preferredLang,
+    preferredLang: entry.preferredLang === 'dub' ? 'dub' : 'sub',
     notes: (entry.notes || '').slice(0, 1000),
     genres: (entry.genres || [])
       .filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
@@ -90,19 +105,11 @@ export function sanitizeWatchlistEntry(entry: WatchlistEntry, ownerId: string): 
 export function createEntryFromMedia(
   media: AniListMedia,
   ownerId: string,
-  options?: {
-    watchStatus?: WatchStatus;
-    currentEpisode?: number;
-    preferredLang?: AudioTrack;
-  }
+  options?: { watchStatus?: WatchStatus; currentEpisode?: number; preferredLang?: AudioTrack }
 ): WatchlistEntry {
   const now = Date.now();
   const totalEpisodes = media.episodes ?? 0;
   const currentEpisode = options?.currentEpisode ?? 0;
-  const watchStatus: WatchStatus =
-    options?.watchStatus ??
-    (totalEpisodes > 0 && currentEpisode >= totalEpisodes ? 'completed' : 'watching');
-
   return sanitizeWatchlistEntry(
     {
       ownerId,
@@ -114,7 +121,7 @@ export function createEntryFromMedia(
       bannerImage: media.bannerImage || '',
       format: media.format || 'TV',
       releaseStatus: media.status || 'FINISHED',
-      watchStatus,
+      watchStatus: options?.watchStatus ?? (totalEpisodes > 0 && currentEpisode >= totalEpisodes ? 'completed' : 'watching'),
       currentEpisode,
       totalEpisodes,
       rating: 0,
@@ -131,24 +138,11 @@ export function createEntryFromMedia(
 }
 
 export function loadLocalWatchlist(): WatchlistEntry[] {
-  try {
-    const raw = window.localStorage.getItem(LOCAL_WATCHLIST_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as WatchlistEntry[];
-    if (!Array.isArray(parsed)) return [];
-    return parsed.map((item) => sanitizeWatchlistEntry(item, 'local'));
-  } catch {
-    return [];
-  }
+  const parsed = readJsonStorage<WatchlistEntry[]>(LOCAL_WATCHLIST_KEY, []);
+  return Array.isArray(parsed) ? parsed.map((item) => sanitizeWatchlistEntry(item, 'local')) : [];
 }
 
-export function saveLocalWatchlist(entries: WatchlistEntry[]): void {
-  try {
-    window.localStorage.setItem(LOCAL_WATCHLIST_KEY, JSON.stringify(entries));
-  } catch {
-    // Ignore storage quota errors in restricted environments
-  }
-}
+export const saveLocalWatchlist = (entries: WatchlistEntry[]) => writeJsonStorage(LOCAL_WATCHLIST_KEY, entries);
 
 export function clearLocalWatchlist(): void {
   try {
@@ -159,260 +153,154 @@ export function clearLocalWatchlist(): void {
 }
 
 export function loadLocalPreferences(): UserPreferences {
-  try {
-    const raw = window.localStorage.getItem(LOCAL_PREFS_KEY);
-    if (!raw) return { preferredLang: 'sub', autoplay: true, malUsername: '' };
-    const parsed = JSON.parse(raw) as Partial<UserPreferences>;
-    return {
-      preferredLang: parsed.preferredLang === 'dub' ? 'dub' : 'sub',
-      autoplay: typeof parsed.autoplay === 'boolean' ? parsed.autoplay : true,
-      malUsername: typeof parsed.malUsername === 'string' ? parsed.malUsername.slice(0, 64) : '',
-    };
-  } catch {
-    return { preferredLang: 'sub', autoplay: true, malUsername: '' };
-  }
+  const parsed = readJsonStorage<Partial<UserPreferences>>(LOCAL_PREFS_KEY, {});
+  return {
+    preferredLang: parsed.preferredLang === 'dub' ? 'dub' : 'sub',
+    autoplay: typeof parsed.autoplay === 'boolean' ? parsed.autoplay : true,
+    malUsername: typeof parsed.malUsername === 'string' ? parsed.malUsername.slice(0, 64) : '',
+  };
 }
 
-export function saveLocalPreferences(prefs: UserPreferences): void {
-  try {
-    window.localStorage.setItem(LOCAL_PREFS_KEY, JSON.stringify(prefs));
-  } catch {
-    // Ignore
-  }
-}
+export const saveLocalPreferences = (prefs: UserPreferences) => writeJsonStorage(LOCAL_PREFS_KEY, prefs);
 
 export function formatTimestamp(totalSeconds: number): string {
   const sec = Math.max(0, Math.floor(totalSeconds));
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);
   const s = sec % 60;
-  if (h > 0) {
-    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  }
-  return `${m}:${String(s).padStart(2, '0')}`;
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
 }
 
 export function loadEpisodeProgressMap(): Record<string, EpisodeProgressRecord> {
-  try {
-    const raw = window.localStorage.getItem(LOCAL_EP_PROGRESS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, Partial<EpisodeProgressRecord>>;
-    if (!parsed || typeof parsed !== 'object') return {};
-    const clean: Record<string, EpisodeProgressRecord> = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      if (!v || typeof v.anilistId !== 'number' || typeof v.episode !== 'number') continue;
-      const seconds = clampInt(Number(v.seconds || 0), 0, 86400);
-      if (seconds < 5) continue;
-      clean[k] = {
-        anilistId: clampInt(v.anilistId, 1, 999999999),
-        episode: clampInt(v.episode, 1, 5000),
-        seconds,
-        duration: clampInt(Number(v.duration || 0), 0, 86400),
-        updatedAtMs: Number(v.updatedAtMs || Date.now()),
-      };
-    }
-    return clean;
-  } catch {
-    return {};
+  const parsed = readJsonStorage<Record<string, Partial<EpisodeProgressRecord>>>(LOCAL_EP_PROGRESS_KEY, {});
+  if (!parsed || typeof parsed !== 'object') return {};
+  const clean: Record<string, EpisodeProgressRecord> = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    if (!v || typeof v.anilistId !== 'number' || typeof v.episode !== 'number') continue;
+    const seconds = clampInt(Number(v.seconds || 0), 0, 86400);
+    if (seconds < 5) continue;
+    clean[k] = {
+      anilistId: clampInt(v.anilistId, 1, 999999999),
+      episode: clampInt(v.episode, 1, 5000),
+      seconds,
+      duration: clampInt(Number(v.duration || 0), 0, 86400),
+      updatedAtMs: Number(v.updatedAtMs || Date.now()),
+    };
   }
+  return clean;
 }
 
 export function saveEpisodeProgressLocal(record: EpisodeProgressRecord): void {
-  try {
-    const map = loadEpisodeProgressMap();
-    const key = `${record.anilistId}:${record.episode}`;
-    if (record.seconds < 5) {
-      delete map[key];
-    } else {
-      map[key] = {
-        anilistId: clampInt(record.anilistId, 1, 999999999),
-        episode: clampInt(record.episode, 1, 5000),
-        seconds: clampInt(record.seconds, 0, 86400),
-        duration: clampInt(record.duration, 0, 86400),
-        updatedAtMs: record.updatedAtMs || Date.now(),
-      };
-    }
-    const entries = Object.entries(map)
-      .sort((a, b) => b[1].updatedAtMs - a[1].updatedAtMs)
-      .slice(0, 200);
-    window.localStorage.setItem(LOCAL_EP_PROGRESS_KEY, JSON.stringify(Object.fromEntries(entries)));
-  } catch {
-    // Ignore storage errors
+  const map = loadEpisodeProgressMap();
+  const key = `${record.anilistId}:${record.episode}`;
+  if (record.seconds < 5) {
+    delete map[key];
+  } else {
+    map[key] = {
+      anilistId: clampInt(record.anilistId, 1, 999999999),
+      episode: clampInt(record.episode, 1, 5000),
+      seconds: clampInt(record.seconds, 0, 86400),
+      duration: clampInt(record.duration, 0, 86400),
+      updatedAtMs: record.updatedAtMs || Date.now(),
+    };
   }
+  const top = Object.entries(map).sort((a, b) => b[1].updatedAtMs - a[1].updatedAtMs).slice(0, 200);
+  writeJsonStorage(LOCAL_EP_PROGRESS_KEY, Object.fromEntries(top));
 }
 
 export function clearEpisodeProgressLocal(anilistId: number, episode: number): void {
-  try {
-    const map = loadEpisodeProgressMap();
-    delete map[`${anilistId}:${episode}`];
-    window.localStorage.setItem(LOCAL_EP_PROGRESS_KEY, JSON.stringify(map));
-  } catch {
-    // Ignore
-  }
-}
-
-export function getSavedEpisodeSeconds(
-  anilistId: number,
-  episode: number,
-  entry?: WatchlistEntry
-): number {
   const map = loadEpisodeProgressMap();
-  const localRec = map[`${anilistId}:${episode}`];
-  const cloudMatches =
-    entry && entry.resumeEpisode === episode && (entry.resumeSeconds ?? 0) >= 5;
+  delete map[`${anilistId}:${episode}`];
+  writeJsonStorage(LOCAL_EP_PROGRESS_KEY, map);
+}
 
+export function getSavedEpisodeSeconds(anilistId: number, episode: number, entry?: WatchlistEntry): number {
+  const localRec = loadEpisodeProgressMap()[`${anilistId}:${episode}`];
+  const cloudMatches = Boolean(entry && entry.resumeEpisode === episode && (entry.resumeSeconds ?? 0) >= 5);
   if (cloudMatches && localRec) {
-    return entry.updatedAtMs > localRec.updatedAtMs
-      ? entry.resumeSeconds || 0
-      : localRec.seconds;
+    return (entry!.updatedAtMs || 0) > localRec.updatedAtMs ? entry!.resumeSeconds || 0 : localRec.seconds;
   }
-  if (localRec) return localRec.seconds;
-  if (cloudMatches) return entry.resumeSeconds || 0;
-  return 0;
+  return localRec?.seconds ?? (cloudMatches ? entry!.resumeSeconds || 0 : 0);
 }
 
-export function loadSavedTheaterSession(): {
-  activeTab: NavTab;
-  session: TheaterSession | null;
-} | null {
-  try {
-    const raw = window.localStorage.getItem(LOCAL_THEATER_SESSION_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as {
-      activeTab?: NavTab;
-      session?: TheaterSession | null;
-    };
-    const validTabs: NavTab[] = ['watchlist', 'discover', 'airing', 'theater'];
-    const activeTab = validTabs.includes(parsed.activeTab as NavTab)
-      ? (parsed.activeTab as NavTab)
-      : 'watchlist';
-    if (!parsed.session || !parsed.session.anilistId) {
-      return { activeTab, session: null };
-    }
-    const s = parsed.session;
-    return {
-      activeTab,
-      session: {
-        anilistId: clampInt(Number(s.anilistId), 1, 999999999),
-        episode: clampInt(Number(s.episode || 1), 1, 5000),
-        lang: s.lang === 'dub' ? 'dub' : 'sub',
-        autoplay: typeof s.autoplay === 'boolean' ? s.autoplay : true,
-        startSeconds: clampInt(Number(s.startSeconds || 0), 0, 86400),
-        server: typeof s.server === 'string' && s.server ? s.server : undefined,
-      },
-    };
-  } catch {
-    return null;
-  }
+export function loadSavedTheaterSession(): { activeTab: NavTab; session: TheaterSession | null } | null {
+  const parsed = readJsonStorage<{ activeTab?: NavTab; session?: TheaterSession | null } | null>(LOCAL_THEATER_SESSION_KEY, null);
+  if (!parsed) return null;
+  const validTabs: NavTab[] = ['watchlist', 'discover', 'airing', 'theater'];
+  const activeTab = validTabs.includes(parsed.activeTab as NavTab) ? (parsed.activeTab as NavTab) : 'watchlist';
+  if (!parsed.session?.anilistId) return { activeTab, session: null };
+  const s = parsed.session;
+  return {
+    activeTab,
+    session: {
+      anilistId: clampInt(Number(s.anilistId), 1, 999999999),
+      episode: clampInt(Number(s.episode || 1), 1, 5000),
+      lang: s.lang === 'dub' ? 'dub' : 'sub',
+      autoplay: typeof s.autoplay === 'boolean' ? s.autoplay : true,
+      startSeconds: clampInt(Number(s.startSeconds || 0), 0, 86400),
+      ...(typeof s.server === 'string' && s.server ? { server: s.server } : {}),
+    },
+  };
 }
 
-export function saveActiveTheaterSession(
-  activeTab: NavTab,
-  session: TheaterSession | null
-): void {
-  try {
-    if (!session) {
-      window.localStorage.setItem(
-        LOCAL_THEATER_SESSION_KEY,
-        JSON.stringify({ activeTab, session: null })
-      );
-      return;
-    }
-    const compactSession: TheaterSession = {
+export function saveActiveTheaterSession(activeTab: NavTab, session: TheaterSession | null): void {
+  if (!session) {
+    writeJsonStorage(LOCAL_THEATER_SESSION_KEY, { activeTab, session: null });
+    return;
+  }
+  writeJsonStorage(LOCAL_THEATER_SESSION_KEY, {
+    activeTab,
+    session: {
       anilistId: session.anilistId,
       episode: session.episode,
       lang: session.lang,
       autoplay: session.autoplay,
       startSeconds: clampInt(session.startSeconds || 0, 0, 86400),
       ...(session.server ? { server: session.server } : {}),
-    };
-    window.localStorage.setItem(
-      LOCAL_THEATER_SESSION_KEY,
-      JSON.stringify({ activeTab, session: compactSession })
-    );
-  } catch {
-    // Ignore storage errors
-  }
+    },
+  });
 }
 
 export function loadRecentlyWatchedMap(): Record<number, RecentlyWatchedRecord> {
-  try {
-    const raw = window.localStorage.getItem(LOCAL_RECENTLY_WATCHED_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, Partial<RecentlyWatchedRecord>>;
-    if (!parsed || typeof parsed !== 'object') return {};
-    const clean: Record<number, RecentlyWatchedRecord> = {};
-    for (const v of Object.values(parsed)) {
-      if (!v || typeof v.anilistId !== 'number') continue;
-      const id = clampInt(v.anilistId, 1, 999999999);
-      clean[id] = {
-        anilistId: id,
-        episode: clampInt(Number(v.episode || 1), 1, 5000),
-        watchedAtMs: Number(v.watchedAtMs || Date.now()),
-      };
-    }
-    return clean;
-  } catch {
-    return {};
+  const parsed = readJsonStorage<Record<string, Partial<RecentlyWatchedRecord>>>(LOCAL_RECENTLY_WATCHED_KEY, {});
+  if (!parsed || typeof parsed !== 'object') return {};
+  const clean: Record<number, RecentlyWatchedRecord> = {};
+  for (const v of Object.values(parsed)) {
+    if (!v || typeof v.anilistId !== 'number') continue;
+    const id = clampInt(v.anilistId, 1, 999999999);
+    clean[id] = { anilistId: id, episode: clampInt(Number(v.episode || 1), 1, 5000), watchedAtMs: Number(v.watchedAtMs || Date.now()) };
   }
+  return clean;
 }
 
 export function loadDismissedRecentMap(): Record<number, number> {
-  try {
-    const raw = window.localStorage.getItem(LOCAL_DISMISSED_RECENT_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object') return {};
-    const clean: Record<number, number> = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      const id = Number(k);
-      const ts = Number(v);
-      if (Number.isFinite(id) && id > 0 && Number.isFinite(ts) && ts > 0) {
-        clean[clampInt(id, 1, 999999999)] = ts;
-      }
-    }
-    return clean;
-  } catch {
-    return {};
+  const parsed = readJsonStorage<Record<string, unknown>>(LOCAL_DISMISSED_RECENT_KEY, {});
+  if (!parsed || typeof parsed !== 'object') return {};
+  const clean: Record<number, number> = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    const id = Number(k);
+    const ts = Number(v);
+    if (Number.isFinite(id) && id > 0 && Number.isFinite(ts) && ts > 0) clean[clampInt(id, 1, 999999999)] = ts;
   }
+  return clean;
 }
 
 export function dismissFromRecentlyWatched(anilistId: number): void {
-  try {
-    const id = clampInt(anilistId, 1, 999999999);
-    const dismissed = loadDismissedRecentMap();
-    dismissed[id] = Date.now();
-    window.localStorage.setItem(LOCAL_DISMISSED_RECENT_KEY, JSON.stringify(dismissed));
-  } catch {
-    // Ignore storage errors
-  }
+  const dismissed = loadDismissedRecentMap();
+  dismissed[clampInt(anilistId, 1, 999999999)] = Date.now();
+  writeJsonStorage(LOCAL_DISMISSED_RECENT_KEY, dismissed);
 }
 
 export function recordRecentlyWatched(anilistId: number, episode: number): void {
-  try {
-    const id = clampInt(anilistId, 1, 999999999);
-    const ep = clampInt(episode, 1, 5000);
-    const map = loadRecentlyWatchedMap();
-    map[id] = {
-      anilistId: id,
-      episode: ep,
-      watchedAtMs: Date.now(),
-    };
-    const sorted = Object.values(map)
-      .sort((a, b) => b.watchedAtMs - a.watchedAtMs)
-      .slice(0, 50);
-    const trimmed: Record<number, RecentlyWatchedRecord> = {};
-    for (const item of sorted) {
-      trimmed[item.anilistId] = item;
-    }
-    window.localStorage.setItem(LOCAL_RECENTLY_WATCHED_KEY, JSON.stringify(trimmed));
+  const id = clampInt(anilistId, 1, 999999999);
+  const map = loadRecentlyWatchedMap();
+  map[id] = { anilistId: id, episode: clampInt(episode, 1, 5000), watchedAtMs: Date.now() };
+  const top = Object.values(map).sort((a, b) => b.watchedAtMs - a.watchedAtMs).slice(0, 50);
+  writeJsonStorage(LOCAL_RECENTLY_WATCHED_KEY, Object.fromEntries(top.map((item) => [item.anilistId, item])));
 
-    const dismissed = loadDismissedRecentMap();
-    if (dismissed[id]) {
-      delete dismissed[id];
-      window.localStorage.setItem(LOCAL_DISMISSED_RECENT_KEY, JSON.stringify(dismissed));
-    }
-  } catch {
-    // Ignore storage errors
+  const dismissed = loadDismissedRecentMap();
+  if (dismissed[id]) {
+    delete dismissed[id];
+    writeJsonStorage(LOCAL_DISMISSED_RECENT_KEY, dismissed);
   }
 }
