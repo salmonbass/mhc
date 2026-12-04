@@ -1,5 +1,24 @@
 import { useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Play, X } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Download,
+  HardDrive,
+  Play,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  cancelOfflineDownload,
+  clearAllOfflineEpisodes,
+  deleteOfflineEpisode,
+  exportOfflineMp4File,
+  formatByteSize,
+  type OfflineEpisodeMeta,
+  useOfflineLibrary,
+} from '../lib/offlineVideo';
 import {
   dismissFromRecentlyWatched,
   formatTimestamp,
@@ -18,6 +37,7 @@ interface ContinueWatchingViewProps {
   entries: WatchlistEntry[];
   userName?: string;
   onWatchEntry: (entry: WatchlistEntry, episode: number) => void;
+  onWatchOffline?: (meta: OfflineEpisodeMeta) => void;
   onGoDiscover: () => void;
 }
 
@@ -25,11 +45,18 @@ export function ContinueWatchingView({
   entries,
   userName,
   onWatchEntry,
+  onWatchOffline,
   onGoDiscover,
 }: ContinueWatchingViewProps) {
   const [expandContinue, setExpandContinue] = useState(false);
   const [dismissedTick, setDismissedTick] = useState(0);
   const recentRowRef = useRef<HTMLDivElement | null>(null);
+  const { episodes: offlineEpisodes, tasks: downloadTasks } = useOfflineLibrary();
+
+  const totalOfflineBytes = useMemo(
+    () => offlineEpisodes.reduce((sum, ep) => sum + (ep.byteSize || 0), 0),
+    [offlineEpisodes]
+  );
 
   const recentlyWatchedCards = useMemo(() => {
     const recentMap = loadRecentlyWatchedMap();
@@ -96,6 +123,145 @@ export function ContinueWatchingView({
 
   return (
     <div className="space-y-4">
+      {(offlineEpisodes.length > 0 || downloadTasks.length > 0) && (
+        <section className="border border-[#9AB0C6] dark:border-[#2E4866] bg-white dark:bg-[#0F1722]">
+          <div className={`${PANEL_HEADER} px-4 py-2 flex flex-wrap items-center justify-between gap-2`}>
+            <div className="flex items-center gap-2">
+              <HardDrive className="w-4 h-4 text-[#FFE27D]" />
+              <h2 className="text-sm sm:text-base font-bold">Saved Offline Episodes</h2>
+              <span className="text-xs text-[#DCE7F2] dark:text-[#93ADC7] tabular-nums">
+                ({offlineEpisodes.length} saved · {formatByteSize(totalOfflineBytes)})
+              </span>
+            </div>
+            {offlineEpisodes.length > 1 && (
+              <button
+                type="button"
+                onClick={() => void clearAllOfflineEpisodes()}
+                className="text-xs font-bold text-[#FFE27D] hover:underline"
+              >
+                Clear All
+              </button>
+            )}
+          </div>
+
+          <div className="p-4 space-y-3">
+            {downloadTasks.length > 0 && (
+              <div className="space-y-2">
+                {downloadTasks.map((task) => {
+                  const pct =
+                    task.totalSegments > 0 ? Math.min(99, Math.round((task.completedSegments / task.totalSegments) * 100)) : 0;
+                  const stageLabel =
+                    task.phase === 'resolving'
+                      ? 'Preparing stream...'
+                      : task.phase === 'packing'
+                        ? 'Finalizing MP4...'
+                        : task.phase === 'saving'
+                          ? 'Saving to device...'
+                          : `Downloading ${pct}% · ${formatByteSize(task.bytesDownloaded)}`;
+                  return (
+                    <div
+                      key={task.key}
+                      className="bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] px-3 py-2 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-[#1E4770] dark:text-[#7CC4FA] truncate">
+                          {task.title} · Ep {task.episode} ({task.lang.toUpperCase()})
+                        </p>
+                        <div className="mt-1 h-1.5 w-full bg-white dark:bg-[#0B111A] border border-[#9FB4C9]/80 dark:border-[#34506E] overflow-hidden">
+                          <div
+                            className="h-full bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] transition-all"
+                            style={{ width: `${task.phase === 'resolving' ? 8 : Math.max(10, pct)}%` }}
+                          />
+                        </div>
+                        <p className="mt-1 text-[11px] font-bold tabular-nums text-[#4C5F73] dark:text-[#93ADC7]">
+                          {stageLabel}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => cancelOfflineDownload(task.key)}
+                        className={`px-2.5 py-1 text-xs font-bold shrink-0 ${BTN_SILVER}`}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {offlineEpisodes.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {offlineEpisodes.map((ep) => {
+                  const savedSec = getSavedEpisodeSeconds(ep.anilistId, ep.episode);
+                  return (
+                    <div
+                      key={ep.key}
+                      className="bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] p-3 flex items-center gap-3"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onWatchOffline?.(ep)}
+                        className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0"
+                        aria-label={`Play ${ep.title} Episode ${ep.episode} offline`}
+                      >
+                        <AnimePoster src={ep.coverImage || ep.bannerImage} alt={ep.title} className="w-12 h-[68px]" />
+                      </button>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <button
+                          type="button"
+                          onClick={() => onWatchOffline?.(ep)}
+                          className="text-left block w-full"
+                        >
+                          <p className="text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] line-clamp-1 hover:underline">
+                            {ep.title}
+                          </p>
+                        </button>
+                        <p className="text-[11px] font-bold tabular-nums text-[#1A2430] dark:text-[#E6EEF6]">
+                          Ep {ep.episode} · {ep.lang.toUpperCase()} · {formatByteSize(ep.byteSize)}
+                        </p>
+                        <p className="text-[10px] text-[#5D738A] dark:text-[#93ADC7] tabular-nums">
+                          {ep.durationSeconds > 0 ? `${formatTimestamp(ep.durationSeconds)}` : 'MP4'}
+                          {savedSec >= 5 ? ` · Resume ${formatTimestamp(savedSec)}` : ''}
+                        </p>
+                        <div className="pt-1 flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onWatchOffline?.(ep)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold ${BTN_GOLD}`}
+                          >
+                            <Play className="w-3 h-3 fill-current" />
+                            Play
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void exportOfflineMp4File(ep)}
+                            title="Save MP4 file to your device"
+                            className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold ${BTN_SILVER}`}
+                          >
+                            <Download className="w-3 h-3" />
+                            Save .mp4
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void deleteOfflineEpisode(ep.key)}
+                            aria-label={`Delete offline Episode ${ep.episode} of ${ep.title}`}
+                            title="Remove offline copy"
+                            className={`p-1 text-[#991B1B] dark:text-rose-400 ${BTN_SILVER}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
       <section className="border border-[#9AB0C6] dark:border-[#2E4866] bg-white dark:bg-[#0F1722]">
         <div className={`${PANEL_HEADER} px-4 py-2 flex flex-wrap items-center justify-between gap-2`}>
           <div className="flex items-baseline gap-2.5">

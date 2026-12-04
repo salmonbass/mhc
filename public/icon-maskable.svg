@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="mbg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#5B95CC"/>
+      <stop offset="55%" stop-color="#2C5582"/>
+      <stop offset="100%" stop-color="#132944"/>
+    </linearGradient>
+    <linearGradient id="mshell" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#BFD6EC"/>
+    </linearGradient>
+    <linearGradient id="mscreen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1B4D80"/>
+      <stop offset="100%" stop-color="#091C34"/>
+    </linearGradient>
+    <linearGradient id="mgold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFE27D"/>
+      <stop offset="100%" stop-color="#F6A623"/>
+    </linearGradient>
+  </defs>
+  <!-- Full-bleed safe background for maskable crops -->
+  <rect width="512" height="512" fill="url(#mbg)"/>
+  <!-- Centered ~70% safe zone icon -->
+  <g transform="translate(86, 86) scale(0.664)">
+    <path d="M196 154L126 70M316 154L386 70" stroke="url(#mgold)" stroke-width="22" stroke-linecap="round"/>
+    <circle cx="122" cy="66" r="18" fill="#FFE27D"/>
+    <circle cx="390" cy="66" r="18" fill="#FFE27D"/>
+    <rect x="64" y="150" width="384" height="270" rx="44" fill="url(#mshell)" stroke="#183A61" stroke-width="14"/>
+    <rect x="98" y="186" width="250" height="198" rx="24" fill="url(#mscreen)"/>
+    <circle cx="223" cy="285" r="64" fill="url(#mgold)"/>
+    <path d="M223 247v76M185 285h76" stroke="#FFFFFF" stroke-width="22" stroke-linecap="round"/>
+    <circle cx="394" cy="222" r="18" fill="#3F73A6"/>
+    <circle cx="394" cy="282" r="18" fill="#79AC30"/>
+    <rect x="378" y="328" width="32" height="28" rx="6" fill="#5892CA"/>
+  </g>
+</svg>

@@ -5,10 +5,16 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Download,
   ExternalLink,
+  HardDrive,
   Plus,
   RotateCcw,
+  Trash2,
+  WifiOff,
+  X,
 } from 'lucide-react';
+import { useOnlineStatus } from '../hooks/usePWAInstall';
 import {
   buildAniEmbedUrl,
   checkAniEmbedAvailability,
@@ -17,12 +23,24 @@ import {
   stripHtmlTags,
 } from '../lib/anilist';
 import {
+  cancelOfflineDownload,
+  clearOfflineDownloadError,
+  deleteOfflineEpisode,
+  exportOfflineMp4File,
+  formatByteSize,
+  getOfflineEpisodeBlob,
+  makeOfflineEpisodeKey,
+  type OfflineEpisodeMeta,
+  startOfflineEpisodeDownload,
+  useOfflineLibrary,
+} from '../lib/offlineVideo';
+import {
   formatTimestamp,
   getSavedEpisodeSeconds,
   recordRecentlyWatched,
   WATCH_STATUS_LABELS,
 } from '../lib/storage';
-import { BTN_GOLD, BTN_SILVER, INPUT_CLS, PANEL_HEADER } from '../lib/ui';
+import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS, PANEL_HEADER } from '../lib/ui';
 import type {
   AniEmbedCheckResult,
   AniListMedia,
@@ -43,6 +61,7 @@ interface TheaterViewProps {
   defaultAutoplay: boolean;
   onUpdateSession: (next: TheaterSession | null) => void;
   onWatchEntry: (entry: WatchlistEntry, episode: number) => void;
+  onWatchOffline?: (meta: OfflineEpisodeMeta) => void;
   onWatchMedia?: (media: AniListMedia, episode?: number) => void;
   onMarkEpisodeWatched: (anilistId: number, episode: number, media?: AniListMedia) => Promise<void>;
   onSavePlaybackProgress?: (
@@ -74,6 +93,7 @@ export function TheaterView({
   userName,
   onUpdateSession,
   onWatchEntry,
+  onWatchOffline,
   onMarkEpisodeWatched,
   onSavePlaybackProgress,
   onUpdateEntry,
@@ -82,6 +102,9 @@ export function TheaterView({
   onBack,
   backLabel,
 }: TheaterViewProps) {
+  const isOnline = useOnlineStatus();
+  const { episodes: offlineEpisodes, tasks: downloadTasks, downloadError } = useOfflineLibrary();
+
   const [loadedMedia, setLoadedMedia] = useState<AniListMedia | null>(session?.media ?? null);
   const [loadingMedia, setLoadingMedia] = useState(false);
   const [embedCheck, setEmbedCheck] = useState<AniEmbedCheckResult | null>(null);
@@ -93,10 +116,18 @@ export function TheaterView({
   const [notesDraft, setNotesDraft] = useState('');
   const [notesSaved, setNotesSaved] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [playerMode, setPlayerMode] = useState<'online' | 'offline'>(session?.preferOffline ? 'offline' : 'online');
+  const [offlineVideoUrl, setOfflineVideoUrl] = useState<string | null>(null);
+  const [offlineVttUrl, setOfflineVttUrl] = useState<string | null>(null);
+  const [localDlError, setLocalDlError] = useState<string | null>(null);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const didInitialSeekRef = useRef(false);
   const playerReadyRef = useRef(false);
+  const iframeLoadedOnceRef = useRef(false);
+  const iframeMountMsRef = useRef(Date.now());
+  const lastOfflineFlushMsRef = useRef(0);
   const livePlaybackRef = useRef<{ anilistId: number; episode: number; seconds: number; duration: number } | null>(
     null
   );
@@ -111,6 +142,47 @@ export function TheaterView({
   const onSaveProgressRef = useRef(onSavePlaybackProgress);
   onSaveProgressRef.current = onSavePlaybackProgress;
 
+  const exactOfflineKey = session ? makeOfflineEpisodeKey(session.anilistId, session.episode, session.lang) : '';
+  const exactOfflineMeta = useMemo(
+    () => offlineEpisodes.find((ep) => ep.key === exactOfflineKey) || null,
+    [offlineEpisodes, exactOfflineKey]
+  );
+  const fallbackOfflineMeta = useMemo(
+    () =>
+      !isOnline && session
+        ? offlineEpisodes.find((ep) => ep.anilistId === session.anilistId && ep.episode === session.episode) || null
+        : null,
+    [isOnline, offlineEpisodes, session]
+  );
+  const activeOfflineMeta = exactOfflineMeta || fallbackOfflineMeta;
+  const usingOfflinePlayer = Boolean(
+    activeOfflineMeta && (playerMode === 'offline' || !isOnline || session?.preferOffline)
+  );
+
+  const activeDownloadTask = useMemo(
+    () =>
+      session
+        ? downloadTasks.find(
+            (t) => t.anilistId === session.anilistId && t.episode === session.episode && t.lang === session.lang
+          ) || null
+        : null,
+    [downloadTasks, session]
+  );
+
+  const offlineEpNumbers = useMemo(() => {
+    const set = new Set<number>();
+    if (!session) return set;
+    for (const ep of offlineEpisodes) {
+      if (ep.anilistId === session.anilistId) set.add(ep.episode);
+    }
+    return set;
+  }, [offlineEpisodes, session?.anilistId]);
+
+  const showOfflineMatches = useMemo(
+    () => (session ? offlineEpisodes.filter((ep) => ep.anilistId === session.anilistId) : []),
+    [offlineEpisodes, session?.anilistId]
+  );
+
   const streamIdentity = session
     ? `${session.anilistId}:${session.episode}:${session.lang}:${session.server || 'auto'}:${reloadNonce}`
     : '';
@@ -122,8 +194,14 @@ export function TheaterView({
     );
   };
 
-  const sendSeekCommand = (seconds: number, requestId = 'mhc-seek') =>
-    postBridgeCommand('seek', requestId, { time: Math.max(0, Math.floor(seconds)) });
+  const sendSeekCommand = (seconds: number, requestId = 'mhc-seek') => {
+    const clamped = Math.max(0, Math.floor(seconds));
+    if (videoRef.current) {
+      videoRef.current.currentTime = clamped;
+      return;
+    }
+    postBridgeCommand('seek', requestId, { time: clamped });
+  };
 
   useEffect(() => {
     if (!session) {
@@ -132,6 +210,7 @@ export function TheaterView({
       setAutoSavedSeconds(0);
       livePlaybackRef.current = null;
       playerReadyRef.current = false;
+      setLocalDlError(null);
       return;
     }
 
@@ -139,8 +218,13 @@ export function TheaterView({
     setAutoSavedSeconds(session.startSeconds || 0);
     setJumpEpisodeInput(String(session.episode));
     setForceLoadIframe(false);
+    setLocalDlError(null);
+    clearOfflineDownloadError();
+    setPlayerMode(session.preferOffline || !isOnline ? 'offline' : 'online');
     didInitialSeekRef.current = false;
     playerReadyRef.current = false;
+    iframeLoadedOnceRef.current = false;
+    iframeMountMsRef.current = Date.now();
     recordRecentlyWatched(session.anilistId, session.episode);
     livePlaybackRef.current =
       session.startSeconds >= 5
@@ -148,15 +232,20 @@ export function TheaterView({
         : null;
 
     let cancelled = false;
-    setCheckingEmbed(true);
-    checkAniEmbedAvailability(session.anilistId, session.episode)
-      .then((res) => { if (!cancelled) setEmbedCheck(res); })
-      .catch(() => { if (!cancelled) setEmbedCheck(null); })
-      .finally(() => { if (!cancelled) setCheckingEmbed(false); });
+    if (isOnline) {
+      setCheckingEmbed(true);
+      checkAniEmbedAvailability(session.anilistId, session.episode)
+        .then((res) => { if (!cancelled) setEmbedCheck(res); })
+        .catch(() => { if (!cancelled) setEmbedCheck(null); })
+        .finally(() => { if (!cancelled) setCheckingEmbed(false); });
+    } else {
+      setCheckingEmbed(false);
+      setEmbedCheck(null);
+    }
 
     if (session.media?.id === session.anilistId) {
       setLoadedMedia(session.media);
-    } else {
+    } else if (isOnline) {
       setLoadingMedia(true);
       fetchAnimeById(session.anilistId)
         .then((m) => { if (!cancelled) setLoadedMedia(m); })
@@ -164,22 +253,61 @@ export function TheaterView({
         .finally(() => { if (!cancelled) setLoadingMedia(false); });
     }
 
-    const warmupTimer = window.setTimeout(() => {
-      if (!cancelled) void checkAniEmbedAvailability(session.anilistId, session.episode + 1).catch(() => {});
-    }, 1500);
+    const warmupTimer = isOnline
+      ? window.setTimeout(() => {
+          if (!cancelled) void checkAniEmbedAvailability(session.anilistId, session.episode + 1).catch(() => {});
+        }, 1500)
+      : undefined;
 
     return () => {
       cancelled = true;
-      window.clearTimeout(warmupTimer);
+      if (warmupTimer) window.clearTimeout(warmupTimer);
     };
-  }, [session?.anilistId, session?.episode, reloadNonce]);
+  }, [session?.anilistId, session?.episode, reloadNonce, isOnline]);
+
+  useEffect(() => {
+    if (!usingOfflinePlayer || !activeOfflineMeta) {
+      setOfflineVideoUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      setOfflineVttUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      return;
+    }
+
+    let cancelled = false;
+    let createdVideoUrl: string | null = null;
+    let createdVttUrl: string | null = null;
+    didInitialSeekRef.current = false;
+
+    void getOfflineEpisodeBlob(activeOfflineMeta.key).then((blob) => {
+      if (cancelled || !blob) return;
+      createdVideoUrl = URL.createObjectURL(blob);
+      setOfflineVideoUrl(createdVideoUrl);
+      if (activeOfflineMeta.subtitleVtt) {
+        createdVttUrl = URL.createObjectURL(new Blob([activeOfflineMeta.subtitleVtt], { type: 'text/vtt' }));
+        setOfflineVttUrl(createdVttUrl);
+      } else {
+        setOfflineVttUrl(null);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      if (createdVideoUrl) URL.revokeObjectURL(createdVideoUrl);
+      if (createdVttUrl) URL.revokeObjectURL(createdVttUrl);
+    };
+  }, [usingOfflinePlayer, activeOfflineMeta?.key]);
 
   useEffect(() => {
     if (!session) return;
     setStartAtInput(String(session.startSeconds || 0));
     if (session.startSeconds >= 5) {
       setAutoSavedSeconds(session.startSeconds);
-      if (playerReadyRef.current && !didInitialSeekRef.current) {
+      if ((playerReadyRef.current || videoRef.current) && !didInitialSeekRef.current) {
         didInitialSeekRef.current = true;
         sendSeekCommand(session.startSeconds, 'mhc-hydrated-resume');
       }
@@ -240,6 +368,7 @@ export function TheaterView({
           onUpdateSessionRef.current({
             ...active,
             episode: nextEp,
+            preferOffline: false,
             startSeconds: getSavedEpisodeSeconds(active.anilistId, nextEp, trackedRef.current),
           });
         }
@@ -282,7 +411,7 @@ export function TheaterView({
 
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') {
-        postBridgeCommand('getState', 'mhc-vis-flush');
+        if (!videoRef.current) postBridgeCommand('getState', 'mhc-vis-flush');
         flushPlayback();
       }
     };
@@ -305,8 +434,11 @@ export function TheaterView({
   }, [tracked?.anilistId, tracked?.notes]);
 
   const activeTitle =
-    (loadedMedia && getDisplayTitle(loadedMedia)) || tracked?.title || (session ? `Anime #${session.anilistId}` : '');
-  const totalEpisodes = loadedMedia?.episodes ?? tracked?.totalEpisodes ?? 0;
+    (loadedMedia && getDisplayTitle(loadedMedia)) ||
+    tracked?.title ||
+    activeOfflineMeta?.title ||
+    (session ? `Anime #${session.anilistId}` : '');
+  const totalEpisodes = loadedMedia?.episodes ?? tracked?.totalEpisodes ?? activeOfflineMeta?.totalEpisodes ?? 0;
   const maxAiredEpisode = loadedMedia?.nextAiringEpisode
     ? Math.max(1, loadedMedia.nextAiringEpisode.episode - 1)
     : tracked?.nextAiringEpisode
@@ -345,6 +477,7 @@ export function TheaterView({
         entries={entries}
         userName={userName}
         onWatchEntry={onWatchEntry}
+        onWatchOffline={onWatchOffline}
         onGoDiscover={onGoDiscover}
       />
     );
@@ -356,6 +489,7 @@ export function TheaterView({
     onUpdateSession({
       ...session,
       episode: bounded,
+      preferOffline: false,
       startSeconds: getSavedEpisodeSeconds(session.anilistId, bounded, tracked),
     });
   };
@@ -367,8 +501,60 @@ export function TheaterView({
       onUpdateSession({
         ...session,
         episode: nextEp,
+        preferOffline: false,
         startSeconds: getSavedEpisodeSeconds(session.anilistId, nextEp, tracked),
       });
+    }
+  };
+
+  const handleStartDownload = async () => {
+    if (!isOnline) {
+      setLocalDlError('Connect to the internet to download this episode.');
+      return;
+    }
+    setLocalDlError(null);
+    try {
+      await startOfflineEpisodeDownload({
+        anilistId: session.anilistId,
+        episode: session.episode,
+        lang: session.lang,
+        server: session.server,
+        title: activeTitle,
+        coverImage: loadedMedia?.coverImage.extraLarge || loadedMedia?.coverImage.large || tracked?.coverImage || '',
+        bannerImage: loadedMedia?.bannerImage || tracked?.bannerImage || '',
+        totalEpisodes,
+      });
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setLocalDlError(err instanceof Error ? err.message : 'Download failed. Please try again.');
+      }
+    }
+  };
+
+  const handleOfflineTimeUpdate = (flushNow = false) => {
+    const vid = videoRef.current;
+    if (!vid || !Number.isFinite(vid.currentTime)) return;
+    const rawSec = Math.max(0, Math.floor(vid.currentTime));
+    const dur = Number.isFinite(vid.duration) ? Math.max(0, Math.floor(vid.duration)) : 0;
+
+    if (dur > 60 && rawSec >= dur - 10) {
+      livePlaybackRef.current = null;
+      setAutoSavedSeconds(0);
+      void onSaveProgressRef.current?.(session.anilistId, session.episode, 0, dur, true);
+      return;
+    }
+    if (rawSec >= 5) {
+      livePlaybackRef.current = { anilistId: session.anilistId, episode: session.episode, seconds: rawSec, duration: dur };
+      setAutoSavedSeconds(rawSec);
+      const now = Date.now();
+      if (flushNow || now - lastOfflineFlushMsRef.current >= 4500) {
+        lastOfflineFlushMsRef.current = now;
+        void onSaveProgressRef.current?.(session.anilistId, session.episode, rawSec, dur, flushNow);
+      }
+    } else if (flushNow) {
+      livePlaybackRef.current = null;
+      setAutoSavedSeconds(0);
+      void onSaveProgressRef.current?.(session.anilistId, session.episode, 0, dur, true);
     }
   };
 
@@ -380,9 +566,21 @@ export function TheaterView({
   };
 
   const showUnavailable =
-    !checkingEmbed && embedCheck && !embedCheck.available && !forceLoadIframe && !embedCheck.error?.includes('403');
+    isOnline &&
+    !usingOfflinePlayer &&
+    !checkingEmbed &&
+    embedCheck &&
+    !embedCheck.available &&
+    !forceLoadIframe &&
+    !embedCheck.error?.includes('403');
   const currentSeconds = livePlaybackRef.current?.seconds || session.startSeconds || 0;
   const malId = loadedMedia?.idMal || tracked?.malId;
+  const displayedDlError =
+    localDlError || (downloadError && downloadError.key === exactOfflineKey ? downloadError.message : null);
+  const downloadPct =
+    activeDownloadTask && activeDownloadTask.totalSegments > 0
+      ? Math.min(99, Math.round((activeDownloadTask.completedSegments / activeDownloadTask.totalSegments) * 100))
+      : 0;
 
   return (
     <div className="space-y-5">
@@ -411,7 +609,9 @@ export function TheaterView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs text-[#4C5F73] dark:text-[#93ADC7]">
-            <span className="font-bold text-[#1E4770] dark:text-[#7CC4FA]">AniEmbed Theater</span>
+            <span className="font-bold text-[#1E4770] dark:text-[#7CC4FA]">
+              {usingOfflinePlayer ? 'Offline Player' : 'AniEmbed Theater'}
+            </span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">AniList #{session.anilistId}</span>
             {malId ? (
@@ -447,7 +647,32 @@ export function TheaterView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {providers.length > 0 && (
+          {activeOfflineMeta && isOnline && (
+            <div className={SEG_GROUP} role="group" aria-label="Playback source">
+              <button
+                type="button"
+                onClick={() => {
+                  setPlayerMode('online');
+                  onUpdateSession({ ...session, preferOffline: false, startSeconds: currentSeconds });
+                }}
+                className={segBtn(!usingOfflinePlayer)}
+              >
+                Stream
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPlayerMode('offline');
+                  onUpdateSession({ ...session, preferOffline: true, startSeconds: currentSeconds });
+                }}
+                className={segBtn(usingOfflinePlayer)}
+              >
+                Offline
+              </button>
+            </div>
+          )}
+
+          {!usingOfflinePlayer && providers.length > 0 && (
             <div className={SEG_GROUP} role="group" aria-label="Stream server">
               <button
                 type="button"
@@ -475,7 +700,14 @@ export function TheaterView({
               <button
                 key={lang}
                 type="button"
-                onClick={() => onUpdateSession({ ...session, lang, startSeconds: currentSeconds })}
+                onClick={() =>
+                  onUpdateSession({
+                    ...session,
+                    lang,
+                    preferOffline: false,
+                    startSeconds: currentSeconds,
+                  })
+                }
                 className={segBtn(session.lang === lang)}
               >
                 {lang === 'sub' ? 'Sub' : 'Dub'}
@@ -495,32 +727,111 @@ export function TheaterView({
             Autoplay: {session.autoplay ? 'On' : 'Off'}
           </button>
 
-          <button
-            type="button"
-            onClick={() => setReloadNonce((n) => n + 1)}
-            title="Reload embed stream"
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Reload
-          </button>
+          {!usingOfflinePlayer && (
+            <>
+              <button
+                type="button"
+                onClick={() => setReloadNonce((n) => n + 1)}
+                title="Reload embed stream"
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reload
+              </button>
 
-          <a
-            href={`https://aniembed.se/e/${session.anilistId}/${session.episode}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 text-[#004C99] dark:text-[#7CC4FA] ${BTN_SILVER}`}
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            aniembed.se
-          </a>
+              <a
+                href={`https://aniembed.se/e/${session.anilistId}/${session.episode}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 text-[#004C99] dark:text-[#7CC4FA] ${BTN_SILVER}`}
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                aniembed.se
+              </a>
+            </>
+          )}
         </div>
       </section>
 
-      {/* Widescreen AniEmbed.se Player or 404 Recovery Panel */}
+      {/* Widescreen Player (Offline MP4 or Silent-Protected AniEmbed) */}
       <section className="border border-[#6D9BC7] dark:border-[#34506E] bg-[#D6E2EE] dark:bg-[#131E2C] overflow-hidden">
         <div className="p-2 sm:p-3 bg-[linear-gradient(180deg,#253447_0%,#141E2B_100%)] dark:bg-[linear-gradient(180deg,#15202E_0%,#0A1018_100%)] shadow-[inset_0_1px_0_rgba(255,255,255,0.12),inset_0_-1px_0_rgba(0,0,0,0.45)]">
-          {showUnavailable ? (
+          {usingOfflinePlayer && activeOfflineMeta ? (
+            <div className="aspect-video w-full relative rounded-xl overflow-hidden bg-black ring-1 ring-[#4B6B8F]/75 dark:ring-[#2E4968] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06),0_2px_10px_rgba(0,0,0,0.5)]">
+              {offlineVideoUrl ? (
+                <video
+                  ref={videoRef}
+                  key={activeOfflineMeta.key}
+                  src={offlineVideoUrl}
+                  controls
+                  playsInline
+                  autoPlay={session.autoplay}
+                  onLoadedMetadata={() => {
+                    if (!didInitialSeekRef.current && (session.startSeconds || 0) >= 5 && videoRef.current) {
+                      didInitialSeekRef.current = true;
+                      videoRef.current.currentTime = Math.floor(session.startSeconds);
+                    }
+                  }}
+                  onTimeUpdate={() => handleOfflineTimeUpdate(false)}
+                  onPause={() => handleOfflineTimeUpdate(true)}
+                  onSeeked={() => handleOfflineTimeUpdate(true)}
+                  onEnded={() => {
+                    livePlaybackRef.current = null;
+                    setAutoSavedSeconds(0);
+                    const dur =
+                      videoRef.current && Number.isFinite(videoRef.current.duration)
+                        ? Math.floor(videoRef.current.duration)
+                        : 0;
+                    void onSaveProgressRef.current?.(session.anilistId, session.episode, 0, dur, true);
+                  }}
+                  className="w-full h-full bg-black"
+                >
+                  {offlineVttUrl && (
+                    <track
+                      kind="subtitles"
+                      src={offlineVttUrl}
+                      srcLang="en"
+                      label={activeOfflineMeta.subtitleLabel || 'English'}
+                      default
+                    />
+                  )}
+                </video>
+              ) : (
+                <div className="w-full h-full flex items-center justify-center text-xs text-white/80">
+                  Loading offline video...
+                </div>
+              )}
+            </div>
+          ) : !isOnline ? (
+            <div className="aspect-video w-full rounded-xl overflow-hidden ring-1 ring-[#5B7D9E]/60 dark:ring-[#2E4866] bg-[#EEF4FA] dark:bg-[#131E2C] flex flex-col items-center justify-center p-6 sm:p-10 text-center">
+              <WifiOff className="w-8 h-8 text-[#B45309] dark:text-amber-400 mb-3" />
+              <h2 className="text-lg sm:text-xl font-bold text-[#1E4770] dark:text-white">
+                You are currently offline
+              </h2>
+              <p className="mt-2 text-xs sm:text-sm text-[#4C5F73] dark:text-[#93ADC7] max-w-md leading-relaxed">
+                Episode {session.episode} ({session.lang.toUpperCase()}) has not been downloaded to this device yet.
+              </p>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                {showOfflineMatches.map((m) => (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => onWatchOffline?.(m)}
+                    className={`px-4 py-2 text-xs font-bold ${BTN_GOLD}`}
+                  >
+                    Play Downloaded Ep {m.episode} ({m.lang.toUpperCase()})
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => onUpdateSession(null)}
+                  className={`px-4 py-2 text-xs font-bold ${BTN_SILVER}`}
+                >
+                  Back to Offline Library
+                </button>
+              </div>
+            </div>
+          ) : showUnavailable ? (
             <div className="aspect-video w-full rounded-xl overflow-hidden ring-1 ring-[#5B7D9E]/60 dark:ring-[#2E4866] bg-[#EEF4FA] dark:bg-[#131E2C] flex flex-col items-center justify-center p-6 sm:p-10 text-center">
               <AlertCircle className="w-8 h-8 text-[#B45309] dark:text-amber-400 mb-3" />
               <h2 className="text-lg sm:text-xl font-bold text-[#1E4770] dark:text-white">
@@ -573,14 +884,40 @@ export function TheaterView({
                 allowFullScreen
                 allow="autoplay; fullscreen; picture-in-picture"
                 referrerPolicy="origin"
+                onLoad={() => {
+                  if (!iframeLoadedOnceRef.current) {
+                    iframeLoadedOnceRef.current = true;
+                    return;
+                  }
+                  if (playerReadyRef.current || Date.now() - iframeMountMsRef.current > 3500) {
+                    setReloadNonce((n) => n + 1);
+                  }
+                }}
+                sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
               />
             </div>
           )}
         </div>
 
-        {/* Watch Progress Bar */}
+        {displayedDlError && (
+          <div className="bg-[#FEF2F2] dark:bg-rose-950/40 border-t border-[#FCA5A5] dark:border-rose-700/60 px-4 py-2 flex items-center justify-between gap-3 text-xs text-[#991B1B] dark:text-rose-300">
+            <span className="font-bold">{displayedDlError}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setLocalDlError(null);
+                clearOfflineDownloadError();
+              }}
+              className="underline font-bold shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Watch Progress & Offline Download Bar */}
         <div className="bg-[#EEF4FA] dark:bg-[#131E2C] border-t border-[#9EB6CE] dark:border-[#2E4866] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => handleSelectEpisode(session.episode - 1)}
@@ -603,6 +940,81 @@ export function TheaterView({
               Next Ep
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
+
+            {activeDownloadTask ? (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold bg-[#FFF7E0] dark:bg-[#2A2008] border border-[#D4911E] text-[#2F1D00] dark:text-[#FFE27D] rounded-xs whitespace-nowrap">
+                <span className="tabular-nums">
+                  {activeDownloadTask.phase === 'resolving'
+                    ? 'Preparing...'
+                    : activeDownloadTask.phase === 'packing'
+                      ? 'Building MP4...'
+                      : activeDownloadTask.phase === 'saving'
+                        ? 'Saving...'
+                        : `Downloading ${downloadPct}% (${formatByteSize(activeDownloadTask.bytesDownloaded)})`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => cancelOfflineDownload(activeDownloadTask.key)}
+                  aria-label="Cancel download"
+                  title="Cancel download"
+                  className="p-0.5 hover:text-[#B91C1C]"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : activeOfflineMeta ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPlayerMode((m) => (m === 'offline' && isOnline ? 'online' : 'offline'))
+                  }
+                  title={
+                    usingOfflinePlayer
+                      ? `Playing saved offline MP4 (${formatByteSize(activeOfflineMeta.byteSize)})`
+                      : `Switch to saved offline MP4 (${formatByteSize(activeOfflineMeta.byteSize)})`
+                  }
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
+                    usingOfflinePlayer ? BTN_GREEN : BTN_SILVER
+                  }`}
+                >
+                  <HardDrive className="w-3.5 h-3.5" />
+                  {usingOfflinePlayer ? `Offline (${formatByteSize(activeOfflineMeta.byteSize)})` : 'Play Offline'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void exportOfflineMp4File(activeOfflineMeta)}
+                  title="Save MP4 video file to your device"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Save .mp4
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void deleteOfflineEpisode(activeOfflineMeta.key);
+                    setPlayerMode('online');
+                  }}
+                  title="Delete offline copy from device"
+                  aria-label="Delete offline episode"
+                  className={`p-1.5 text-[#991B1B] dark:text-rose-400 whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleStartDownload()}
+                disabled={!isOnline}
+                title="Download episode to watch offline without internet or ads"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold disabled:opacity-40 whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+              >
+                <Download className="w-3.5 h-3.5 text-[#004C99] dark:text-[#7CC4FA]" />
+                Download Ep
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
@@ -633,7 +1045,7 @@ export function TheaterView({
                 const secs = Math.max(0, Math.floor(Number(startAtInput) || 0));
                 didInitialSeekRef.current = true;
                 setAutoSavedSeconds(secs);
-                if (playerReadyRef.current) sendSeekCommand(secs, 'mhc-manual-seek');
+                if (videoRef.current || playerReadyRef.current) sendSeekCommand(secs, 'mhc-manual-seek');
                 else setReloadNonce((n) => n + 1);
                 void onSavePlaybackProgress?.(session.anilistId, session.episode, secs, 0, true);
                 onUpdateSession({ ...session, startSeconds: secs });
@@ -687,7 +1099,7 @@ export function TheaterView({
           <div>
             <h2 className="text-sm font-bold">Episodes</h2>
             <p className="text-[11px] text-[#DCE7F2] dark:text-[#93ADC7]">
-              {tracked ? `Logged through episode ${tracked.currentEpisode}` : 'Select an episode to stream on AniEmbed'}
+              {tracked ? `Logged through episode ${tracked.currentEpisode}` : 'Select an episode to stream or play offline'}
             </p>
           </div>
 
@@ -718,12 +1130,14 @@ export function TheaterView({
             {episodeList.map((ep) => {
               const isPlaying = ep === session.episode;
               const isWatched = tracked ? ep <= tracked.currentEpisode : false;
+              const isSavedOffline = offlineEpNumbers.has(ep);
               return (
                 <button
                   key={ep}
                   type="button"
                   onClick={() => handleSelectEpisode(ep)}
-                  className={`py-1.5 text-xs font-bold tabular-nums border rounded-xs transition-colors ${
+                  title={isSavedOffline ? `Episode ${ep} (Saved Offline)` : `Episode ${ep}`}
+                  className={`relative py-1.5 text-xs font-bold tabular-nums border rounded-xs transition-colors ${
                     isPlaying
                       ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] border-[#B5720C] text-[#2F1D00]'
                       : isWatched
@@ -732,6 +1146,12 @@ export function TheaterView({
                   }`}
                 >
                   {ep}
+                  {isSavedOffline && (
+                    <span
+                      aria-label="Downloaded offline"
+                      className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[#15803D] dark:bg-emerald-400"
+                    />
+                  )}
                 </button>
               );
             })}
@@ -750,7 +1170,7 @@ export function TheaterView({
         <div className="flex items-start gap-4">
           <div className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0">
             <AnimePoster
-              src={loadedMedia?.coverImage.extraLarge || loadedMedia?.coverImage.large || tracked?.coverImage || ''}
+              src={loadedMedia?.coverImage.extraLarge || loadedMedia?.coverImage.large || tracked?.coverImage || activeOfflineMeta?.coverImage || ''}
               alt={activeTitle}
               className="w-16 h-24"
             />

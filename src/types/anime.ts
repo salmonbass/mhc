@@ -106,5 +106,6 @@ export interface TheaterSession {
   autoplay: boolean;
   startSeconds: number;
   server?: string;
+  preferOffline?: boolean;
   media?: AniListMedia;
 }

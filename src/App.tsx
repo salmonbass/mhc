@@ -3,11 +3,13 @@ import { Download, LogOut, Moon, Sun, Upload } from 'lucide-react';
 import { DiscoverView } from './components/DiscoverView';
 import { EditEntryModal } from './components/EditEntryModal';
 import { MalSyncModal } from './components/MalSyncModal';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { TheaterView } from './components/TheaterView';
 import { WatchlistView } from './components/WatchlistView';
 import { useMalSync } from './hooks/useMalSync';
 import { useWatchlist } from './hooks/useWatchlist';
 import { fetchAnimeById, resolveAnimeFromReference } from './lib/anilist';
+import type { OfflineEpisodeMeta } from './lib/offlineVideo';
 import {
   clampInt,
   getSavedEpisodeSeconds,
@@ -197,6 +199,21 @@ export default function App() {
   const handleWatchEntry = (entry: WatchlistEntry, episode: number) =>
     startStream(entry.anilistId, episode, entry.preferredLang || preferences.preferredLang, entry);
 
+  const handleWatchOffline = (meta: OfflineEpisodeMeta) => {
+    const tracked = entryMap.get(meta.anilistId);
+    recordRecentlyWatched(meta.anilistId, meta.episode);
+    setStreamOriginTab(activeTab !== 'theater' ? activeTab : null);
+    setTheaterSession({
+      anilistId: meta.anilistId,
+      episode: meta.episode,
+      lang: meta.lang,
+      autoplay: preferences.autoplay,
+      startSeconds: getSavedEpisodeSeconds(meta.anilistId, meta.episode, tracked),
+      preferOffline: true,
+    });
+    setActiveTab('theater');
+  };
+
   const handleWatchMedia = (media: AniListMedia, episode = 1) => {
     const tracked = entryMap.get(media.id);
     startStream(media.id, episode, tracked?.preferredLang || preferences.preferredLang, tracked, media);
@@ -319,6 +336,8 @@ export default function App() {
             </div>
 
             <div className="flex items-center justify-end gap-2 shrink-0">
+              <PWAInstallButton />
+
               <button
                 type="button"
                 onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
@@ -506,6 +525,7 @@ export default function App() {
               defaultAutoplay={preferences.autoplay}
               onUpdateSession={handleUpdateTheaterSession}
               onWatchEntry={handleWatchEntry}
+              onWatchOffline={handleWatchOffline}
               onMarkEpisodeWatched={handleMarkEpisodeWatched}
               onSavePlaybackProgress={updatePlaybackProgress}
               onUpdateEntry={handleUpsertAndSync}
@@ -599,6 +619,8 @@ export default function App() {
         onImportEntries={importEntries}
         onSaveUsername={handleSaveMalUsername}
       />
+
+      <OfflineIndicator />
     </div>
   );
 }

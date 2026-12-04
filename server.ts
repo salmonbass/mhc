@@ -2,6 +2,7 @@ import 'dotenv/config';
 import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -981,7 +982,120 @@ app.delete('/api/mal/status/:malId', async (req, res) => {
   }
 });
 
-// --- AniEmbed.se & Public MAL Routes ---
+// --- AniEmbed.se, Offline Stream Proxy & Public MAL Routes ---
+
+interface SealedStreamAsset {
+  u: string;
+  h: Record<string, string>;
+  exp: number;
+}
+
+function assertSafeExternalStreamUrl(rawUrl: string, baseUrl?: string): string | null {
+  try {
+    let cleaned = String(rawUrl || '').trim();
+    if (!cleaned) return null;
+    if (cleaned.startsWith('https:///')) cleaned = `https://${cleaned.slice(9)}`;
+    else if (cleaned.startsWith('http:///')) cleaned = `http://${cleaned.slice(8)}`;
+    else if (cleaned.startsWith('//')) cleaned = `https:${cleaned}`;
+    const parsed = baseUrl ? new URL(cleaned, baseUrl) : new URL(cleaned);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host === '::1' ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('fe80') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^0\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeUpstreamHeaders(rawHeaders: Record<string, unknown> | undefined): Record<string, string> {
+  const safe: Record<string, string> = {
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+  };
+  if (rawHeaders && typeof rawHeaders === 'object') {
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      if (typeof v !== 'string' || !v.trim()) continue;
+      const lower = k.toLowerCase();
+      if (lower === 'referer' || lower === 'origin' || lower === 'user-agent') {
+        safe[k] = v.trim().slice(0, 300);
+      }
+    }
+  }
+  return safe;
+}
+
+function convertSrtToVtt(srtText: string): string {
+  const normalized = srtText.replace(/\r\n?/g, '\n').replace(/^\uFEFF/, '').trim();
+  if (normalized.startsWith('WEBVTT')) return normalized;
+  const converted = normalized.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+  return `WEBVTT\n\n${converted}\n`;
+}
+
+async function fetchAniEmbedInfo(anilistId: number, episode: number): Promise<Record<string, unknown>> {
+  const cacheKey = `${anilistId}:${episode}`;
+  const cached = aniembedCheckCache.get(cacheKey);
+  if (cached) return cached;
+
+  const response = await fetch(`https://aniembed.se/e/${anilistId}/${episode}/__data.json`, {
+    signal: AbortSignal.timeout(6500),
+    headers: { Accept: 'application/json', 'User-Agent': 'MHC-Tracker/1.0' },
+  });
+  if (!response.ok) {
+    const errPayload = { available: false, error: `AniEmbed responded with ${response.status}`, subProviders: [], dubProviders: [] };
+    if (response.status === 404) aniembedCheckCache.set(cacheKey, errPayload, 60 * 1000);
+    return errPayload;
+  }
+  const data = parseSvelteKitNodeData((await response.json()) as DevaluePayload, 1);
+  if (!data) {
+    return { available: false, error: 'Unexpected response from AniEmbed.', subProviders: [], dubProviders: [] };
+  }
+
+  const errText = typeof data.error === 'string' && data.error ? data.error : null;
+  const servers = data.servers as
+    | { subProviders?: Array<{ id: string; default?: boolean; tip?: string }>; dubProviders?: Array<{ id: string; default?: boolean; tip?: string }> }
+    | undefined;
+  let anmxAvailable = false;
+  if (errText) {
+    try {
+      const anmxRes = await fetch(`https://aniembed.se/api/anmx/${anilistId}/${episode}`, {
+        signal: AbortSignal.timeout(3000),
+        headers: { Accept: 'application/json' },
+      });
+      if (anmxRes.ok) anmxAvailable = Boolean(((await anmxRes.json()) as { episode?: { episodeId?: number } })?.episode?.episodeId);
+    } catch {
+      // Optional probe only
+    }
+  }
+
+  const resultPayload = {
+    available: !errText && Boolean(data.id),
+    error: errText,
+    slug: typeof data.id === 'string' ? data.id : null,
+    subProviders: Array.isArray(servers?.subProviders) ? servers.subProviders : [],
+    dubProviders: Array.isArray(servers?.dubProviders) ? servers.dubProviders : [],
+    anmxAvailable,
+  };
+  aniembedCheckCache.set(cacheKey, resultPayload, 2 * 60 * 1000);
+  return resultPayload;
+}
 
 app.get('/api/aniembed/check', async (req, res) => {
   const rawId = String(req.query.id || '').trim();
@@ -990,57 +1104,9 @@ app.get('/api/aniembed/check', async (req, res) => {
     res.status(400).json({ available: false, error: 'Invalid AniList ID or episode number.' });
     return;
   }
-  const anilistId = Number(rawId);
-  const episode = Math.max(1, Number(rawEp));
-  const cacheKey = `${anilistId}:${episode}`;
-  const cached = aniembedCheckCache.get(cacheKey);
-  if (cached) {
-    res.json(cached);
-    return;
-  }
-
   try {
-    const response = await fetch(`https://aniembed.se/e/${anilistId}/${episode}/__data.json`, {
-      signal: AbortSignal.timeout(6500),
-      headers: { Accept: 'application/json', 'User-Agent': 'MHC-Tracker/1.0' },
-    });
-    if (!response.ok) {
-      const errPayload = { available: false, error: `AniEmbed responded with ${response.status}`, subProviders: [], dubProviders: [] };
-      if (response.status === 404) aniembedCheckCache.set(cacheKey, errPayload, 60 * 1000);
-      res.json(errPayload);
-      return;
-    }
-    const data = parseSvelteKitNodeData((await response.json()) as DevaluePayload, 1);
-    if (!data) {
-      res.json({ available: false, error: 'Unexpected response from AniEmbed.', subProviders: [], dubProviders: [] });
-      return;
-    }
-
-    const errText = typeof data.error === 'string' && data.error ? data.error : null;
-    const servers = data.servers as { subProviders?: Array<{ id: string; default?: boolean; tip?: string }>; dubProviders?: Array<{ id: string; default?: boolean; tip?: string }> } | undefined;
-    let anmxAvailable = false;
-    if (errText) {
-      try {
-        const anmxRes = await fetch(`https://aniembed.se/api/anmx/${anilistId}/${episode}`, {
-          signal: AbortSignal.timeout(3000),
-          headers: { Accept: 'application/json' },
-        });
-        if (anmxRes.ok) anmxAvailable = Boolean(((await anmxRes.json()) as { episode?: { episodeId?: number } })?.episode?.episodeId);
-      } catch {
-        // Optional probe only
-      }
-    }
-
-    const resultPayload = {
-      available: !errText && Boolean(data.id),
-      error: errText,
-      slug: typeof data.id === 'string' ? data.id : null,
-      subProviders: Array.isArray(servers?.subProviders) ? servers.subProviders : [],
-      dubProviders: Array.isArray(servers?.dubProviders) ? servers.dubProviders : [],
-      anmxAvailable,
-    };
-    aniembedCheckCache.set(cacheKey, resultPayload, 2 * 60 * 1000);
-    res.json(resultPayload);
+    const info = await fetchAniEmbedInfo(Number(rawId), Math.max(1, Number(rawEp)));
+    res.json(info);
   } catch {
     const fallbackProviders = [
       { id: 'nero', default: true, tip: 'Sub and dub' },
@@ -1048,6 +1114,276 @@ app.get('/api/aniembed/check', async (req, res) => {
       { id: 'sora', default: false, tip: 'Soft sub' },
     ];
     res.json({ available: true, error: null, subProviders: fallbackProviders, dubProviders: fallbackProviders, anmxAvailable: false, probeFallback: true });
+  }
+});
+
+app.get('/api/stream/sources', async (req, res) => {
+  const rawId = String(req.query.id || '').trim();
+  const rawEp = String(req.query.ep || '1').trim();
+  const lang = String(req.query.lang || 'sub').toLowerCase() === 'dub' ? 'dub' : 'sub';
+  const requestedServer = String(req.query.server || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  if (!/^\d{1,10}$/.test(rawId) || !/^\d{1,5}$/.test(rawEp)) {
+    res.status(400).json({ error: 'Invalid AniList ID or episode number.' });
+    return;
+  }
+
+  const anilistId = Number(rawId);
+  const episode = Math.max(1, Number(rawEp));
+
+  try {
+    const info = await fetchAniEmbedInfo(anilistId, episode);
+    const slug = typeof info.slug === 'string' && info.slug ? info.slug : null;
+    if (!slug) {
+      res.status(404).json({ error: typeof info.error === 'string' && info.error ? info.error : `Episode ${episode} was not found on AniEmbed.` });
+      return;
+    }
+
+    const rawProviders = (lang === 'dub' ? info.dubProviders : info.subProviders) as Array<{ id: string }> | undefined;
+    const providerIds = Array.isArray(rawProviders) ? rawProviders.map((p) => String(p.id).toLowerCase()) : [];
+    const candidateOrder = Array.from(
+      new Set([
+        ...(requestedServer && requestedServer !== 'auto' ? [requestedServer] : []),
+        'nero',
+        'yuki',
+        ...providerIds,
+      ])
+    ).filter((id) => id && id !== 'loli' && id !== 'sora');
+
+    let lastReason = 'No downloadable HLS stream was returned by upstream servers.';
+    for (const providerId of candidateOrder) {
+      try {
+        const srcRes = await fetch(
+          `https://pp.animex.one/rest/api/sources?id=${encodeURIComponent(slug)}&epNum=${episode}&type=${lang}&providerId=${encodeURIComponent(providerId)}`,
+          {
+            signal: AbortSignal.timeout(9000),
+            headers: {
+              Accept: 'application/json',
+              Referer: 'https://aniembed.se/',
+              Origin: 'https://aniembed.se',
+              'User-Agent': 'Mozilla/5.0',
+            },
+          }
+        );
+        if (!srcRes.ok) {
+          lastReason = `Server ${providerId} returned ${srcRes.status}.`;
+          continue;
+        }
+        const srcJson = (await srcRes.json()) as {
+          sources?: Array<{ url?: string; quality?: string; type?: string }>;
+          tracks?: Array<{ url?: string; lang?: string; label?: string; kind?: string; default?: boolean }> | null;
+          headers?: Record<string, unknown>;
+          error?: string;
+        };
+        if (srcJson.error || !Array.isArray(srcJson.sources) || !srcJson.sources[0]?.url) {
+          lastReason = srcJson.error || `Server ${providerId} has no stream for ${lang.toUpperCase()}.`;
+          continue;
+        }
+
+        const safeMasterUrl = assertSafeExternalStreamUrl(srcJson.sources[0].url);
+        if (!safeMasterUrl) continue;
+        const upstreamHeaders = sanitizeUpstreamHeaders(srcJson.headers);
+
+        const playlistRes = await fetch(safeMasterUrl, {
+          signal: AbortSignal.timeout(9000),
+          headers: upstreamHeaders,
+        });
+        if (!playlistRes.ok) {
+          lastReason = `Playlist fetch failed on ${providerId} (${playlistRes.status}).`;
+          continue;
+        }
+        let mediaPlaylistUrl = safeMasterUrl;
+        let mediaPlaylistText = await playlistRes.text();
+        let chosenQuality = srcJson.sources[0].quality || 'auto';
+
+        // If master playlist, pick best non-split-audio variant (up to 1080p)
+        if (mediaPlaylistText.includes('#EXT-X-STREAM-INF')) {
+          if (mediaPlaylistText.includes('#EXT-X-MEDIA:TYPE=AUDIO')) {
+            lastReason = `Server ${providerId} uses split audio/video playlists.`;
+            continue;
+          }
+          const lines = mediaPlaylistText.split(/\r?\n/).map((l) => l.trim());
+          const variants: Array<{ url: string; bandwidth: number; resolution: string }> = [];
+          for (let i = 0; i < lines.length; i += 1) {
+            if (!lines[i].startsWith('#EXT-X-STREAM-INF')) continue;
+            const bwMatch = lines[i].match(/BANDWIDTH=(\d+)/i);
+            const resMatch = lines[i].match(/RESOLUTION=(\d+x\d+)/i);
+            let uriLine = '';
+            for (let j = i + 1; j < lines.length; j += 1) {
+              if (lines[j] && !lines[j].startsWith('#')) {
+                uriLine = lines[j];
+                break;
+              }
+            }
+            if (!uriLine) continue;
+            const resolvedVarUrl = assertSafeExternalStreamUrl(uriLine, safeMasterUrl);
+            if (resolvedVarUrl) {
+              variants.push({
+                url: resolvedVarUrl,
+                bandwidth: bwMatch ? Number(bwMatch[1]) : 0,
+                resolution: resMatch ? resMatch[1] : 'auto',
+              });
+            }
+          }
+          if (variants.length === 0) continue;
+          variants.sort((a, b) => b.bandwidth - a.bandwidth);
+          const picked = variants.find((v) => !v.resolution.includes('3840x') && !v.resolution.includes('2560x')) || variants[0];
+          chosenQuality = picked.resolution !== 'auto' ? picked.resolution : chosenQuality;
+          mediaPlaylistUrl = picked.url;
+          const varRes = await fetch(mediaPlaylistUrl, {
+            signal: AbortSignal.timeout(9000),
+            headers: upstreamHeaders,
+          });
+          if (!varRes.ok) continue;
+          mediaPlaylistText = await varRes.text();
+        }
+
+        if (mediaPlaylistText.includes('#EXT-X-KEY') && !mediaPlaylistText.includes('METHOD=NONE')) {
+          lastReason = `Server ${providerId} segments are encrypted.`;
+          continue;
+        }
+        if (mediaPlaylistText.includes('#EXT-X-MAP')) {
+          lastReason = `Server ${providerId} uses fMP4 init segments.`;
+          continue;
+        }
+
+        const segLines = mediaPlaylistText.split(/\r?\n/).map((l) => l.trim());
+        const exp = Date.now() + 2 * 60 * 60 * 1000;
+        const segments: Array<{ token: string; duration: number }> = [];
+        let pendingDuration = 0;
+        let totalDuration = 0;
+
+        for (const line of segLines) {
+          if (!line) continue;
+          if (line.startsWith('#EXTINF:')) {
+            pendingDuration = Math.max(0, parseFloat(line.slice(8).split(',')[0]) || 0);
+            continue;
+          }
+          if (line.startsWith('#')) continue;
+          const segUrl = assertSafeExternalStreamUrl(line, mediaPlaylistUrl);
+          if (!segUrl) continue;
+          const token = sealObject<SealedStreamAsset>({ u: segUrl, h: upstreamHeaders, exp });
+          segments.push({ token, duration: pendingDuration });
+          totalDuration += pendingDuration;
+          pendingDuration = 0;
+        }
+
+        if (segments.length === 0) {
+          lastReason = `No downloadable segments found on ${providerId}.`;
+          continue;
+        }
+
+        let subtitle: { token: string; label: string; lang: string; format: 'vtt' | 'srt' } | null = null;
+        if (Array.isArray(srcJson.tracks) && srcJson.tracks.length > 0) {
+          const engTrack =
+            srcJson.tracks.find((t) => t.default && t.url) ||
+            srcJson.tracks.find((t) => /eng/i.test(`${t.lang || ''} ${t.label || ''}`) && t.url) ||
+            srcJson.tracks.find((t) => Boolean(t.url));
+          if (engTrack?.url) {
+            const safeSubUrl = assertSafeExternalStreamUrl(engTrack.url);
+            if (safeSubUrl) {
+              subtitle = {
+                token: sealObject<SealedStreamAsset>({ u: safeSubUrl, h: upstreamHeaders, exp }),
+                label: String(engTrack.label || 'English').slice(0, 40),
+                lang: String(engTrack.lang || 'en').slice(0, 20),
+                format: safeSubUrl.toLowerCase().includes('.srt') ? 'srt' : 'vtt',
+              };
+            }
+          }
+        }
+
+        res.json({
+          available: true,
+          provider: providerId,
+          lang,
+          quality: chosenQuality,
+          durationSeconds: Math.round(totalDuration),
+          segmentCount: segments.length,
+          segments,
+          subtitle,
+        });
+        return;
+      } catch {
+        // Try next provider
+      }
+    }
+
+    res.status(404).json({ error: lastReason });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Could not resolve downloadable stream.' });
+  }
+});
+
+app.get('/api/stream/segment', async (req, res) => {
+  const token = String(req.query.token || '').trim();
+  const payload = token ? unsealObject<SealedStreamAsset>(token) : null;
+  if (!payload || typeof payload.u !== 'string' || typeof payload.exp !== 'number') {
+    res.status(403).json({ error: 'Invalid stream segment token.' });
+    return;
+  }
+  if (Date.now() > payload.exp) {
+    res.status(410).json({ error: 'Download session expired. Please start download again.' });
+    return;
+  }
+  const safeUrl = assertSafeExternalStreamUrl(payload.u);
+  if (!safeUrl) {
+    res.status(403).json({ error: 'Blocked segment host.' });
+    return;
+  }
+
+  try {
+    const upstream = await fetch(safeUrl, {
+      signal: AbortSignal.timeout(22000),
+      headers: sanitizeUpstreamHeaders(payload.h),
+    });
+    if (!upstream.ok) {
+      res.status(502).json({ error: `Upstream segment returned ${upstream.status}` });
+      return;
+    }
+    const contentLen = Number(upstream.headers.get('content-length') || 0);
+    if (contentLen > 25 * 1024 * 1024) {
+      res.status(413).json({ error: 'Segment exceeded safety limit.' });
+      return;
+    }
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    if (buf.length > 25 * 1024 * 1024) {
+      res.status(413).json({ error: 'Segment exceeded safety limit.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.send(buf);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Segment fetch timed out.' });
+  }
+});
+
+app.get('/api/stream/subtitle', async (req, res) => {
+  const token = String(req.query.token || '').trim();
+  const payload = token ? unsealObject<SealedStreamAsset>(token) : null;
+  if (!payload || typeof payload.u !== 'string' || typeof payload.exp !== 'number' || Date.now() > payload.exp) {
+    res.status(403).json({ error: 'Invalid or expired subtitle token.' });
+    return;
+  }
+  const safeUrl = assertSafeExternalStreamUrl(payload.u);
+  if (!safeUrl) {
+    res.status(403).json({ error: 'Blocked subtitle host.' });
+    return;
+  }
+
+  try {
+    const upstream = await fetch(safeUrl, {
+      signal: AbortSignal.timeout(10000),
+      headers: sanitizeUpstreamHeaders(payload.h),
+    });
+    if (!upstream.ok) {
+      res.status(502).json({ error: `Subtitle fetch failed (${upstream.status})` });
+      return;
+    }
+    const text = (await upstream.text()).slice(0, 2 * 1024 * 1024);
+    res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+    res.send(convertSrtToVtt(text));
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Subtitle fetch failed.' });
   }
 });
 
@@ -1194,9 +1530,14 @@ app.post('/api/mal/resolve', async (req, res) => {
 
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
+  const httpServer = http.createServer(app);
+
   if (!isProd) {
     const { createServer } = await import('vite');
-    const vite = await createServer({ server: { middlewareMode: true }, appType: 'spa' });
+    const vite = await createServer({
+      server: { middlewareMode: true, ws: { server: httpServer } },
+      appType: 'spa',
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
@@ -1212,11 +1553,11 @@ async function startServer() {
     });
   }
 
-  const server = app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Kiroku server listening on http://0.0.0.0:${PORT} (${isProd ? 'production' : 'development'})`);
   });
   const shutdown = () => {
-    server.close(() => process.exit(0));
+    httpServer.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();
   };
   process.on('SIGTERM', shutdown);
