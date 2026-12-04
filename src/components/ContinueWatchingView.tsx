@@ -12,7 +12,9 @@ import {
 } from 'lucide-react';
 import {
   cancelOfflineDownload,
+  cancelOfflineQueueItem,
   clearAllOfflineEpisodes,
+  clearOfflineQueue,
   deleteOfflineEpisode,
   exportOfflineMp4File,
   formatByteSize,
@@ -51,7 +53,7 @@ export function ContinueWatchingView({
   const [expandContinue, setExpandContinue] = useState(false);
   const [dismissedTick, setDismissedTick] = useState(0);
   const recentRowRef = useRef<HTMLDivElement | null>(null);
-  const { episodes: offlineEpisodes, tasks: downloadTasks } = useOfflineLibrary();
+  const { episodes: offlineEpisodes, tasks: downloadTasks, queue: downloadQueue } = useOfflineLibrary();
 
   const totalOfflineBytes = useMemo(
     () => offlineEpisodes.reduce((sum, ep) => sum + (ep.byteSize || 0), 0),
@@ -123,25 +125,37 @@ export function ContinueWatchingView({
 
   return (
     <div className="space-y-4">
-      {(offlineEpisodes.length > 0 || downloadTasks.length > 0) && (
+      {(offlineEpisodes.length > 0 || downloadTasks.length > 0 || downloadQueue.length > 0) && (
         <section className="border border-[#9AB0C6] dark:border-[#2E4866] bg-white dark:bg-[#0F1722]">
           <div className={`${PANEL_HEADER} px-4 py-2 flex flex-wrap items-center justify-between gap-2`}>
             <div className="flex items-center gap-2">
               <HardDrive className="w-4 h-4 text-[#FFE27D]" />
               <h2 className="text-sm sm:text-base font-bold">Saved Offline Episodes</h2>
               <span className="text-xs text-[#DCE7F2] dark:text-[#93ADC7] tabular-nums">
-                ({offlineEpisodes.length} saved · {formatByteSize(totalOfflineBytes)})
+                ({offlineEpisodes.length} saved · {formatByteSize(totalOfflineBytes)}
+                {downloadQueue.length > 0 ? ` · ${downloadQueue.length} queued` : ''})
               </span>
             </div>
-            {offlineEpisodes.length > 1 && (
-              <button
-                type="button"
-                onClick={() => void clearAllOfflineEpisodes()}
-                className="text-xs font-bold text-[#FFE27D] hover:underline"
-              >
-                Clear All
-              </button>
-            )}
+            <div className="flex items-center gap-3">
+              {downloadQueue.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => clearOfflineQueue()}
+                  className="text-xs font-bold text-[#FFE27D] hover:underline"
+                >
+                  Clear Queue
+                </button>
+              )}
+              {offlineEpisodes.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => void clearAllOfflineEpisodes()}
+                  className="text-xs font-bold text-[#FFE27D] hover:underline"
+                >
+                  Clear All
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="p-4 space-y-3">
@@ -187,6 +201,29 @@ export function ContinueWatchingView({
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {downloadQueue.length > 0 && (
+              <div className="space-y-1.5">
+                {downloadQueue.map((qItem) => (
+                  <div
+                    key={qItem.key}
+                    className="bg-[#F6FAFE] dark:bg-[#131E2C]/70 border border-dashed border-[#9FB4C9] dark:border-[#2E4866] px-3 py-1.5 flex items-center justify-between gap-3"
+                  >
+                    <p className="text-xs text-[#4C5F73] dark:text-[#93ADC7] truncate">
+                      <span className="font-bold text-[#1E4770] dark:text-[#7CC4FA]">Queued:</span>{' '}
+                      {qItem.title} · Ep {qItem.episode} ({qItem.lang.toUpperCase()})
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => cancelOfflineQueueItem(qItem.key)}
+                      className="text-[11px] font-bold text-[#991B1B] dark:text-rose-400 hover:underline shrink-0"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
               </div>
             )}
 

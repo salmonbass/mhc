@@ -1,7 +1,16 @@
-import type { AniEmbedCheckResult, AniListMedia, AudioTrack, WatchStatus, WatchlistEntry } from '../types/anime';
+import type {
+  AniEmbedCheckResult,
+  AniListMedia,
+  AniListRelationEdge,
+  AudioTrack,
+  EpisodeGuideResponse,
+  WatchStatus,
+  WatchlistEntry,
+} from '../types/anime';
 
 const ANILIST_ENDPOINT = 'https://graphql.anilist.co';
 const MEDIA_FIELDS = `id idMal title{romaji english native}coverImage{extraLarge large medium color}bannerImage format status episodes duration season seasonYear averageScore genres description(asHtml:false)studios(isMain:true){nodes{name}}nextAiringEpisode{episode airingAt timeUntilAiring}`;
+const RELATION_FIELDS = `relations{edges{relationType(version:2) node{id idMal type title{romaji english native}coverImage{extraLarge large medium color}format status episodes averageScore}}}`;
 
 const memoryCache = new Map<string, { data: unknown; expiresAt: number }>();
 const inFlightRequests = new Map<string, Promise<unknown>>();
@@ -194,12 +203,33 @@ export async function fetchAiringAnime(page = 1, perPage = 50): Promise<AniListM
   return data.Page.media.filter((item) => item.nextAiringEpisode !== null && item.nextAiringEpisode.airingAt > 0);
 }
 
+export async function fetchAiringAnimeByIds(ids: number[]): Promise<AniListMedia[]> {
+  const uniqueIds = Array.from(new Set(ids.filter((id) => Number.isInteger(id) && id > 0))).slice(0, 50);
+  if (uniqueIds.length === 0) return [];
+  const query = `query($ids:[Int]){Page(page:1,perPage:50){media(id_in:$ids,type:ANIME,status:RELEASING,isAdult:false){${MEDIA_FIELDS}}}}`;
+  const key = `airing:ids:${uniqueIds.slice().sort((a, b) => a - b).join(',')}`;
+  const data = await queryAniList<{ Page: { media: AniListMedia[] } }>(query, { ids: uniqueIds }, key);
+  return (data.Page.media || []).filter((item) => item.nextAiringEpisode !== null && item.nextAiringEpisode.airingAt > 0);
+}
+
 export async function fetchAnimeById(id: number): Promise<AniListMedia> {
-  return (await queryAniList<{ Media: AniListMedia }>(`query($id:Int){Media(id:$id,type:ANIME){${MEDIA_FIELDS}}}`, { id }, `media:${id}`)).Media;
+  return (
+    await queryAniList<{ Media: AniListMedia }>(
+      `query($id:Int){Media(id:$id,type:ANIME){${MEDIA_FIELDS} ${RELATION_FIELDS}}}`,
+      { id },
+      `media:rel:${id}`
+    )
+  ).Media;
 }
 
 export async function fetchAnimeByMalId(malId: number): Promise<AniListMedia> {
-  return (await queryAniList<{ Media: AniListMedia }>(`query($malId:Int){Media(idMal:$malId,type:ANIME){${MEDIA_FIELDS}}}`, { malId }, `mal:${malId}`)).Media;
+  return (
+    await queryAniList<{ Media: AniListMedia }>(
+      `query($malId:Int){Media(idMal:$malId,type:ANIME){${MEDIA_FIELDS} ${RELATION_FIELDS}}}`,
+      { malId },
+      `mal:rel:${malId}`
+    )
+  ).Media;
 }
 
 export async function resolveAnimeFromReference(input: string): Promise<AniListMedia | null> {
@@ -217,6 +247,29 @@ export async function checkAniEmbedAvailability(anilistId: number, episode: numb
       return (await response.json()) as AniEmbedCheckResult;
     },
     (res) => !res.probeFallback
+  );
+}
+
+export async function fetchEpisodeGuide(
+  anilistId: number,
+  title?: string,
+  titleRomaji?: string
+): Promise<EpisodeGuideResponse> {
+  const cleanTitle = (title || '').trim();
+  const cleanRomaji = (titleRomaji || '').trim();
+  const key = `epguide:${anilistId}:${cleanTitle.toLowerCase()}:${cleanRomaji.toLowerCase()}`;
+  return cachedRun(
+    key,
+    15 * 60 * 1000,
+    async () => {
+      const params = new URLSearchParams({ id: String(anilistId) });
+      if (cleanTitle) params.set('title', cleanTitle);
+      if (cleanRomaji) params.set('romaji', cleanRomaji);
+      const response = await fetch(`/api/episodes/meta?${params.toString()}`);
+      if (!response.ok) throw new Error(`Episode guide failed (${response.status})`);
+      return (await response.json()) as EpisodeGuideResponse;
+    },
+    (res) => Boolean(res && (res.hasFillerData || Object.keys(res.episodes || {}).length > 0))
   );
 }
 
@@ -332,4 +385,46 @@ export function parseAnimeReference(input: string): { kind: 'anilist' | 'mal'; i
 export function parseAniListInput(input: string): number | null {
   const ref = parseAnimeReference(input);
   return ref?.kind === 'anilist' ? ref.id : null;
+}
+
+const RELATION_PRIORITY: Record<string, { order: number; label: string }> = {
+  PREQUEL: { order: 0, label: 'Prequel' },
+  SEQUEL: { order: 1, label: 'Sequel' },
+  PARENT: { order: 2, label: 'Main Story' },
+  SIDE_STORY: { order: 3, label: 'Side Story' },
+  SPIN_OFF: { order: 4, label: 'Spin-Off' },
+  ALTERNATIVE: { order: 5, label: 'Alternative' },
+  SUMMARY: { order: 6, label: 'Recap' },
+  CHARACTER: { order: 7, label: 'Crossover' },
+  OTHER: { order: 8, label: 'Related' },
+};
+
+export interface ConnectedAnimeRelation {
+  relationType: string;
+  label: string;
+  node: AniListRelationEdge['node'];
+}
+
+export function getConnectedAnimeRelations(media?: AniListMedia | null): ConnectedAnimeRelation[] {
+  const edges = media?.relations?.edges;
+  if (!Array.isArray(edges) || edges.length === 0) return [];
+  const seen = new Set<number>();
+  const out: ConnectedAnimeRelation[] = [];
+  for (const edge of edges) {
+    if (!edge?.node?.id || edge.node.type !== 'ANIME') continue;
+    if (seen.has(edge.node.id)) continue;
+    seen.add(edge.node.id);
+    const meta = RELATION_PRIORITY[edge.relationType] || { order: 9, label: 'Related' };
+    out.push({
+      relationType: edge.relationType,
+      label: meta.label,
+      node: edge.node,
+    });
+  }
+  out.sort((a, b) => {
+    const pa = RELATION_PRIORITY[a.relationType]?.order ?? 9;
+    const pb = RELATION_PRIORITY[b.relationType]?.order ?? 9;
+    return pa - pb;
+  });
+  return out;
 }

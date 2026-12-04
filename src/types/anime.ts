@@ -7,7 +7,56 @@ export type WatchStatus =
 
 export type AudioTrack = 'sub' | 'dub';
 
+export type VideoQuality = 'auto' | '1080p' | '720p' | '480p';
+
 export type NavTab = 'watchlist' | 'discover' | 'airing' | 'theater';
+
+export interface StreamChapter {
+  title: string;
+  start: number;
+  end: number;
+}
+
+export type EpisodeFillerType = 'canon' | 'mixed' | 'filler' | 'anime_canon';
+
+export interface EpisodeGuideItem {
+  episode: number;
+  title: string;
+  airDate?: string;
+  fillerType?: EpisodeFillerType;
+}
+
+export interface EpisodeGuideResponse {
+  anilistId: number;
+  hasFillerData: boolean;
+  fillerCount: number;
+  mixedCount: number;
+  episodes: Record<number, EpisodeGuideItem>;
+}
+
+export interface AniListRelationEdge {
+  relationType: string;
+  node: {
+    id: number;
+    idMal?: number | null;
+    type?: string | null;
+    title: {
+      romaji: string;
+      english: string | null;
+      native: string | null;
+    };
+    coverImage: {
+      extraLarge: string | null;
+      large: string | null;
+      medium: string | null;
+      color: string | null;
+    };
+    format: string | null;
+    status: string | null;
+    episodes: number | null;
+    averageScore: number | null;
+  };
+}
 
 export interface AniListMedia {
   id: number;
@@ -41,6 +90,9 @@ export interface AniListMedia {
     airingAt: number;
     timeUntilAiring: number;
   } | null;
+  relations?: {
+    edges: AniListRelationEdge[];
+  };
 }
 
 export interface WatchlistEntry {
@@ -60,6 +112,7 @@ export interface WatchlistEntry {
   preferredLang: AudioTrack;
   notes: string;
   genres: string[];
+  collections?: string[];
   nextAiringEpisode: number;
   nextAiringAt: number;
   resumeEpisode?: number;
@@ -81,6 +134,10 @@ export interface UserPreferences {
   preferredLang: AudioTrack;
   autoplay: boolean;
   malUsername?: string;
+  preferredQuality?: VideoQuality;
+  autoCleanOffline?: boolean;
+  autoPreloadNext?: boolean;
+  autoSkipIntro?: boolean;
 }
 
 export interface AniEmbedProvider {

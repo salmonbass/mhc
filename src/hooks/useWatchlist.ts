@@ -24,6 +24,8 @@ import {
   loadLocalWatchlist,
   recordRecentlyWatched,
   resolveStatusForEpisode,
+  sanitizeCollections,
+  sanitizeQuality,
   sanitizeWatchlistEntry,
   saveEpisodeProgressLocal,
   saveLocalPreferences,
@@ -53,6 +55,7 @@ function docToWatchlistEntry(d: Record<string, unknown>, uid: string): Watchlist
       preferredLang: (d.preferredLang as AudioTrack) || 'sub',
       notes: String(d.notes || ''),
       genres: Array.isArray(d.genres) ? (d.genres as string[]) : [],
+      collections: sanitizeCollections(d.collections),
       nextAiringEpisode: Number(d.nextAiringEpisode || 0),
       nextAiringAt: Number(d.nextAiringAt || 0),
       resumeEpisode: Number(d.resumeEpisode || 0),
@@ -81,6 +84,7 @@ function entryToMutableFields(clean: WatchlistEntry) {
     preferredLang: clean.preferredLang,
     notes: clean.notes,
     genres: clean.genres,
+    collections: sanitizeCollections(clean.collections),
     nextAiringEpisode: clean.nextAiringEpisode,
     nextAiringAt: clean.nextAiringAt,
     resumeEpisode: clean.resumeEpisode || 0,
@@ -148,6 +152,10 @@ export function useWatchlist() {
             preferredLang: localPrefs.preferredLang,
             autoplay: localPrefs.autoplay,
             malUsername: localPrefs.malUsername || '',
+            preferredQuality: sanitizeQuality(localPrefs.preferredQuality),
+            autoCleanOffline: Boolean(localPrefs.autoCleanOffline),
+            autoPreloadNext: Boolean(localPrefs.autoPreloadNext),
+            autoSkipIntro: Boolean(localPrefs.autoSkipIntro),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -158,6 +166,10 @@ export function useWatchlist() {
             preferredLang: data.preferredLang === 'dub' ? 'dub' : 'sub',
             autoplay: typeof data.autoplay === 'boolean' ? data.autoplay : true,
             malUsername: typeof data.malUsername === 'string' ? data.malUsername : '',
+            preferredQuality: sanitizeQuality(data.preferredQuality),
+            autoCleanOffline: Boolean(data.autoCleanOffline),
+            autoPreloadNext: Boolean(data.autoPreloadNext),
+            autoSkipIntro: Boolean(data.autoSkipIntro),
           });
         }
       } catch (err) {
@@ -377,6 +389,10 @@ export function useWatchlist() {
         preferredLang: patch.preferredLang ?? preferences.preferredLang,
         autoplay: patch.autoplay ?? preferences.autoplay,
         malUsername: patch.malUsername !== undefined ? patch.malUsername.trim().slice(0, 64) : preferences.malUsername || '',
+        preferredQuality: sanitizeQuality(patch.preferredQuality ?? preferences.preferredQuality),
+        autoCleanOffline: patch.autoCleanOffline ?? Boolean(preferences.autoCleanOffline),
+        autoPreloadNext: patch.autoPreloadNext ?? Boolean(preferences.autoPreloadNext),
+        autoSkipIntro: patch.autoSkipIntro ?? Boolean(preferences.autoSkipIntro),
       };
       setPreferences(next);
       saveLocalPreferences(next);
@@ -386,6 +402,10 @@ export function useWatchlist() {
           preferredLang: next.preferredLang,
           autoplay: next.autoplay,
           malUsername: next.malUsername || '',
+          preferredQuality: next.preferredQuality,
+          autoCleanOffline: next.autoCleanOffline,
+          autoPreloadNext: next.autoPreloadNext,
+          autoSkipIntro: next.autoSkipIntro,
           updatedAt: serverTimestamp(),
         });
       } catch (err) {

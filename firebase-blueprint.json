@@ -26,6 +26,23 @@
           "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_\\-]*$"
         },
+        "preferredQuality": {
+          "type": "string",
+          "enum": ["auto", "1080p", "720p", "480p"],
+          "description": "Preferred stream and offline download video quality"
+        },
+        "autoCleanOffline": {
+          "type": "boolean",
+          "description": "Automatically remove offline episode copies once marked watched"
+        },
+        "autoPreloadNext": {
+          "type": "boolean",
+          "description": "Automatically preload the next episode offline while on Wi-Fi"
+        },
+        "autoSkipIntro": {
+          "type": "boolean",
+          "description": "Automatically skip intro chapters in the direct and offline player"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -41,7 +58,7 @@
     },
     "WatchlistEntry": {
       "title": "WatchlistEntry",
-      "description": "A tracked anime series in the user's personal watchlist with AniList metadata, optional MyAnimeList ID, and episode progress.",
+      "description": "A tracked anime series in the user's personal watchlist with AniList metadata, optional MyAnimeList ID, collections, and episode progress.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -119,6 +136,10 @@
         "genres": {
           "type": "array",
           "description": "Up to 10 AniList genre labels"
+        },
+        "collections": {
+          "type": "array",
+          "description": "Up to 10 custom personal collection/shelf labels (each max 40 chars)"
         },
         "nextAiringEpisode": {
           "type": "integer",

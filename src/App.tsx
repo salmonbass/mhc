@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, LogOut, Moon, Sun, Upload } from 'lucide-react';
+import { Download, LogOut, Moon, Settings, Sun, Upload } from 'lucide-react';
 import { DiscoverView } from './components/DiscoverView';
 import { EditEntryModal } from './components/EditEntryModal';
 import { MalSyncModal } from './components/MalSyncModal';
@@ -9,9 +9,10 @@ import { WatchlistView } from './components/WatchlistView';
 import { useMalSync } from './hooks/useMalSync';
 import { useWatchlist } from './hooks/useWatchlist';
 import { fetchAnimeById, resolveAnimeFromReference } from './lib/anilist';
-import type { OfflineEpisodeMeta } from './lib/offlineVideo';
+import { deleteOfflineEpisodeForShow, type OfflineEpisodeMeta } from './lib/offlineVideo';
 import {
   clampInt,
+  getNextEpisodeForEntry,
   getSavedEpisodeSeconds,
   loadSavedTheaterSession,
   recordRecentlyWatched,
@@ -19,7 +20,7 @@ import {
   saveActiveTheaterSession,
 } from './lib/storage';
 import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS } from './lib/ui';
-import type { AniListMedia, NavTab, TheaterSession, WatchStatus, WatchlistEntry } from './types/anime';
+import type { AniListMedia, NavTab, TheaterSession, VideoQuality, WatchStatus, WatchlistEntry } from './types/anime';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string }> = [
   { id: 'watchlist', label: 'Watchlist' },
@@ -125,6 +126,7 @@ export default function App() {
   const [editingEntry, setEditingEntry] = useState<WatchlistEntry | null>(null);
   const [malModalOpen, setMalModalOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [prefsMenuOpen, setPrefsMenuOpen] = useState(false);
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -219,6 +221,20 @@ export default function App() {
     startStream(media.id, episode, tracked?.preferredLang || preferences.preferredLang, tracked, media);
   };
 
+  const handleWatchRelation = async (anilistId: number) => {
+    const trackedRel = entryMap.get(anilistId);
+    if (trackedRel) {
+      handleWatchEntry(trackedRel, getNextEpisodeForEntry(trackedRel));
+      return;
+    }
+    try {
+      const media = await fetchAnimeById(anilistId);
+      handleWatchMedia(media, 1);
+    } catch {
+      startStream(anilistId, 1, preferences.preferredLang);
+    }
+  };
+
   const handleUpsertAndSync = async (entry: WatchlistEntry) => {
     await upsertEntry(entry);
     if (mal.malStatus.connected) void mal.pushEntryToMal(entry);
@@ -251,6 +267,9 @@ export default function App() {
   const handleMarkEpisodeWatched = async (anilistId: number, episode: number, media?: AniListMedia) => {
     recordRecentlyWatched(anilistId, episode);
     await updatePlaybackProgress(anilistId, episode, 0, 0, true);
+    if (preferences.autoCleanOffline) {
+      void deleteOfflineEpisodeForShow(anilistId, episode);
+    }
     const existing = entryMap.get(anilistId);
     if (existing) {
       await handleStepEpisodeAndSync(anilistId, Math.max(existing.currentEpisode, episode));
@@ -337,6 +356,84 @@ export default function App() {
 
             <div className="flex items-center justify-end gap-2 shrink-0">
               <PWAInstallButton />
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrefsMenuOpen((o) => !o);
+                    setAccountMenuOpen(false);
+                  }}
+                  aria-label="Player & offline preferences"
+                  title="Player & offline preferences"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold shadow-xs whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                >
+                  <Settings className="w-3.5 h-3.5 text-[#1E4770] dark:text-[#7CC4FA]" />
+                  <span className="hidden sm:inline">Prefs</span>
+                </button>
+                {prefsMenuOpen && (
+                  <div
+                    className="absolute right-0 mt-1.5 w-64 bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-xs p-2.5 shadow-xl z-40 space-y-2 text-[#1A2430] dark:text-[#E6EEF6]"
+                    onMouseLeave={() => setPrefsMenuOpen(false)}
+                  >
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-[#355A82] dark:text-[#93ADC7] border-b border-[#D7E1EC] dark:border-[#213347] pb-1">
+                      Player &amp; Offline Settings
+                    </p>
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span>Default Audio</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updatePreferences({ preferredLang: preferences.preferredLang === 'sub' ? 'dub' : 'sub' })
+                        }
+                        className={`px-2 py-0.5 text-xs font-bold ${BTN_SILVER}`}
+                      >
+                        {preferences.preferredLang.toUpperCase()}
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span>Default Quality</span>
+                      <select
+                        value={preferences.preferredQuality || 'auto'}
+                        onChange={(e) => void updatePreferences({ preferredQuality: e.target.value as VideoQuality })}
+                        aria-label="Default video quality"
+                        className={`px-1.5 py-0.5 text-xs font-bold ${INPUT_CLS}`}
+                      >
+                        <option value="auto">Auto</option>
+                        <option value="1080p">1080p</option>
+                        <option value="720p">720p</option>
+                        <option value="480p">480p</option>
+                      </select>
+                    </div>
+                    {[
+                      { key: 'autoSkipIntro' as const, label: 'Auto-skip intro' },
+                      { key: 'autoCleanOffline' as const, label: 'Auto-remove watched offline' },
+                      { key: 'autoPreloadNext' as const, label: 'Auto-preload next on Wi-Fi' },
+                    ].map((opt) => {
+                      const on = Boolean(preferences[opt.key]);
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => void updatePreferences({ [opt.key]: !on })}
+                          className="w-full flex items-center justify-between gap-2 py-1 text-left text-xs hover:bg-[#EDF4FB] dark:hover:bg-[#19283B] px-1 rounded-xs"
+                        >
+                          <span>{opt.label}</span>
+                          <span
+                            className={`px-1.5 py-0.5 text-[10px] font-bold border rounded-xs ${
+                              on
+                                ? 'bg-[#E8F3D4] dark:bg-[#1E2E14] text-[#1D3B06] dark:text-[#D9F99D] border-[#79AC30]'
+                                : 'bg-[#F4F8FC] dark:bg-[#131E2C] text-[#5D738A] border-[#B8C9DA] dark:border-[#2E4866]'
+                            }`}
+                          >
+                            {on ? 'ON' : 'OFF'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
               <button
                 type="button"
@@ -503,6 +600,7 @@ export default function App() {
           {(activeTab === 'discover' || activeTab === 'airing') && (
             <DiscoverView
               mode={activeTab}
+              entries={entries}
               entryMap={entryMap}
               onWatchMedia={handleWatchMedia}
               onTrackMedia={(media) =>
@@ -523,9 +621,12 @@ export default function App() {
               userName={user?.displayName || ''}
               defaultLang={preferences.preferredLang}
               defaultAutoplay={preferences.autoplay}
+              preferences={preferences}
+              onUpdatePreferences={updatePreferences}
               onUpdateSession={handleUpdateTheaterSession}
               onWatchEntry={handleWatchEntry}
               onWatchOffline={handleWatchOffline}
+              onWatchMedia={handleWatchMedia}
               onMarkEpisodeWatched={handleMarkEpisodeWatched}
               onSavePlaybackProgress={updatePlaybackProgress}
               onUpdateEntry={handleUpsertAndSync}
@@ -594,6 +695,7 @@ export default function App() {
         onSave={handleUpsertAndSync}
         onDelete={handleRemoveAndSync}
         onWatch={handleWatchEntry}
+        onWatchRelation={(id) => void handleWatchRelation(id)}
       />
 
       <MalSyncModal

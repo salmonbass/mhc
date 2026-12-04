@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, ChevronLeft, ChevronRight, Play, Search, SlidersHorizontal, X } from 'lucide-react';
+import { ArrowLeft, Bell, ChevronLeft, ChevronRight, Play, Search, SlidersHorizontal, X } from 'lucide-react';
 import {
   type AniEmbedReleaseItem,
   type AniListTag,
   type AnimeFilterParams,
   type DiscoverSort,
   fetchAiringAnime,
+  fetchAiringAnimeByIds,
   fetchAniListTags,
   fetchDiscoverAnime,
   fetchFilteredAnime,
@@ -18,7 +19,7 @@ import {
   searchAnime,
   stripHtmlTags,
 } from '../lib/anilist';
-import { BTN_GREEN, BTN_SILVER, folderTabCls, INPUT_CLS, PANEL_HEADER, TAB_BAR_CLS } from '../lib/ui';
+import { BTN_GOLD, BTN_GREEN, BTN_SILVER, folderTabCls, INPUT_CLS, PANEL_HEADER, TAB_BAR_CLS } from '../lib/ui';
 import type { AniListMedia, WatchlistEntry } from '../types/anime';
 import { AnimePoster } from './AnimePoster';
 import { FilterRandomPanel } from './FilterRandomPanel';
@@ -28,6 +29,7 @@ const FALLBACK_HERO_BACKDROP = '/src/assets/images/cinema_screening_backdrop_179
 
 interface DiscoverViewProps {
   mode: 'discover' | 'airing';
+  entries?: WatchlistEntry[];
   entryMap: Map<number, WatchlistEntry>;
   onWatchMedia: (media: AniListMedia, episode?: number) => void;
   onTrackMedia: (media: AniListMedia) => Promise<void>;
@@ -54,11 +56,13 @@ const DEFAULT_FILTERS: AnimeFilterParams = {
   sort: 'POPULARITY_DESC',
 };
 
-export function DiscoverView({ mode, entryMap, onWatchMedia, onTrackMedia, onEditEntry }: DiscoverViewProps) {
+export function DiscoverView({ mode, entries = [], entryMap, onWatchMedia, onTrackMedia, onEditEntry }: DiscoverViewProps) {
   const [sort, setSort] = useState<DiscoverTabId>('TRENDING_DESC');
   const [searchInput, setSearchInput] = useState('');
   const [activeQuery, setActiveQuery] = useState('');
   const [items, setItems] = useState<Array<AniListMedia | AniEmbedReleaseItem>>([]);
+  const [trackedAiringExtras, setTrackedAiringExtras] = useState<AniListMedia[]>([]);
+  const [myAiringOnly, setMyAiringOnly] = useState(false);
   const [selectedDay, setSelectedDay] = useState<number | 'all'>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -72,6 +76,17 @@ export function DiscoverView({ mode, entryMap, onWatchMedia, onTrackMedia, onEdi
   const [randomLoading, setRandomLoading] = useState(false);
   const [randomEmpty, setRandomEmpty] = useState(false);
 
+  const activeWatchlistIdsKey = useMemo(
+    () =>
+      entries
+        .filter((e) => e.watchStatus === 'watching' || e.watchStatus === 'plan_to_watch')
+        .map((e) => e.anilistId)
+        .slice(0, 50)
+        .sort((a, b) => a - b)
+        .join(','),
+    [entries]
+  );
+
   useEffect(() => {
     if (mode !== 'discover' || sort !== 'FILTER_RANDOM' || allTags.length > 0) return;
     let cancelled = false;
@@ -82,6 +97,23 @@ export function DiscoverView({ mode, entryMap, onWatchMedia, onTrackMedia, onEdi
       cancelled = true;
     };
   }, [allTags.length, mode, sort]);
+
+  useEffect(() => {
+    if (mode !== 'airing' || !activeWatchlistIdsKey) {
+      setTrackedAiringExtras([]);
+      return;
+    }
+    let cancelled = false;
+    const ids = activeWatchlistIdsKey.split(',').map(Number).filter(Boolean);
+    fetchAiringAnimeByIds(ids)
+      .then((list) => {
+        if (!cancelled) setTrackedAiringExtras(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWatchlistIdsKey, mode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -140,11 +172,74 @@ export function DiscoverView({ mode, entryMap, onWatchMedia, onTrackMedia, onEdi
     return 'latestEpisode' in media && media.latestEpisode > 0 ? media.latestEpisode : 1;
   }, []);
 
+  const mergedAiringItems = useMemo(() => {
+    if (mode !== 'airing' || activeQuery) return items;
+    const byId = new Map<number, AniListMedia>();
+    for (const m of items) byId.set(m.id, m);
+    for (const extra of trackedAiringExtras) {
+      if (!byId.has(extra.id)) byId.set(extra.id, extra);
+    }
+    return Array.from(byId.values());
+  }, [activeQuery, items, mode, trackedAiringExtras]);
+
+  const trackedAiringItems = useMemo(
+    () => mergedAiringItems.filter((m) => entryMap.has(m.id)),
+    [entryMap, mergedAiringItems]
+  );
+
+  const watchlistAlerts = useMemo(() => {
+    if (mode !== 'airing' || activeQuery) return [];
+    const nowSec = Math.floor(Date.now() / 1000);
+    const alerts: Array<{
+      media: AniListMedia;
+      tracked: WatchlistEntry;
+      kind: 'ready' | 'soon';
+      targetEp: number;
+      airingAt: number;
+    }> = [];
+
+    for (const media of trackedAiringItems) {
+      const tracked = entryMap.get(media.id);
+      if (!tracked || (tracked.watchStatus !== 'watching' && tracked.watchStatus !== 'plan_to_watch')) continue;
+      const maxAired = getMaxAiredEpisode(media);
+      const airingAt = media.nextAiringEpisode?.airingAt || 0;
+      const hoursLeft = airingAt > nowSec ? (airingAt - nowSec) / 3600 : Infinity;
+
+      if (maxAired > tracked.currentEpisode) {
+        alerts.push({
+          media,
+          tracked,
+          kind: 'ready',
+          targetEp: tracked.currentEpisode + 1,
+          airingAt,
+        });
+      } else if (hoursLeft > 0 && hoursLeft <= 24) {
+        alerts.push({
+          media,
+          tracked,
+          kind: 'soon',
+          targetEp: media.nextAiringEpisode?.episode || Math.max(1, tracked.currentEpisode + 1),
+          airingAt,
+        });
+      }
+    }
+
+    return alerts.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === 'ready' ? -1 : 1;
+      return (a.airingAt || 0) - (b.airingAt || 0);
+    });
+  }, [activeQuery, entryMap, mode, trackedAiringItems]);
+
+  const displayedAiringItems = useMemo(
+    () => (myAiringOnly ? trackedAiringItems : mergedAiringItems),
+    [mergedAiringItems, myAiringOnly, trackedAiringItems]
+  );
+
   const airingSchedule = useMemo(() => {
     if (mode !== 'airing' || activeQuery) return [];
     const todayIdx = new Date().getDay();
     const buckets = new Map<number, AniListMedia[]>(Array.from({ length: 7 }, (_, i) => [(todayIdx + i) % 7, []]));
-    for (const item of items) {
+    for (const item of displayedAiringItems) {
       const airingAt = item.nextAiringEpisode?.airingAt || 0;
       if (airingAt) buckets.get(new Date(airingAt * 1000).getDay())?.push(item);
     }
@@ -154,9 +249,14 @@ export function DiscoverView({ mode, entryMap, onWatchMedia, onTrackMedia, onEdi
       dayIdx,
       label: offset === 0 ? `Today (${full[dayIdx]})` : offset === 1 ? `Tomorrow (${full[dayIdx]})` : full[dayIdx],
       tabLabel: offset === 0 ? 'Today' : short[dayIdx],
-      items: [...list].sort((a, b) => (a.nextAiringEpisode?.airingAt || 0) - (b.nextAiringEpisode?.airingAt || 0)),
+      items: [...list].sort((a, b) => {
+        const aTracked = entryMap.has(a.id) ? 0 : 1;
+        const bTracked = entryMap.has(b.id) ? 0 : 1;
+        if (aTracked !== bTracked) return aTracked - bTracked;
+        return (a.nextAiringEpisode?.airingAt || 0) - (b.nextAiringEpisode?.airingAt || 0);
+      }),
     }));
-  }, [activeQuery, items, mode]);
+  }, [activeQuery, displayedAiringItems, entryMap, mode]);
 
   const visibleAiringGroups = useMemo(
     () => (selectedDay === 'all' ? airingSchedule.filter((g) => g.items.length > 0) : airingSchedule.filter((g) => g.dayIdx === selectedDay)),
@@ -313,16 +413,76 @@ export function DiscoverView({ mode, entryMap, onWatchMedia, onTrackMedia, onEdi
         </div>
       )}
 
+      {mode === 'airing' && !activeQuery && !loading && watchlistAlerts.length > 0 && (
+        <section className="border border-[#79AC30] dark:border-[#5D8C22] bg-[#F3FAE6] dark:bg-[#172510]">
+          <div className="bg-[linear-gradient(180deg,#E8F3D4_0%,#D0E6A8_100%)] dark:bg-[linear-gradient(180deg,#2C4716_0%,#1F3310_100%)] px-3.5 py-1.5 border-b border-[#8DBA47] dark:border-[#496F1C] flex items-center justify-between">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1D3B06] dark:text-[#ECFCCB]">
+              <Bell className="w-3.5 h-3.5" />
+              Watchlist Airing Alerts ({watchlistAlerts.length})
+            </span>
+          </div>
+          <div className="p-2.5 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+            {watchlistAlerts.slice(0, 9).map(({ media, tracked, kind, targetEp, airingAt }) => {
+              const title = getDisplayTitle(media);
+              return (
+                <div
+                  key={media.id}
+                  className="bg-white dark:bg-[#0F1722] border border-[#B2D18A] dark:border-[#3A5A20] p-2 flex items-center justify-between gap-2.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] truncate">{title}</p>
+                    <p className="text-[11px] tabular-nums mt-0.5">
+                      {kind === 'ready' ? (
+                        <span className="font-bold text-[#1F6B2E] dark:text-emerald-400">
+                          Ep {targetEp} aired · unwatched
+                        </span>
+                      ) : (
+                        <span className="font-bold text-[#B45309] dark:text-amber-400">
+                          Ep {targetEp} airs in {formatAiringCountdown(airingAt)}
+                        </span>
+                      )}
+                      <span className="text-[#5D738A] dark:text-[#93ADC7]"> · Logged {tracked.currentEpisode}</span>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onWatchMedia(media, kind === 'ready' ? targetEp : Math.max(1, tracked.currentEpisode || 1))}
+                    className={`px-2.5 py-1 text-[11px] font-bold shrink-0 ${kind === 'ready' ? BTN_GOLD : BTN_SILVER}`}
+                  >
+                    {kind === 'ready' ? `Watch Ep ${targetEp}` : 'Open'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {mode === 'airing' && !activeQuery && !loading && (
-        <div className={TAB_BAR_CLS}>
-          <button type="button" onClick={() => setSelectedDay('all')} className={folderTabCls(selectedDay === 'all')}>
-            All Days ({items.length})
-          </button>
-          {airingSchedule.map((g) => (
-            <button key={g.dayIdx} type="button" onClick={() => setSelectedDay(g.dayIdx)} className={folderTabCls(selectedDay === g.dayIdx)}>
-              {g.tabLabel} ({g.items.length})
+        <div className={`${TAB_BAR_CLS} flex-wrap justify-between gap-2`}>
+          <div className="flex flex-wrap items-end gap-1">
+            <button type="button" onClick={() => setSelectedDay('all')} className={folderTabCls(selectedDay === 'all')}>
+              All Days ({displayedAiringItems.length})
             </button>
-          ))}
+            {airingSchedule.map((g) => (
+              <button key={g.dayIdx} type="button" onClick={() => setSelectedDay(g.dayIdx)} className={folderTabCls(selectedDay === g.dayIdx)}>
+                {g.tabLabel} ({g.items.length})
+              </button>
+            ))}
+          </div>
+          {trackedAiringItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setMyAiringOnly((v) => !v)}
+              className={`mb-1 px-2.5 py-1 text-xs font-bold border rounded-xs whitespace-nowrap ${
+                myAiringOnly
+                  ? 'bg-[#E8F3D4] dark:bg-[#1E2E14] border-[#79AC30] dark:border-[#5D8C22] text-[#1D3B06] dark:text-[#D9F99D]'
+                  : BTN_SILVER
+              }`}
+            >
+              My Airing Only ({trackedAiringItems.length})
+            </button>
+          )}
         </div>
       )}
 
@@ -449,15 +609,26 @@ export function DiscoverView({ mode, entryMap, onWatchMedia, onTrackMedia, onEdi
                     return (
                       <div
                         key={media.id}
-                        className="bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#B8C9DA] dark:border-[#2B435F] p-2 flex items-center gap-2.5 hover:border-[#4982B8] dark:hover:border-[#5D9AD4] transition-colors"
+                        className={`p-2 flex items-center gap-2.5 transition-colors ${
+                          tracked
+                            ? 'bg-[#F3FAE6] dark:bg-[#172510] border border-[#79AC30] dark:border-[#5D8C22]'
+                            : 'bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#B8C9DA] dark:border-[#2B435F] hover:border-[#4982B8] dark:hover:border-[#5D9AD4]'
+                        }`}
                       >
                         <button type="button" onClick={() => onWatchMedia(media, nextEp)} className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0">
                           <AnimePoster src={media.coverImage.large || media.coverImage.extraLarge || ''} alt={title} className="w-10 h-14" />
                         </button>
                         <div className="min-w-0 flex-1">
-                          <button type="button" onClick={() => onWatchMedia(media, nextEp)} className="text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] hover:underline truncate block w-full text-left">
-                            {title}
-                          </button>
+                          <div className="flex items-center gap-1.5">
+                            <button type="button" onClick={() => onWatchMedia(media, nextEp)} className="text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] hover:underline truncate text-left flex-1">
+                              {title}
+                            </button>
+                            {tracked && (
+                              <span className="px-1 py-0.5 text-[9px] font-bold bg-[#E8F3D4] dark:bg-[#1E2E14] border border-[#79AC30] dark:border-[#5D8C22] text-[#1D3B06] dark:text-[#D9F99D] rounded-xs shrink-0">
+                                In List
+                              </span>
+                            )}
+                          </div>
                           <div className="mt-0.5 text-[11px] text-[#4C5F73] dark:text-[#93ADC7] flex flex-wrap items-center gap-x-1.5">
                             {media.nextAiringEpisode && (
                               <span className="font-bold text-[#1F6B2E] dark:text-emerald-400 tabular-nums">Ep {media.nextAiringEpisode.episode}</span>

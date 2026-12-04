@@ -5,6 +5,7 @@ import type {
   NavTab,
   TheaterSession,
   UserPreferences,
+  VideoQuality,
   WatchStatus,
   WatchlistEntry,
 } from '../types/anime';
@@ -68,6 +69,29 @@ export function resolveStatusForEpisode(currentStatus: WatchStatus, episode: num
   return currentStatus;
 }
 
+const VALID_QUALITIES: VideoQuality[] = ['auto', '1080p', '720p', '480p'];
+
+export function sanitizeCollections(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim().slice(0, 40);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+export function sanitizeQuality(raw: unknown): VideoQuality {
+  return VALID_QUALITIES.includes(raw as VideoQuality) ? (raw as VideoQuality) : 'auto';
+}
+
 export function sanitizeWatchlistEntry(entry: WatchlistEntry, ownerId: string): WatchlistEntry {
   const watchStatus: WatchStatus = VALID_STATUSES.includes(entry.watchStatus) ? entry.watchStatus : 'watching';
   const totalEpisodes = clampInt(entry.totalEpisodes, 0, 5000);
@@ -92,6 +116,7 @@ export function sanitizeWatchlistEntry(entry: WatchlistEntry, ownerId: string): 
       .filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
       .slice(0, 10)
       .map((g) => g.trim().slice(0, 60)),
+    collections: sanitizeCollections(entry.collections),
     nextAiringEpisode: clampInt(entry.nextAiringEpisode, 0, 5000),
     nextAiringAt: clampInt(entry.nextAiringAt, 0, 9999999999),
     resumeEpisode: clampInt(entry.resumeEpisode ?? 0, 0, 5000),
@@ -158,6 +183,10 @@ export function loadLocalPreferences(): UserPreferences {
     preferredLang: parsed.preferredLang === 'dub' ? 'dub' : 'sub',
     autoplay: typeof parsed.autoplay === 'boolean' ? parsed.autoplay : true,
     malUsername: typeof parsed.malUsername === 'string' ? parsed.malUsername.slice(0, 64) : '',
+    preferredQuality: sanitizeQuality(parsed.preferredQuality),
+    autoCleanOffline: Boolean(parsed.autoCleanOffline),
+    autoPreloadNext: Boolean(parsed.autoPreloadNext),
+    autoSkipIntro: Boolean(parsed.autoSkipIntro),
   };
 }
 

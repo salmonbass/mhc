@@ -33,13 +33,21 @@ service cloud.firestore {
 
     function isValidUserPreferences(data, userId) {
       return data.keys().hasAll(['uid', 'preferredLang', 'autoplay', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'preferredLang', 'autoplay', 'malUsername', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'preferredLang', 'autoplay', 'malUsername',
+          'preferredQuality', 'autoCleanOffline', 'autoPreloadNext', 'autoSkipIntro',
+          'createdAt', 'updatedAt'
+        ])
         && data.uid is string
         && data.uid == userId
         && data.uid == request.auth.uid
         && data.preferredLang in ['sub', 'dub']
         && data.autoplay is bool
         && (!('malUsername' in data) || (data.malUsername is string && data.malUsername.size() <= 64 && data.malUsername.matches('^[a-zA-Z0-9_\\-]*$')))
+        && (!('preferredQuality' in data) || data.preferredQuality in ['auto', '1080p', '720p', '480p'])
+        && (!('autoCleanOffline' in data) || data.autoCleanOffline is bool)
+        && (!('autoPreloadNext' in data) || data.autoPreloadNext is bool)
+        && (!('autoSkipIntro' in data) || data.autoSkipIntro is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -54,7 +62,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'anilistId', 'malId', 'title', 'titleRomaji', 'coverImage', 'bannerImage',
           'format', 'releaseStatus', 'watchStatus', 'currentEpisode', 'totalEpisodes',
-          'rating', 'preferredLang', 'notes', 'genres', 'nextAiringEpisode',
+          'rating', 'preferredLang', 'notes', 'genres', 'collections', 'nextAiringEpisode',
           'nextAiringAt', 'resumeEpisode', 'resumeSeconds', 'resumeDuration',
           'createdAt', 'updatedAt'
         ])
@@ -78,6 +86,10 @@ service cloud.firestore {
         && data.notes is string && data.notes.size() <= 1000
         && data.genres is list && data.genres.size() <= 10
         && (data.genres.size() == 0 || (data.genres[0] is string && data.genres[0].size() <= 60))
+        && (!('collections' in data) || (
+          data.collections is list && data.collections.size() <= 10
+          && (data.collections.size() == 0 || (data.collections[0] is string && data.collections[0].size() >= 1 && data.collections[0].size() <= 40))
+        ))
         && data.nextAiringEpisode is int && data.nextAiringEpisode >= 0 && data.nextAiringEpisode <= 5000
         && data.nextAiringAt is int && data.nextAiringAt >= 0
         && (!('resumeEpisode' in data) || (data.resumeEpisode is int && data.resumeEpisode >= 0 && data.resumeEpisode <= 5000))
@@ -103,7 +115,11 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['preferredLang', 'autoplay', 'malUsername', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'preferredLang', 'autoplay', 'malUsername',
+          'preferredQuality', 'autoCleanOffline', 'autoPreloadNext', 'autoSkipIntro',
+          'updatedAt'
+        ]);
 
       allow delete: if false;
 
@@ -135,9 +151,12 @@ service cloud.firestore {
               'resumeEpisode', 'resumeSeconds', 'resumeDuration', 'updatedAt'
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly([
+              'collections', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
               'watchStatus', 'currentEpisode', 'totalEpisodes', 'rating',
               'preferredLang', 'notes', 'title', 'titleRomaji', 'coverImage',
-              'bannerImage', 'format', 'releaseStatus', 'genres', 'malId',
+              'bannerImage', 'format', 'releaseStatus', 'genres', 'collections', 'malId',
               'nextAiringEpisode', 'nextAiringAt', 'resumeEpisode',
               'resumeSeconds', 'resumeDuration', 'updatedAt'
             ])

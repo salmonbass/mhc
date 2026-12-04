@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { LayoutGrid, LayoutList, Link2, Play, Plus, RefreshCw, Rows3, SlidersHorizontal, Tv } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { LayoutGrid, LayoutList, Link2, Play, Plus, RefreshCw, Rows3, Shuffle, SlidersHorizontal, Tv, X } from 'lucide-react';
 import { formatAiringCountdown, parseAnimeReference } from '../lib/anilist';
 import {
   formatTimestamp,
@@ -50,6 +50,7 @@ function WatchlistRow({
   onWatch,
   onStepEpisode,
   onEdit,
+  onSelectCollection,
 }: {
   item: WatchlistEntry;
   idx: number;
@@ -57,6 +58,7 @@ function WatchlistRow({
   onWatch: (entry: WatchlistEntry, ep: number) => void;
   onStepEpisode: (anilistId: number, nextEpisode: number) => Promise<void>;
   onEdit: (entry: WatchlistEntry) => void;
+  onSelectCollection: (tag: string) => void;
 }) {
   const nextEpisode = getNextEpisodeForEntry(item);
   const progressPct =
@@ -150,7 +152,21 @@ function WatchlistRow({
                 </>
               )}
             </div>
-            {item.notes && <p className="mt-1 text-[11px] text-[#556B82] dark:text-[#8FA8C2] line-clamp-1">{item.notes}</p>}
+            {(item.notes || (item.collections && item.collections.length > 0)) && (
+              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                {item.collections?.map((col) => (
+                  <button
+                    key={col}
+                    type="button"
+                    onClick={() => onSelectCollection(col)}
+                    className="px-1.5 py-0.5 text-[10px] font-bold bg-[#EEF4FA] dark:bg-[#19283B] border border-[#B8C9DA] dark:border-[#34506E] text-[#1E4770] dark:text-[#7CC4FA] rounded-xs hover:border-[#4982B8]"
+                  >
+                    {col}
+                  </button>
+                ))}
+                {item.notes && <span className="text-[11px] text-[#556B82] dark:text-[#8FA8C2] line-clamp-1">{item.notes}</span>}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -262,9 +278,16 @@ export function WatchlistView({
   const [filter, setFilter] = useState<FilterTab>('all');
   const [sortBy, setSortBy] = useState<SortOption>('updated');
   const [genreFilter, setGenreFilter] = useState('');
+  const [collectionFilter, setCollectionFilter] = useState('');
   const [quickInput, setQuickInput] = useState('');
   const [quickAdding, setQuickAdding] = useState(false);
   const [quickError, setQuickError] = useState<string | null>(null);
+  const [rouletteOpen, setRouletteOpen] = useState(false);
+  const [roulettePoolMode, setRoulettePoolMode] = useState<'plan_to_watch' | 'ptw_hold' | 'active'>('plan_to_watch');
+  const [rouletteShelf, setRouletteShelf] = useState('');
+  const [rouletteGenre, setRouletteGenre] = useState('');
+  const [rouletteLength, setRouletteLength] = useState<'any' | 'short' | 'standard'>('any');
+  const [pickedId, setPickedId] = useState<number | null>(null);
   const [layout, setLayout] = useState<ListLayout>(() => {
     try {
       const saved = localStorage.getItem('mhc_watchlist_layout');
@@ -292,7 +315,7 @@ export function WatchlistView({
     return hr < 12 ? 'Good Morning' : hr < 17 ? 'Good Afternoon' : 'Good Evening';
   }, []);
 
-  const { stats, countsByStatus, topGenres } = useMemo(() => {
+  const { stats, countsByStatus, topGenres, collectionShelves } = useMemo(() => {
     let watching = 0;
     let completed = 0;
     let totalEpisodesWatched = 0;
@@ -300,6 +323,7 @@ export function WatchlistView({
     let ratedCount = 0;
     const counts: Record<FilterTab, number> = { all: entries.length, watching: 0, plan_to_watch: 0, completed: 0, on_hold: 0, dropped: 0 };
     const genreFreq = new Map<string, number>();
+    const shelfFreq = new Map<string, number>();
 
     for (const item of entries) {
       counts[item.watchStatus] += 1;
@@ -311,12 +335,14 @@ export function WatchlistView({
         ratedCount += 1;
       }
       for (const g of item.genres) genreFreq.set(g, (genreFreq.get(g) || 0) + 1);
+      for (const c of item.collections || []) shelfFreq.set(c, (shelfFreq.get(c) || 0) + 1);
     }
 
     return {
       stats: { watching, completed, totalEpisodesWatched, meanScore: ratedCount > 0 ? (ratedSum / ratedCount).toFixed(1) : '—' },
       countsByStatus: counts,
       topGenres: Array.from(genreFreq.entries()).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([g]) => g),
+      collectionShelves: Array.from(shelfFreq.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
     };
   }, [entries]);
 
@@ -325,7 +351,15 @@ export function WatchlistView({
     const list = entries.filter((item) => {
       if (filter !== 'all' && item.watchStatus !== filter) return false;
       if (genreFilter && !item.genres.includes(genreFilter)) return false;
-      if (q && !`${item.title} ${item.titleRomaji} ${item.genres.join(' ')} ${item.anilistId}`.toLowerCase().includes(q)) return false;
+      if (collectionFilter && !(item.collections || []).includes(collectionFilter)) return false;
+      if (
+        q &&
+        !`${item.title} ${item.titleRomaji} ${item.genres.join(' ')} ${(item.collections || []).join(' ')} ${item.anilistId}`
+          .toLowerCase()
+          .includes(q)
+      ) {
+        return false;
+      }
       return true;
     });
     return list.sort((a, b) =>
@@ -337,7 +371,46 @@ export function WatchlistView({
         ? b.currentEpisode - a.currentEpisode
         : b.updatedAtMs - a.updatedAtMs
     );
-  }, [entries, filter, genreFilter, searchQuery, sortBy]);
+  }, [collectionFilter, entries, filter, genreFilter, searchQuery, sortBy]);
+
+  const rouletteCandidates = useMemo(() => {
+    return entries.filter((item) => {
+      if (roulettePoolMode === 'plan_to_watch' && item.watchStatus !== 'plan_to_watch') return false;
+      if (roulettePoolMode === 'ptw_hold' && item.watchStatus !== 'plan_to_watch' && item.watchStatus !== 'on_hold') return false;
+      if (roulettePoolMode === 'active' && item.watchStatus !== 'watching' && item.watchStatus !== 'plan_to_watch') return false;
+      if (rouletteShelf && !(item.collections || []).includes(rouletteShelf)) return false;
+      if (rouletteGenre && !item.genres.includes(rouletteGenre)) return false;
+      if (rouletteLength === 'short' && !(item.totalEpisodes > 0 && item.totalEpisodes <= 13)) return false;
+      if (rouletteLength === 'standard' && !(item.totalEpisodes >= 14 && item.totalEpisodes <= 26)) return false;
+      return true;
+    });
+  }, [entries, rouletteGenre, rouletteLength, roulettePoolMode, rouletteShelf]);
+
+  const spinRoulette = (pool = rouletteCandidates, avoidId = pickedId) => {
+    if (pool.length === 0) {
+      setPickedId(null);
+      return;
+    }
+    const choices = avoidId !== null && pool.length > 1 ? pool.filter((item) => item.anilistId !== avoidId) : pool;
+    const picked = choices[Math.floor(Math.random() * choices.length)] || pool[0];
+    setPickedId(picked ? picked.anilistId : null);
+  };
+
+  useEffect(() => {
+    if (!rouletteOpen) return;
+    if (rouletteCandidates.length === 0) {
+      if (pickedId !== null) setPickedId(null);
+      return;
+    }
+    if (!rouletteCandidates.some((item) => item.anilistId === pickedId)) {
+      spinRoulette(rouletteCandidates, null);
+    }
+  }, [pickedId, rouletteCandidates, rouletteOpen]);
+
+  const pickedEntry = useMemo(
+    () => (pickedId !== null ? rouletteCandidates.find((item) => item.anilistId === pickedId) || null : null),
+    [pickedId, rouletteCandidates]
+  );
 
   const handleQuickAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -395,6 +468,23 @@ export function WatchlistView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 pb-1.5 shrink-0">
+            {entries.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!rouletteOpen) {
+                    setRouletteOpen(true);
+                    spinRoulette(rouletteCandidates, null);
+                  } else {
+                    setRouletteOpen(false);
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold ${rouletteOpen ? BTN_GOLD : BTN_SILVER} whitespace-nowrap`}
+              >
+                <Shuffle className="w-3.5 h-3.5 text-[#1F6B2E] dark:text-emerald-400" />
+                Tonight&apos;s Watch
+              </button>
+            )}
             <button type="button" onClick={onGoTheater} className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold ${BTN_SILVER} whitespace-nowrap`}>
               <Tv className="w-3.5 h-3.5 text-[#2B70B3] dark:text-[#7CC4FA]" />
               Open Theater
@@ -480,6 +570,15 @@ export function WatchlistView({
                 Genre: {genreFilter} ×
               </button>
             )}
+            {collectionFilter && (
+              <button
+                type="button"
+                onClick={() => setCollectionFilter('')}
+                className="px-2 py-1 text-[11px] font-bold bg-[#FFF7E0] dark:bg-[#2A2008] border border-[#D4911E] text-[#2F1D00] dark:text-[#FFE27D]"
+              >
+                Shelf: {collectionFilter} ×
+              </button>
+            )}
           </div>
 
           <form onSubmit={handleQuickAdd} className="flex items-center gap-1.5">
@@ -506,6 +605,201 @@ export function WatchlistView({
           <p className="text-xs text-[#B91C1C] dark:text-rose-400 font-medium" role="alert">
             {quickError}
           </p>
+        )}
+
+        {collectionShelves.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#C6D7E8] dark:border-[#2E4866] px-3 py-1.5">
+            <span className="text-[11px] font-bold text-[#355A82] dark:text-[#93ADC7] mr-1">Collections:</span>
+            <button
+              type="button"
+              onClick={() => setCollectionFilter('')}
+              className={`px-2 py-0.5 text-[11px] font-bold border rounded-xs ${
+                !collectionFilter
+                  ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] border-[#B5720C]'
+                  : 'bg-white dark:bg-[#0F1722] text-[#355A82] dark:text-[#93ADC7] border-[#9FB4C9] dark:border-[#2E4866]'
+              }`}
+            >
+              All Shelves
+            </button>
+            {collectionShelves.map(([shelf, count]) => (
+              <button
+                key={shelf}
+                type="button"
+                onClick={() => setCollectionFilter((cur) => (cur === shelf ? '' : shelf))}
+                className={`px-2 py-0.5 text-[11px] font-bold border rounded-xs ${
+                  collectionFilter === shelf
+                    ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] border-[#B5720C]'
+                    : 'bg-white dark:bg-[#0F1722] text-[#004C99] dark:text-[#7CC4FA] border-[#9FB4C9] dark:border-[#2E4866] hover:border-[#4982B8]'
+                }`}
+              >
+                {shelf} <span className="opacity-75 tabular-nums">({count})</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {rouletteOpen && (
+          <section className="border border-[#79AC30] dark:border-[#5D8C22] bg-[#F7FAFC] dark:bg-[#131E2C]">
+            <div className={`${PANEL_HEADER} px-4 py-2 flex items-center justify-between gap-2`}>
+              <div className="flex items-center gap-2 min-w-0">
+                <Shuffle className="w-3.5 h-3.5 text-[#FFE27D] shrink-0" />
+                <h2 className="text-sm font-bold truncate">Pick Tonight&apos;s Watch</h2>
+                <span className="text-[11px] text-[#DCE7F2] dark:text-[#93ADC7] tabular-nums whitespace-nowrap">
+                  ({rouletteCandidates.length} {rouletteCandidates.length === 1 ? 'match' : 'matches'})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRouletteOpen(false)}
+                aria-label="Close Tonight's Watch picker"
+                className="text-[#DCE7F2] hover:text-white p-0.5"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 space-y-3 bg-white dark:bg-[#0F1722]">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <select
+                  value={roulettePoolMode}
+                  onChange={(e) => setRoulettePoolMode(e.target.value as 'plan_to_watch' | 'ptw_hold' | 'active')}
+                  aria-label="Watchlist status pool"
+                  className={`${INPUT_CLS} px-2.5 py-1 text-xs font-bold`}
+                >
+                  <option value="plan_to_watch">Plan to Watch ({countsByStatus.plan_to_watch})</option>
+                  <option value="ptw_hold">
+                    Plan to Watch + On Hold ({countsByStatus.plan_to_watch + countsByStatus.on_hold})
+                  </option>
+                  <option value="active">
+                    Watching + Plan to Watch ({countsByStatus.watching + countsByStatus.plan_to_watch})
+                  </option>
+                </select>
+
+                {collectionShelves.length > 0 && (
+                  <select
+                    value={rouletteShelf}
+                    onChange={(e) => setRouletteShelf(e.target.value)}
+                    aria-label="Filter pick by collection shelf"
+                    className={`${INPUT_CLS} px-2.5 py-1 text-xs`}
+                  >
+                    <option value="">Any Shelf</option>
+                    {collectionShelves.map(([shelf, count]) => (
+                      <option key={shelf} value={shelf}>
+                        {shelf} ({count})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {topGenres.length > 0 && (
+                  <select
+                    value={rouletteGenre}
+                    onChange={(e) => setRouletteGenre(e.target.value)}
+                    aria-label="Filter pick by genre"
+                    className={`${INPUT_CLS} px-2.5 py-1 text-xs`}
+                  >
+                    <option value="">Any Genre</option>
+                    {topGenres.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <select
+                  value={rouletteLength}
+                  onChange={(e) => setRouletteLength(e.target.value as 'any' | 'short' | 'standard')}
+                  aria-label="Filter pick by episode length"
+                  className={`${INPUT_CLS} px-2.5 py-1 text-xs`}
+                >
+                  <option value="any">Any Length</option>
+                  <option value="short">Short (1–13 eps)</option>
+                  <option value="standard">Standard (14–26 eps)</option>
+                </select>
+              </div>
+
+              {pickedEntry ? (
+                <div className="border border-[#B8C9DA] dark:border-[#2E4866] bg-[#F4F8FC] dark:bg-[#131E2C] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start sm:items-center gap-3 min-w-0">
+                    <div className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0">
+                      <AnimePoster src={pickedEntry.coverImage} alt={pickedEntry.title} className="w-12 h-17" />
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onEdit(pickedEntry)}
+                          className="text-sm font-bold text-[#004C99] dark:text-[#7CC4FA] hover:underline text-left truncate max-w-md"
+                        >
+                          {pickedEntry.title}
+                        </button>
+                        <span className="px-1.5 py-0.5 text-[10px] font-bold bg-[#E8F3D4] dark:bg-[#1E2E14] border border-[#79AC30] dark:border-[#5D8C22] text-[#1D3B06] dark:text-[#D9F99D] rounded-xs">
+                          {WATCH_STATUS_LABELS[pickedEntry.watchStatus]}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#42586E] dark:text-[#9FB6CE] tabular-nums">
+                        {pickedEntry.format || 'TV'}
+                        {pickedEntry.totalEpisodes > 0 ? ` · ${pickedEntry.totalEpisodes} eps` : ''}
+                        {pickedEntry.rating > 0 ? ` · Rated ${pickedEntry.rating}/10` : ''}
+                        {pickedEntry.genres.length > 0 ? ` · ${pickedEntry.genres.slice(0, 3).join(', ')}` : ''}
+                      </p>
+                      {pickedEntry.collections && pickedEntry.collections.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          {pickedEntry.collections.map((col) => (
+                            <span
+                              key={col}
+                              className="px-1.5 py-0.5 text-[10px] font-bold bg-white dark:bg-[#0F1722] border border-[#B8C9DA] dark:border-[#34506E] text-[#1E4770] dark:text-[#7CC4FA] rounded-xs"
+                            >
+                              {col}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onWatch(pickedEntry, getNextEpisodeForEntry(pickedEntry))}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold tabular-nums ${BTN_GOLD}`}
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      Watch Ep {getNextEpisodeForEntry(pickedEntry)}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => spinRoulette(rouletteCandidates, pickedEntry.anilistId)}
+                      disabled={rouletteCandidates.length <= 1}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold disabled:opacity-45 ${BTN_GREEN}`}
+                    >
+                      <Shuffle className="w-3.5 h-3.5" />
+                      Pick Another
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="border border-[#D7E1EC] dark:border-[#213347] bg-[#F4F8FC] dark:bg-[#131E2C] p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <p className="text-[#4C5F73] dark:text-[#93ADC7]">
+                    No saved entries match those filters right now. Try expanding the status pool or clearing shelf/genre filters.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRoulettePoolMode('active');
+                      setRouletteShelf('');
+                      setRouletteGenre('');
+                      setRouletteLength('any');
+                    }}
+                    className={`px-3 py-1 text-xs font-bold ${BTN_SILVER}`}
+                  >
+                    Reset Filters
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
         )}
       </section>
 
@@ -611,6 +905,7 @@ export function WatchlistView({
                   onWatch={onWatch}
                   onStepEpisode={onStepEpisode}
                   onEdit={onEdit}
+                  onSelectCollection={(col) => setCollectionFilter((cur) => (cur === col ? '' : col))}
                 />
               ))}
             </div>
@@ -627,6 +922,7 @@ export function WatchlistView({
               onClick={() => {
                 setFilter('all');
                 setGenreFilter('');
+                setCollectionFilter('');
                 onSearchQueryChange('');
               }}
               className="text-[11px] font-bold text-[#004C99] dark:text-[#7CC4FA] underline"

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AudioTrack } from '../types/anime';
+import type { AudioTrack, StreamChapter, VideoQuality } from '../types/anime';
 import { TsToMp4Builder } from './mp4Muxer';
 
 export interface OfflineEpisodeMeta {
@@ -17,6 +17,7 @@ export interface OfflineEpisodeMeta {
   byteSize: number;
   subtitleVtt?: string;
   subtitleLabel?: string;
+  chapters?: StreamChapter[];
   downloadedAtMs: number;
 }
 
@@ -32,15 +33,31 @@ export interface OfflineDownloadTask {
   bytesDownloaded: number;
 }
 
-interface StreamSourcesResponse {
+export interface OfflineQueueItem {
+  key: string;
+  anilistId: number;
+  episode: number;
+  lang: AudioTrack;
+  server?: string;
+  quality?: VideoQuality;
+  title: string;
+  coverImage: string;
+  bannerImage: string;
+  totalEpisodes: number;
+}
+
+export interface StreamSourcesResponse {
   available?: boolean;
   provider: string;
   lang: AudioTrack;
   quality: string;
+  availableQualities?: string[];
   durationSeconds: number;
   segmentCount: number;
+  hlsUrl?: string;
+  chapters?: StreamChapter[];
   segments: Array<{ token: string; duration: number }>;
-  subtitle?: { token: string; label: string; lang: string; format: 'vtt' | 'srt' } | null;
+  subtitle?: { token: string; url?: string; label: string; lang: string; format: 'vtt' | 'srt' } | null;
   error?: string;
 }
 
@@ -53,6 +70,8 @@ const OFFLINE_EVENT = 'mhc-offline-library-change';
 
 const activeDownloads = new Map<string, OfflineDownloadTask>();
 const abortControllers = new Map<string, AbortController>();
+const pendingQueue: OfflineQueueItem[] = [];
+let queueRunning = false;
 let lastDownloadError: { key: string; message: string } | null = null;
 
 export function makeOfflineEpisodeKey(anilistId: number, episode: number, lang: AudioTrack): string {
@@ -63,6 +82,18 @@ export function formatByteSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   return `${(bytes / (1024 * 1024)).toFixed(bytes >= 100 * 1024 * 1024 ? 0 : 1)} MB`;
+}
+
+export function isWifiFriendlyForPreload(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  if (navigator.onLine === false) return false;
+  const nav = navigator as Navigator & {
+    connection?: { saveData?: boolean; type?: string; effectiveType?: string };
+  };
+  const conn = nav.connection;
+  if (conn?.saveData) return false;
+  if (conn?.type === 'cellular' || conn?.type === 'none') return false;
+  return true;
 }
 
 function emitOfflineChange(): void {
@@ -168,6 +199,14 @@ export async function deleteOfflineEpisode(key: string): Promise<void> {
   emitOfflineChange();
 }
 
+export async function deleteOfflineEpisodeForShow(anilistId: number, episode: number): Promise<void> {
+  const all = await listOfflineEpisodes();
+  const matches = all.filter((ep) => ep.anilistId === anilistId && ep.episode === episode);
+  for (const item of matches) {
+    await deleteOfflineEpisode(item.key);
+  }
+}
+
 export async function clearAllOfflineEpisodes(): Promise<void> {
   const db = await openOfflineDb();
   await new Promise<void>((resolve, reject) => {
@@ -209,6 +248,30 @@ export async function exportOfflineMp4File(meta: OfflineEpisodeMeta): Promise<vo
   }
 }
 
+export async function fetchDirectStreamInfo(opts: {
+  anilistId: number;
+  episode: number;
+  lang: AudioTrack;
+  server?: string;
+  quality?: VideoQuality;
+  signal?: AbortSignal;
+}): Promise<StreamSourcesResponse> {
+  const query = new URLSearchParams({
+    id: String(opts.anilistId),
+    ep: String(opts.episode),
+    lang: opts.lang,
+    mode: 'live',
+  });
+  if (opts.server && opts.server !== 'auto') query.set('server', opts.server);
+  if (opts.quality && opts.quality !== 'auto') query.set('quality', opts.quality);
+  const res = await fetch(`/api/stream/sources?${query.toString()}`, { signal: opts.signal });
+  const json = (await res.json()) as StreamSourcesResponse;
+  if (!res.ok || !json.hlsUrl) {
+    throw new Error(json.error || `Direct stream unavailable (${res.status}).`);
+  }
+  return json;
+}
+
 async function fetchSegmentWithRetry(token: string, signal: AbortSignal): Promise<Uint8Array> {
   let attempt = 0;
   while (true) {
@@ -230,6 +293,21 @@ export function cancelOfflineDownload(key: string): void {
   if (ctrl) ctrl.abort();
   abortControllers.delete(key);
   activeDownloads.delete(key);
+  const qIdx = pendingQueue.findIndex((item) => item.key === key);
+  if (qIdx >= 0) pendingQueue.splice(qIdx, 1);
+  emitOfflineChange();
+}
+
+export function cancelOfflineQueueItem(key: string): void {
+  const qIdx = pendingQueue.findIndex((item) => item.key === key);
+  if (qIdx >= 0) {
+    pendingQueue.splice(qIdx, 1);
+    emitOfflineChange();
+  }
+}
+
+export function clearOfflineQueue(): void {
+  pendingQueue.length = 0;
   emitOfflineChange();
 }
 
@@ -243,6 +321,7 @@ export async function startOfflineEpisodeDownload(opts: {
   episode: number;
   lang: AudioTrack;
   server?: string;
+  quality?: VideoQuality;
   title: string;
   coverImage: string;
   bannerImage: string;
@@ -278,6 +357,7 @@ export async function startOfflineEpisodeDownload(opts: {
       lang: opts.lang,
     });
     if (opts.server && opts.server !== 'auto') query.set('server', opts.server);
+    if (opts.quality && opts.quality !== 'auto') query.set('quality', opts.quality);
 
     const srcRes = await fetch(`/api/stream/sources?${query.toString()}`, { signal: controller.signal });
     const srcJson = (await srcRes.json()) as StreamSourcesResponse;
@@ -361,6 +441,7 @@ export async function startOfflineEpisodeDownload(opts: {
       byteSize: blob.size,
       subtitleVtt,
       subtitleLabel,
+      chapters: Array.isArray(srcJson.chapters) ? srcJson.chapters : [],
       downloadedAtMs: Date.now(),
     };
     await saveOfflineEpisode(meta, blob);
@@ -380,15 +461,61 @@ export async function startOfflineEpisodeDownload(opts: {
   }
 }
 
+async function processDownloadQueue(): Promise<void> {
+  if (queueRunning) return;
+  queueRunning = true;
+  try {
+    while (pendingQueue.length > 0) {
+      const next = pendingQueue.shift();
+      emitOfflineChange();
+      if (!next) continue;
+      if (activeDownloads.has(next.key)) continue;
+      try {
+        await startOfflineEpisodeDownload(next);
+      } catch {
+        // Keep moving through remaining queued episodes
+      }
+    }
+  } finally {
+    queueRunning = false;
+    emitOfflineChange();
+  }
+}
+
+export async function enqueueBatchOfflineDownloads(
+  items: Array<Omit<OfflineQueueItem, 'key'>>
+): Promise<number> {
+  const existing = await listOfflineEpisodes();
+  const savedKeys = new Set(existing.map((e) => e.key));
+  let added = 0;
+
+  for (const item of items) {
+    const key = makeOfflineEpisodeKey(item.anilistId, item.episode, item.lang);
+    if (savedKeys.has(key) || activeDownloads.has(key) || pendingQueue.some((q) => q.key === key)) {
+      continue;
+    }
+    pendingQueue.push({ ...item, key });
+    added += 1;
+  }
+
+  if (added > 0) {
+    emitOfflineChange();
+    void processDownloadQueue();
+  }
+  return added;
+}
+
 export function useOfflineLibrary() {
   const [episodes, setEpisodes] = useState<OfflineEpisodeMeta[]>([]);
   const [tasks, setTasks] = useState<OfflineDownloadTask[]>(() => Array.from(activeDownloads.values()));
+  const [queue, setQueue] = useState<OfflineQueueItem[]>(() => [...pendingQueue]);
   const [downloadError, setDownloadError] = useState<{ key: string; message: string } | null>(lastDownloadError);
 
   useEffect(() => {
     let active = true;
     const refresh = () => {
       setTasks(Array.from(activeDownloads.values()).map((t) => ({ ...t })));
+      setQueue(pendingQueue.map((q) => ({ ...q })));
       setDownloadError(lastDownloadError ? { ...lastDownloadError } : null);
       void listOfflineEpisodes().then((list) => {
         if (active) setEpisodes(list);
@@ -403,5 +530,5 @@ export function useOfflineLibrary() {
     };
   }, []);
 
-  return { episodes, tasks, downloadError };
+  return { episodes, tasks, queue, downloadError };
 }

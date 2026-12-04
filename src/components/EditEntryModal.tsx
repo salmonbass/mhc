@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Play, Trash2, X } from 'lucide-react';
-import { getNextEpisodeForEntry, WATCH_STATUS_LABELS } from '../lib/storage';
+import { Film, Play, Plus, Tag, Trash2, X } from 'lucide-react';
+import { fetchAnimeById, getConnectedAnimeRelations, type ConnectedAnimeRelation } from '../lib/anilist';
+import { getNextEpisodeForEntry, sanitizeCollections, WATCH_STATUS_LABELS } from '../lib/storage';
 import { BTN_GOLD, BTN_SILVER, INPUT_CLS, MODAL_HEADER } from '../lib/ui';
 import type { AudioTrack, WatchStatus, WatchlistEntry } from '../types/anime';
 import { AnimePoster } from './AnimePoster';
@@ -11,25 +12,47 @@ interface EditEntryModalProps {
   onSave: (updated: WatchlistEntry) => Promise<void>;
   onDelete: (anilistId: number) => Promise<void>;
   onWatch: (entry: WatchlistEntry, episode: number) => void;
+  onWatchRelation?: (anilistId: number) => void;
 }
 
 const STATUS_OPTIONS: WatchStatus[] = ['watching', 'plan_to_watch', 'completed', 'on_hold', 'dropped'];
+const PRESET_COLLECTIONS = ['Favorites', 'Weekend Binge', 'Peak', 'Watch with Friends', 'Seasonal'];
 
-export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch }: EditEntryModalProps) {
+export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch, onWatchRelation }: EditEntryModalProps) {
   const [watchStatus, setWatchStatus] = useState<WatchStatus>('watching');
   const [currentEpisode, setCurrentEpisode] = useState(0);
   const [rating, setRating] = useState(0);
   const [preferredLang, setPreferredLang] = useState<AudioTrack>('sub');
   const [notes, setNotes] = useState('');
+  const [collections, setCollections] = useState<string[]>([]);
+  const [customTagInput, setCustomTagInput] = useState('');
+  const [relations, setRelations] = useState<ConnectedAnimeRelation[]>([]);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (!entry) return;
+    if (!entry) {
+      setRelations([]);
+      return;
+    }
     setWatchStatus(entry.watchStatus);
     setCurrentEpisode(entry.currentEpisode);
     setRating(entry.rating);
     setPreferredLang(entry.preferredLang);
     setNotes(entry.notes);
+    setCollections(sanitizeCollections(entry.collections));
+    setCustomTagInput('');
+
+    let cancelled = false;
+    fetchAnimeById(entry.anilistId)
+      .then((media) => {
+        if (!cancelled) setRelations(getConnectedAnimeRelations(media));
+      })
+      .catch(() => {
+        if (!cancelled) setRelations([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [entry]);
 
   useEffect(() => {
@@ -40,6 +63,23 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch }: Ed
   }, [entry, onClose]);
 
   if (!entry) return null;
+
+  const toggleCollectionTag = (label: string) => {
+    const clean = label.trim().slice(0, 40);
+    if (!clean) return;
+    setCollections((prev) => {
+      const exists = prev.some((c) => c.toLowerCase() === clean.toLowerCase());
+      if (exists) return prev.filter((c) => c.toLowerCase() !== clean.toLowerCase());
+      return sanitizeCollections([...prev, clean]);
+    });
+  };
+
+  const handleAddCustomTag = () => {
+    const clean = customTagInput.trim().slice(0, 40);
+    if (!clean) return;
+    setCollections((prev) => sanitizeCollections([...prev, clean]));
+    setCustomTagInput('');
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -56,6 +96,7 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch }: Ed
         rating: Math.max(0, Math.min(10, rating)),
         preferredLang,
         notes: notes.slice(0, 1000),
+        collections: sanitizeCollections(collections),
       });
       onClose();
     } finally {
@@ -78,13 +119,13 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch }: Ed
   return (
     <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4" onClick={onClose}>
       <div
-        className="w-full max-w-xl bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-sm overflow-hidden shadow-2xl"
+        className="w-full max-w-xl max-h-[90vh] flex flex-col bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-sm overflow-hidden shadow-2xl"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-labelledby="edit-modal-title"
       >
-        <div className={`${MODAL_HEADER} px-4 py-3 flex items-center justify-between gap-4`}>
+        <div className={`${MODAL_HEADER} px-4 py-3 flex items-center justify-between gap-4 shrink-0`}>
           <div className="flex items-center gap-3 min-w-0">
             <div className="p-0.5 bg-white dark:bg-[#162233] border border-[#3D6E9E] shrink-0">
               <AnimePoster src={entry.coverImage} alt={entry.title} className="w-10 h-14" />
@@ -117,7 +158,7 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch }: Ed
           </button>
         </div>
 
-        <form onSubmit={handleSave} className="p-5 space-y-4 bg-white dark:bg-[#0F1722] text-[#1A2430] dark:text-[#E6EEF6]">
+        <form onSubmit={handleSave} className="p-5 space-y-4 overflow-y-auto bg-white dark:bg-[#0F1722] text-[#1A2430] dark:text-[#E6EEF6]">
           <div>
             <label className="block text-xs font-bold text-[#355A82] dark:text-[#93ADC7] mb-2">Watch status</label>
             <div className="flex flex-wrap gap-1.5">
@@ -191,7 +232,7 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch }: Ed
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-[#355A82] dark:text-[#93ADC7] mb-1.5">AniEmbed audio</label>
+              <label className="block text-xs font-bold text-[#355A82] dark:text-[#93ADC7] mb-1.5">Stream audio</label>
               <div className="grid grid-cols-2 gap-1 p-1 bg-[#EEF4FA] dark:bg-[#141F2E] border border-[#9FB4C9] dark:border-[#35506E]">
                 {(['sub', 'dub'] as const).map((lang) => (
                   <button
@@ -211,13 +252,81 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch }: Ed
             </div>
           </div>
 
+          {/* Personal Collections / Shelves */}
+          <div className="space-y-2">
+            <label className="flex items-center gap-1.5 text-xs font-bold text-[#355A82] dark:text-[#93ADC7]">
+              <Tag className="w-3.5 h-3.5" />
+              Personal Collections (up to 10)
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {PRESET_COLLECTIONS.map((preset) => {
+                const active = collections.some((c) => c.toLowerCase() === preset.toLowerCase());
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => toggleCollectionTag(preset)}
+                    className={`px-2.5 py-1 text-[11px] font-bold border rounded-xs transition-colors ${
+                      active
+                        ? 'bg-[#E8F3D4] dark:bg-[#1E2E14] text-[#1D3B06] dark:text-[#D9F99D] border-[#79AC30] dark:border-[#5D8C22]'
+                        : 'bg-[#F4F8FC] dark:bg-[#131E2C] text-[#355A82] dark:text-[#93ADC7] border-[#B8C9DA] dark:border-[#2E4866] hover:border-[#4982B8]'
+                    }`}
+                  >
+                    {active ? '✓ ' : '+ '}
+                    {preset}
+                  </button>
+                );
+              })}
+              {collections
+                .filter((c) => !PRESET_COLLECTIONS.some((p) => p.toLowerCase() === c.toLowerCase()))
+                .map((custom) => (
+                  <button
+                    key={custom}
+                    type="button"
+                    onClick={() => toggleCollectionTag(custom)}
+                    className="px-2.5 py-1 text-[11px] font-bold bg-[#E8F3D4] dark:bg-[#1E2E14] text-[#1D3B06] dark:text-[#D9F99D] border border-[#79AC30] dark:border-[#5D8C22] rounded-xs"
+                  >
+                    {custom} ×
+                  </button>
+                ))}
+            </div>
+            {collections.length < 10 && (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={customTagInput}
+                  onChange={(e) => setCustomTagInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddCustomTag();
+                    }
+                  }}
+                  placeholder="Create custom shelf tag..."
+                  aria-label="Custom collection tag"
+                  className={`flex-1 px-2.5 py-1 text-xs ${INPUT_CLS}`}
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomTag}
+                  disabled={!customTagInput.trim()}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold disabled:opacity-40 ${BTN_SILVER}`}
+                >
+                  <Plus className="w-3 h-3" />
+                  Add
+                </button>
+              </div>
+            )}
+          </div>
+
           <div>
             <label htmlFor="edit-notes" className="block text-xs font-bold text-[#355A82] dark:text-[#93ADC7] mb-1.5">
               Personal notes
             </label>
             <textarea
               id="edit-notes"
-              rows={3}
+              rows={2}
               maxLength={1000}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
@@ -225,6 +334,47 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch }: Ed
               className={`w-full px-3 py-2 text-xs resize-none ${INPUT_CLS}`}
             />
           </div>
+
+          {relations.length > 0 && (
+            <div className="space-y-2 pt-2 border-t border-[#C5D5E5] dark:border-[#2A425C]">
+              <p className="flex items-center gap-1.5 text-xs font-bold text-[#355A82] dark:text-[#93ADC7]">
+                <Film className="w-3.5 h-3.5" />
+                Related Seasons &amp; Movies
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto pr-1">
+                {relations.slice(0, 6).map((rel) => {
+                  const relTitle = rel.node.title.english || rel.node.title.romaji || `Anime #${rel.node.id}`;
+                  return (
+                    <button
+                      key={rel.node.id}
+                      type="button"
+                      onClick={() => {
+                        if (onWatchRelation) {
+                          onWatchRelation(rel.node.id);
+                          onClose();
+                        }
+                      }}
+                      className="flex items-center gap-2 p-1.5 text-left bg-[#F4F8FC] dark:bg-[#131E2C] border border-[#B8C9DA] dark:border-[#2E4866] hover:border-[#4982B8]"
+                    >
+                      <AnimePoster
+                        src={rel.node.coverImage.large || rel.node.coverImage.extraLarge || ''}
+                        alt={relTitle}
+                        className="w-8 h-11 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <span className="block text-[10px] font-bold uppercase text-[#B45309] dark:text-amber-400">
+                          {rel.label}
+                        </span>
+                        <span className="block text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] truncate">
+                          {relTitle}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#C5D5E5] dark:border-[#2A425C]">
             <div className="flex items-center gap-2">
