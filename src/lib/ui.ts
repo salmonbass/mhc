@@ -22,6 +22,16 @@ export const INPUT_CLS =
 export const TAB_BAR_CLS =
   'border-b border-[#B7C8DA] dark:border-[#2E4866] bg-[#F7FAFD] dark:bg-[#131E2C] px-2 pt-2 flex flex-wrap items-end gap-1';
 
+export const SEG_GROUP =
+  'flex items-center p-0.5 bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866]';
+
+export const segBtn = (active: boolean) =>
+  `px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+    active
+      ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] border border-[#B5720C]'
+      : 'text-[#355A82] dark:text-[#93ADC7]'
+  }`;
+
 export function folderTabCls(active: boolean): string {
   return `px-3 py-1.5 text-xs font-bold border-t border-x rounded-t-xs transition-colors whitespace-nowrap ${
     active

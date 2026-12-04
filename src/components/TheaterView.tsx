@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import {
   AlertCircle,
@@ -9,10 +9,7 @@ import {
   Download,
   ExternalLink,
   FastForward,
-  Film,
   HardDrive,
-  LayoutGrid,
-  List,
   Play,
   Plus,
   RotateCcw,
@@ -28,7 +25,6 @@ import {
   fetchEpisodeGuide,
   getConnectedAnimeRelations,
   getDisplayTitle,
-  stripHtmlTags,
 } from '../lib/anilist';
 import {
   cancelOfflineDownload,
@@ -53,12 +49,11 @@ import {
   recordRecentlyWatched,
   WATCH_STATUS_LABELS,
 } from '../lib/storage';
-import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS, PANEL_HEADER } from '../lib/ui';
+import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS, SEG_GROUP, segBtn } from '../lib/ui';
 import type {
   AniEmbedCheckResult,
   AniListMedia,
   AudioTrack,
-  EpisodeFillerType,
   EpisodeGuideResponse,
   StreamChapter,
   TheaterSession,
@@ -69,6 +64,8 @@ import type {
 } from '../types/anime';
 import { AnimePoster } from './AnimePoster';
 import { ContinueWatchingView } from './ContinueWatchingView';
+import { EpisodeGuidePanel } from './EpisodeGuidePanel';
+import { TheaterSeriesInfo } from './TheaterSeriesInfo';
 
 interface TheaterViewProps {
   session: TheaterSession | null;
@@ -98,39 +95,12 @@ interface TheaterViewProps {
   backLabel?: string;
 }
 
-const SEG_GROUP = 'flex items-center p-0.5 bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866]';
-const segBtn = (active: boolean) =>
-  `px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-    active
-      ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] border border-[#B5720C]'
-      : 'text-[#355A82] dark:text-[#93ADC7]'
-  }`;
-
 const QUALITY_OPTIONS: Array<{ value: VideoQuality; label: string }> = [
   { value: 'auto', label: 'Auto Quality' },
   { value: '1080p', label: '1080p' },
   { value: '720p', label: '720p' },
   { value: '480p', label: '480p' },
 ];
-
-const FILLER_META: Record<EpisodeFillerType, { label: string; badgeCls: string }> = {
-  canon: {
-    label: 'Canon',
-    badgeCls: 'bg-[#E8F3D4] dark:bg-[#1E2E14] text-[#1D3B06] dark:text-[#D9F99D] border-[#79AC30] dark:border-[#5D8C22]',
-  },
-  anime_canon: {
-    label: 'Anime Canon',
-    badgeCls: 'bg-[#E6F2FC] dark:bg-[#13293D] text-[#004C99] dark:text-[#7CC4FA] border-[#82B1DB] dark:border-[#2E5D8A]',
-  },
-  mixed: {
-    label: 'Mixed',
-    badgeCls: 'bg-[#FFF7E0] dark:bg-[#2A2008] text-[#92400E] dark:text-amber-300 border-[#D4911E] dark:border-amber-600/70',
-  },
-  filler: {
-    label: 'Filler',
-    badgeCls: 'bg-[#FEF2F2] dark:bg-rose-950/40 text-[#991B1B] dark:text-rose-300 border-[#FCA5A5] dark:border-rose-700/70',
-  },
-};
 
 export function TheaterView({
   session,
@@ -162,11 +132,8 @@ export function TheaterView({
   const [embedCheck, setEmbedCheck] = useState<AniEmbedCheckResult | null>(null);
   const [checkingEmbed, setCheckingEmbed] = useState(false);
   const [forceLoadIframe, setForceLoadIframe] = useState(false);
-  const [jumpEpisodeInput, setJumpEpisodeInput] = useState('');
   const [startAtInput, setStartAtInput] = useState('0');
   const [autoSavedSeconds, setAutoSavedSeconds] = useState(session?.startSeconds || 0);
-  const [notesDraft, setNotesDraft] = useState('');
-  const [notesSaved, setNotesSaved] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [playerMode, setPlayerMode] = useState<'direct' | 'embed' | 'offline'>(
     session?.preferOffline ? 'offline' : 'direct'
@@ -181,8 +148,6 @@ export function TheaterView({
   const [videoCurrentTime, setVideoCurrentTime] = useState(0);
   const [episodeGuide, setEpisodeGuide] = useState<EpisodeGuideResponse | null>(null);
   const [loadingGuide, setLoadingGuide] = useState(false);
-  const [episodeViewMode, setEpisodeViewMode] = useState<'grid' | 'titles'>('grid');
-  const [hideFiller, setHideFiller] = useState(false);
   const [upNextSeconds, setUpNextSeconds] = useState<number | null>(null);
   const [upNextCancelledForEp, setUpNextCancelledForEp] = useState<number | null>(null);
 
@@ -205,10 +170,17 @@ export function TheaterView({
   sessionRef.current = session;
   const trackedRef = useRef(tracked);
   trackedRef.current = tracked;
+  const entryMapRef = useRef(entryMap);
+  entryMapRef.current = entryMap;
   const onUpdateSessionRef = useRef(onUpdateSession);
   onUpdateSessionRef.current = onUpdateSession;
+  const onWatchEntryRef = useRef(onWatchEntry);
+  onWatchEntryRef.current = onWatchEntry;
+  const onWatchMediaRef = useRef(onWatchMedia);
+  onWatchMediaRef.current = onWatchMedia;
   const onSaveProgressRef = useRef(onSavePlaybackProgress);
   onSaveProgressRef.current = onSavePlaybackProgress;
+  const totalEpisodesRef = useRef(0);
   const hasNextEpisodeRef = useRef(false);
   const upNextCancelledForEpRef = useRef<number | null>(null);
   upNextCancelledForEpRef.current = upNextCancelledForEp;
@@ -311,7 +283,6 @@ export function TheaterView({
     setStartAtInput(String(session.startSeconds || 0));
     setAutoSavedSeconds(session.startSeconds || 0);
     setVideoCurrentTime(session.startSeconds || 0);
-    setJumpEpisodeInput(String(session.episode));
     setForceLoadIframe(false);
     setLocalDlError(null);
     setBatchNotice(null);
@@ -366,25 +337,16 @@ export function TheaterView({
     };
   }, [session?.anilistId, session?.episode, reloadNonce, isOnline]);
 
-  // Reset episode guide & filter when switching series
+  // Fetch episode titles when switching series
   useEffect(() => {
     setEpisodeGuide(null);
-    setHideFiller(false);
-  }, [session?.anilistId]);
-
-  const guideTitleHint =
-    loadedMedia?.title.english || loadedMedia?.title.romaji || tracked?.title || activeOfflineMeta?.title || '';
-  const guideRomajiHint = loadedMedia?.title.romaji || tracked?.titleRomaji || '';
-
-  // Fetch episode titles & AnimeFillerList filler indicators
-  useEffect(() => {
     if (!session?.anilistId || !isOnline) {
       setLoadingGuide(false);
       return;
     }
     let cancelled = false;
     setLoadingGuide(true);
-    fetchEpisodeGuide(session.anilistId, guideTitleHint, guideRomajiHint)
+    fetchEpisodeGuide(session.anilistId)
       .then((res) => {
         if (!cancelled) setEpisodeGuide(res);
       })
@@ -395,7 +357,7 @@ export function TheaterView({
     return () => {
       cancelled = true;
     };
-  }, [session?.anilistId, guideTitleHint, guideRomajiHint, isOnline]);
+  }, [session?.anilistId, isOnline]);
 
   // Up Next countdown tick & auto-advance
   const upNextActive = upNextSeconds !== null;
@@ -778,16 +740,19 @@ export function TheaterView({
     };
   }, [session?.anilistId, session?.episode]);
 
-  useEffect(() => {
-    setNotesDraft(tracked?.notes || '');
-  }, [tracked?.anilistId, tracked?.notes]);
-
   const activeTitle =
     (loadedMedia && getDisplayTitle(loadedMedia)) ||
     tracked?.title ||
     activeOfflineMeta?.title ||
     (session ? `Anime #${session.anilistId}` : '');
+  const posterUrl =
+    loadedMedia?.coverImage.extraLarge ||
+    loadedMedia?.coverImage.large ||
+    tracked?.coverImage ||
+    activeOfflineMeta?.coverImage ||
+    '';
   const totalEpisodes = loadedMedia?.episodes ?? tracked?.totalEpisodes ?? activeOfflineMeta?.totalEpisodes ?? 0;
+  totalEpisodesRef.current = totalEpisodes;
   const hasNextEpisode = Boolean(session && (totalEpisodes === 0 || session.episode < totalEpisodes));
   hasNextEpisodeRef.current = hasNextEpisode;
   const maxAiredEpisode = loadedMedia?.nextAiringEpisode
@@ -795,22 +760,6 @@ export function TheaterView({
     : tracked?.nextAiringEpisode
       ? Math.max(1, tracked.nextAiringEpisode - 1)
       : 0;
-
-  const episodeList = useMemo(() => {
-    if (!session) return [];
-    const upper =
-      totalEpisodes > 0
-        ? Math.min(totalEpisodes, Math.max(120, session.episode + 24))
-        : Math.max(session.episode, maxAiredEpisode, 24);
-    return Array.from({ length: upper }, (_, idx) => idx + 1);
-  }, [maxAiredEpisode, session?.episode, totalEpisodes]);
-
-  const displayedEpisodeList = useMemo(() => {
-    if (!hideFiller || !episodeGuide?.hasFillerData || !session) return episodeList;
-    return episodeList.filter(
-      (ep) => ep === session.episode || episodeGuide.episodes?.[ep]?.fillerType !== 'filler'
-    );
-  }, [episodeGuide, episodeList, hideFiller, session?.episode]);
 
   const activeEpisodeMeta = session ? episodeGuide?.episodes?.[session.episode] : undefined;
   const nextEpNum = session ? session.episode + 1 : 0;
@@ -835,6 +784,54 @@ export function TheaterView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [streamIdentity]);
 
+  const handleSelectEpisode = useCallback((ep: number) => {
+    const active = sessionRef.current;
+    if (!active) return;
+    const total = totalEpisodesRef.current;
+    const bounded = total > 0 ? Math.max(1, Math.min(total, ep)) : Math.max(1, ep);
+    recordRecentlyWatched(active.anilistId, bounded);
+    onUpdateSessionRef.current({
+      ...active,
+      episode: bounded,
+      preferOffline: false,
+      startSeconds: getSavedEpisodeSeconds(active.anilistId, bounded, trackedRef.current),
+    });
+  }, []);
+
+  const handleOpenRelated = useCallback(async (targetId: number) => {
+    const active = sessionRef.current;
+    const trackedRel = entryMapRef.current.get(targetId);
+    if (trackedRel) {
+      onWatchEntryRef.current(trackedRel, getNextEpisodeForEntry(trackedRel));
+      return;
+    }
+    const lang = active?.lang || 'sub';
+    const autoplay = active?.autoplay ?? true;
+    try {
+      const relMedia = await fetchAnimeById(targetId);
+      if (onWatchMediaRef.current) {
+        onWatchMediaRef.current(relMedia, 1);
+      } else {
+        onUpdateSessionRef.current({
+          anilistId: relMedia.id,
+          episode: 1,
+          lang,
+          autoplay,
+          startSeconds: 0,
+          media: relMedia,
+        });
+      }
+    } catch {
+      onUpdateSessionRef.current({
+        anilistId: targetId,
+        episode: 1,
+        lang,
+        autoplay,
+        startSeconds: 0,
+      });
+    }
+  }, []);
+
   if (!session) {
     return (
       <ContinueWatchingView
@@ -846,17 +843,6 @@ export function TheaterView({
       />
     );
   }
-
-  const handleSelectEpisode = (ep: number) => {
-    const bounded = totalEpisodes > 0 ? Math.max(1, Math.min(totalEpisodes, ep)) : Math.max(1, ep);
-    recordRecentlyWatched(session.anilistId, bounded);
-    onUpdateSession({
-      ...session,
-      episode: bounded,
-      preferOffline: false,
-      startSeconds: getSavedEpisodeSeconds(session.anilistId, bounded, tracked),
-    });
-  };
 
   const handleMarkWatchedAndNext = async () => {
     setUpNextSeconds(null);
@@ -933,7 +919,9 @@ export function TheaterView({
     const vid = videoRef.current;
     if (!vid || !Number.isFinite(vid.currentTime)) return;
     const rawSec = Math.max(0, Math.floor(vid.currentTime));
-    setVideoCurrentTime(rawSec);
+    if (activeChapters.length > 0) {
+      setVideoCurrentTime(rawSec);
+    }
     const dur = Number.isFinite(vid.duration) ? Math.max(0, Math.floor(vid.duration)) : 0;
 
     if (
@@ -946,7 +934,7 @@ export function TheaterView({
     ) {
       const remaining = Math.max(1, Math.min(10, Math.ceil(dur - rawSec)));
       setUpNextSeconds((prev) => (prev === null ? remaining : Math.min(prev, remaining)));
-    } else if (dur > 60 && dur - rawSec > 12) {
+    } else if (dur > 60 && dur - rawSec > 12 && upNextSeconds !== null) {
       setUpNextSeconds(null);
     }
 
@@ -958,7 +946,11 @@ export function TheaterView({
     }
     if (rawSec >= 5) {
       livePlaybackRef.current = { anilistId: session.anilistId, episode: session.episode, seconds: rawSec, duration: dur };
-      setAutoSavedSeconds(rawSec);
+      if (flushNow) {
+        setAutoSavedSeconds(rawSec);
+      } else {
+        setAutoSavedSeconds((prev) => (prev < 5 || Math.abs(rawSec - prev) >= 5 ? rawSec : prev));
+      }
       const now = Date.now();
       if (flushNow || now - lastVideoFlushMsRef.current >= 4500) {
         lastVideoFlushMsRef.current = now;
@@ -976,44 +968,6 @@ export function TheaterView({
     const target = Math.max(0, currentChapter.end);
     videoRef.current.currentTime = target;
     setVideoCurrentTime(target);
-  };
-
-  const handleSaveNotes = async () => {
-    if (!tracked) return;
-    await onUpdateEntry({ ...tracked, notes: notesDraft.slice(0, 1000) });
-    setNotesSaved(true);
-    setTimeout(() => setNotesSaved(false), 1800);
-  };
-
-  const handleOpenRelated = async (targetId: number) => {
-    const trackedRel = entryMap.get(targetId);
-    if (trackedRel) {
-      onWatchEntry(trackedRel, getNextEpisodeForEntry(trackedRel));
-      return;
-    }
-    try {
-      const relMedia = await fetchAnimeById(targetId);
-      if (onWatchMedia) {
-        onWatchMedia(relMedia, 1);
-      } else {
-        onUpdateSession({
-          anilistId: relMedia.id,
-          episode: 1,
-          lang: session.lang,
-          autoplay: session.autoplay,
-          startSeconds: 0,
-          media: relMedia,
-        });
-      }
-    } catch {
-      onUpdateSession({
-        anilistId: targetId,
-        episode: 1,
-        lang: session.lang,
-        autoplay: session.autoplay,
-        startSeconds: 0,
-      });
-    }
   };
 
   const showUnavailable =
@@ -1046,17 +1000,7 @@ export function TheaterView({
     <div className="absolute bottom-14 right-4 z-30 w-72 max-w-[calc(100%-2rem)] bg-[#0F1722]/95 border border-[#79AC30] dark:border-[#D4911E] rounded-lg p-3 shadow-xl text-white space-y-2 backdrop-blur-xs">
       <div className="flex items-start gap-2.5">
         <div className="w-10 h-14 shrink-0 border border-[#34506E] overflow-hidden bg-[#131E2C]">
-          <AnimePoster
-            src={
-              loadedMedia?.coverImage.large ||
-              loadedMedia?.coverImage.extraLarge ||
-              tracked?.coverImage ||
-              activeOfflineMeta?.coverImage ||
-              ''
-            }
-            alt={activeTitle}
-            className="w-full h-full"
-          />
+          <AnimePoster src={posterUrl} alt={activeTitle} className="w-full h-full" />
         </div>
         <div className="min-w-0 flex-1">
           <p className="text-[11px] font-bold uppercase tracking-wide text-[#FFE27D] tabular-nums">
@@ -1066,15 +1010,6 @@ export function TheaterView({
             Episode {nextEpNum}
             {nextEpisodeMeta?.title ? ` · ${nextEpisodeMeta.title}` : ''}
           </p>
-          {nextEpisodeMeta?.fillerType && nextEpisodeMeta.fillerType !== 'canon' && (
-            <span
-              className={`mt-1 inline-block px-1.5 py-0.5 text-[10px] font-bold border rounded-xs ${
-                FILLER_META[nextEpisodeMeta.fillerType].badgeCls
-              }`}
-            >
-              {FILLER_META[nextEpisodeMeta.fillerType].label}
-            </span>
-          )}
         </div>
       </div>
       <div className="flex items-center gap-2">
@@ -1099,6 +1034,22 @@ export function TheaterView({
       </div>
     </div>
   ) : null;
+
+  const playerOverlays = (
+    <>
+      {currentChapter && !showUpNextOverlay && (
+        <button
+          type="button"
+          onClick={handleSkipChapter}
+          className={`absolute bottom-14 right-4 z-20 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold shadow-lg ${BTN_GOLD}`}
+        >
+          <FastForward className="w-3.5 h-3.5" />
+          Skip {currentChapter.title}
+        </button>
+      )}
+      {upNextOverlay}
+    </>
+  );
 
   const handleVideoEnded = () => {
     livePlaybackRef.current = null;
@@ -1179,23 +1130,10 @@ export function TheaterView({
           <h1 className="mt-1 text-xl sm:text-2xl font-bold text-[#111111] dark:text-white truncate">
             {loadingMedia && !activeTitle ? 'Loading title...' : activeTitle}
           </h1>
-          {(activeEpisodeMeta?.title || activeEpisodeMeta?.fillerType) && (
-            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
-              {activeEpisodeMeta.title && (
-                <span className="font-medium text-[#24374A] dark:text-[#C7DAEE] truncate max-w-xl">
-                  Ep {session.episode}: {activeEpisodeMeta.title}
-                </span>
-              )}
-              {activeEpisodeMeta.fillerType && (
-                <span
-                  className={`px-1.5 py-0.5 text-[10px] font-bold border rounded-xs uppercase tracking-wide ${
-                    FILLER_META[activeEpisodeMeta.fillerType].badgeCls
-                  }`}
-                >
-                  {FILLER_META[activeEpisodeMeta.fillerType].label}
-                </span>
-              )}
-            </div>
+          {activeEpisodeMeta?.title && (
+            <p className="mt-1 text-xs font-medium text-[#24374A] dark:text-[#C7DAEE] truncate max-w-xl">
+              Ep {session.episode}: {activeEpisodeMeta.title}
+            </p>
           )}
         </div>
 
@@ -1376,17 +1314,7 @@ export function TheaterView({
                       />
                     )}
                   </video>
-                  {currentChapter && !showUpNextOverlay && (
-                    <button
-                      type="button"
-                      onClick={handleSkipChapter}
-                      className={`absolute bottom-14 right-4 z-20 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold shadow-lg ${BTN_GOLD}`}
-                    >
-                      <FastForward className="w-3.5 h-3.5" />
-                      Skip {currentChapter.title}
-                    </button>
-                  )}
-                  {upNextOverlay}
+                  {playerOverlays}
                 </>
               ) : (
                 <div className="w-full h-full flex items-center justify-center text-xs text-white/80">
@@ -1462,17 +1390,7 @@ export function TheaterView({
                       />
                     )}
                   </video>
-                  {currentChapter && !showUpNextOverlay && (
-                    <button
-                      type="button"
-                      onClick={handleSkipChapter}
-                      className={`absolute bottom-14 right-4 z-20 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold shadow-lg ${BTN_GOLD}`}
-                    >
-                      <FastForward className="w-3.5 h-3.5" />
-                      Skip {currentChapter.title}
-                    </button>
-                  )}
-                  {upNextOverlay}
+                  {playerOverlays}
                 </>
               )}
             </div>
@@ -1774,357 +1692,30 @@ export function TheaterView({
       </section>
 
       {/* Episode Picker */}
-      <section className="border border-[#9AB0C6] dark:border-[#2E4866]">
-        <div className={`${PANEL_HEADER} px-4 py-2 flex flex-wrap items-center justify-between gap-3`}>
-          <div>
-            <h2 className="text-sm font-bold">Episodes</h2>
-            <p className="text-[11px] text-[#DCE7F2] dark:text-[#93ADC7]">
-              {tracked ? `Logged through episode ${tracked.currentEpisode}` : 'Select an episode to stream or play offline'}
-              {episodeGuide?.hasFillerData && episodeGuide.fillerCount > 0
-                ? ` · ${episodeGuide.fillerCount} filler${episodeGuide.mixedCount > 0 ? `, ${episodeGuide.mixedCount} mixed` : ''}`
-                : ''}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {episodeGuide?.hasFillerData && episodeGuide.fillerCount > 0 && (
-              <button
-                type="button"
-                onClick={() => setHideFiller((v) => !v)}
-                aria-pressed={hideFiller}
-                className={`px-2.5 py-1 text-xs font-bold border rounded-xs whitespace-nowrap ${
-                  hideFiller
-                    ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] border-[#B5720C]'
-                    : 'bg-[#EEF4FA] dark:bg-[#131E2C] text-[#1E4770] dark:text-[#C7DAEE] border-[#9FB4C9] dark:border-[#2E4866]'
-                }`}
-              >
-                {hideFiller ? 'Showing Canon Only' : `Hide Filler (${episodeGuide.fillerCount})`}
-              </button>
-            )}
-
-            <div className={SEG_GROUP} role="group" aria-label="Episode view mode">
-              <button
-                type="button"
-                onClick={() => setEpisodeViewMode('grid')}
-                className={`inline-flex items-center gap-1 ${segBtn(episodeViewMode === 'grid')}`}
-              >
-                <LayoutGrid className="w-3 h-3" />
-                Grid
-              </button>
-              <button
-                type="button"
-                onClick={() => setEpisodeViewMode('titles')}
-                className={`inline-flex items-center gap-1 ${segBtn(episodeViewMode === 'titles')}`}
-              >
-                <List className="w-3 h-3" />
-                Titles
-              </button>
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleSelectEpisode(Math.max(1, Number(jumpEpisodeInput) || 1));
-              }}
-              className="flex items-center gap-1.5"
-            >
-              <input
-                type="number"
-                min={1}
-                max={totalEpisodes > 0 ? totalEpisodes : 5000}
-                value={jumpEpisodeInput}
-                onChange={(e) => setJumpEpisodeInput(e.target.value)}
-                aria-label="Jump to episode number"
-                className={`w-20 px-2 py-1 text-xs font-bold tabular-nums ${INPUT_CLS}`}
-              />
-              <button type="submit" className={`px-3 py-1 text-xs font-bold whitespace-nowrap ${BTN_SILVER}`}>
-                Go to Ep
-              </button>
-            </form>
-          </div>
-        </div>
-
-        <div className="p-4 bg-white dark:bg-[#0F1722] space-y-3">
-          {episodeGuide?.hasFillerData && (
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#4C5F73] dark:text-[#93ADC7]">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-[#15803D] dark:bg-emerald-400" />
-                Offline
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-[#DC2626] dark:bg-rose-400" />
-                Filler
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-[#D97706] dark:bg-amber-400" />
-                Mixed Canon/Filler
-              </span>
-            </div>
-          )}
-
-          {episodeViewMode === 'titles' ? (
-            <div className="max-h-72 overflow-y-auto border border-[#C5D5E5] dark:border-[#2E4866] divide-y divide-[#D7E1EC] dark:divide-[#213347]">
-              {displayedEpisodeList.map((ep) => {
-                const isPlaying = ep === session.episode;
-                const isWatched = tracked ? ep <= tracked.currentEpisode : false;
-                const isSavedOffline = offlineEpNumbers.has(ep);
-                const guideItem = episodeGuide?.episodes?.[ep];
-                const fType = guideItem?.fillerType;
-                return (
-                  <button
-                    key={ep}
-                    type="button"
-                    onClick={() => handleSelectEpisode(ep)}
-                    className={`w-full text-left px-3 py-2 flex items-center justify-between gap-3 transition-colors ${
-                      isPlaying
-                        ? 'bg-[#FFF7E0] dark:bg-[#2A2008]'
-                        : isWatched
-                          ? 'bg-[#F4FAEB] dark:bg-[#131F10] hover:bg-[#EAF5D8] dark:hover:bg-[#1B2B16]'
-                          : 'bg-white dark:bg-[#0F1722] hover:bg-[#EAF3FC] dark:hover:bg-[#19283B]'
-                    }`}
-                  >
-                    <div className="min-w-0 flex items-center gap-2.5 flex-1">
-                      <span
-                        className={`w-12 shrink-0 text-xs font-bold tabular-nums ${
-                          isPlaying
-                            ? 'text-[#B45309] dark:text-[#FFE27D]'
-                            : 'text-[#1E4770] dark:text-[#7CC4FA]'
-                        }`}
-                      >
-                        Ep {ep}
-                      </span>
-                      <span className="text-xs font-medium text-[#1A2430] dark:text-[#E6EEF6] truncate">
-                        {guideItem?.title || (loadingGuide ? 'Loading episode title...' : `Episode ${ep}`)}
-                      </span>
-                      {guideItem?.airDate && (
-                        <span className="hidden md:inline text-[11px] text-[#5D738A] dark:text-[#7A96B3] tabular-nums shrink-0">
-                          {guideItem.airDate.slice(0, 10)}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {fType && (
-                        <span
-                          className={`px-1.5 py-0.5 text-[10px] font-bold border rounded-xs ${FILLER_META[fType].badgeCls}`}
-                        >
-                          {FILLER_META[fType].label}
-                        </span>
-                      )}
-                      {isSavedOffline && (
-                        <span className="px-1.5 py-0.5 text-[10px] font-bold bg-[#E8F3D4] dark:bg-[#1E2E14] text-[#1D3B06] dark:text-[#D9F99D] border border-[#79AC30] dark:border-[#5D8C22] rounded-xs">
-                          Offline
-                        </span>
-                      )}
-                      {isPlaying ? (
-                        <span className="text-[10px] font-bold uppercase text-[#B45309] dark:text-[#FFE27D]">
-                          Playing
-                        </span>
-                      ) : isWatched ? (
-                        <span className="text-[10px] font-bold uppercase text-[#1F6B2E] dark:text-emerald-400">
-                          Watched
-                        </span>
-                      ) : null}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="grid grid-cols-6 sm:grid-cols-10 md:grid-cols-12 gap-1.5 max-h-60 overflow-y-auto pr-1">
-              {displayedEpisodeList.map((ep) => {
-                const isPlaying = ep === session.episode;
-                const isWatched = tracked ? ep <= tracked.currentEpisode : false;
-                const isSavedOffline = offlineEpNumbers.has(ep);
-                const guideItem = episodeGuide?.episodes?.[ep];
-                const fType = guideItem?.fillerType;
-                const tooltipParts = [`Episode ${ep}`];
-                if (guideItem?.title) tooltipParts.push(guideItem.title);
-                if (fType) tooltipParts.push(`[${FILLER_META[fType].label}]`);
-                if (isSavedOffline) tooltipParts.push('(Saved Offline)');
-
-                return (
-                  <button
-                    key={ep}
-                    type="button"
-                    onClick={() => handleSelectEpisode(ep)}
-                    title={tooltipParts.join(' · ')}
-                    className={`relative py-1.5 text-xs font-bold tabular-nums border rounded-xs transition-colors ${
-                      isPlaying
-                        ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] border-[#B5720C] text-[#2F1D00]'
-                        : isWatched
-                          ? fType === 'filler'
-                            ? 'bg-[#E8F3D4] dark:bg-[#1E2E14] text-[#1D3B06] dark:text-[#D9F99D] border-[#FCA5A5] dark:border-rose-700/70'
-                            : 'bg-[#E8F3D4] dark:bg-[#1E2E14] text-[#1D3B06] dark:text-[#D9F99D] border-[#79AC30] dark:border-[#5D8C22]'
-                          : fType === 'filler'
-                            ? 'bg-[#FEF2F2] dark:bg-rose-950/35 text-[#991B1B] dark:text-rose-300 border-[#FCA5A5] dark:border-rose-700/70 hover:border-[#EF4444]'
-                            : fType === 'mixed'
-                              ? 'bg-[#FFF7E0] dark:bg-[#2A2008] text-[#92400E] dark:text-amber-300 border-[#D4911E] dark:border-amber-600/70 hover:border-[#B5720C]'
-                              : 'bg-[#F4F8FC] dark:bg-[#131E2C] text-[#1E4770] dark:text-[#C7DAEE] border-[#B8C9DA] dark:border-[#2E4866] hover:border-[#4982B8]'
-                    }`}
-                  >
-                    {ep}
-                    {(fType === 'filler' || fType === 'mixed') && (
-                      <span
-                        aria-label={FILLER_META[fType].label}
-                        className={`absolute top-0.5 left-0.5 w-1.5 h-1.5 rounded-full ${
-                          fType === 'filler'
-                            ? 'bg-[#DC2626] dark:bg-rose-400'
-                            : 'bg-[#D97706] dark:bg-amber-400'
-                        }`}
-                      />
-                    )}
-                    {isSavedOffline && (
-                      <span
-                        aria-label="Downloaded offline"
-                        className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[#15803D] dark:bg-emerald-400"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          {totalEpisodes > episodeList.length && (
-            <p className="text-xs text-[#4C5F73] dark:text-[#93ADC7]">
-              Showing episodes 1–{episodeList.length}. Use the Go to Ep input above for episodes up to{' '}
-              <span className="font-bold tabular-nums">{totalEpisodes}</span>.
-            </p>
-          )}
-        </div>
-      </section>
+      <EpisodeGuidePanel
+        key={session.anilistId}
+        currentEpisode={session.episode}
+        totalEpisodes={totalEpisodes}
+        maxAiredEpisode={maxAiredEpisode}
+        watchedThroughEpisode={tracked?.currentEpisode ?? 0}
+        hasTrackedEntry={Boolean(tracked)}
+        offlineEpNumbers={offlineEpNumbers}
+        episodeGuide={episodeGuide}
+        loadingGuide={loadingGuide}
+        onSelectEpisode={handleSelectEpisode}
+      />
 
       {/* Series Info, Franchise Navigator & Notes */}
-      <section className="border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFD] dark:bg-[#131E2C] p-4 space-y-4">
-        <div className="flex items-start gap-4">
-          <div className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0">
-            <AnimePoster
-              src={loadedMedia?.coverImage.extraLarge || loadedMedia?.coverImage.large || tracked?.coverImage || activeOfflineMeta?.coverImage || ''}
-              alt={activeTitle}
-              className="w-16 h-24"
-            />
-          </div>
-          <div className="min-w-0 space-y-1.5">
-            <h2 className="text-base font-bold text-[#004C99] dark:text-[#7CC4FA]">{activeTitle}</h2>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#4C5F73] dark:text-[#93ADC7]">
-              <span>{loadedMedia?.format || tracked?.format || 'TV'}</span>
-              {loadedMedia?.seasonYear && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">{loadedMedia.seasonYear}</span>
-                </>
-              )}
-              {loadedMedia?.averageScore && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums font-bold text-[#B45309] dark:text-amber-400">
-                    {loadedMedia.averageScore}%
-                  </span>
-                </>
-              )}
-              {loadedMedia?.studios?.nodes?.[0]?.name && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>{loadedMedia.studios.nodes[0].name}</span>
-                </>
-              )}
-            </div>
-            {(loadedMedia?.genres?.length || tracked?.genres?.length) ? (
-              <p className="text-[11px] text-[#5D738A] dark:text-[#7A96B3]">
-                {(loadedMedia?.genres || tracked?.genres || []).slice(0, 6).join(' · ')}
-              </p>
-            ) : null}
-            {loadedMedia?.description && (
-              <p className="text-xs text-[#24374A] dark:text-[#C7DAEE] line-clamp-3 leading-relaxed pt-1">
-                {stripHtmlTags(loadedMedia.description)}
-              </p>
-            )}
-          </div>
-        </div>
-
-        {connectedRelations.length > 0 && (
-          <div className="pt-3 border-t border-[#C5D5E5] dark:border-[#2A425C] space-y-2.5">
-            <div className="flex items-center gap-1.5">
-              <Film className="w-3.5 h-3.5 text-[#1E4770] dark:text-[#7CC4FA]" />
-              <h3 className="text-xs font-bold text-[#1E4770] dark:text-[#7CC4FA]">
-                Connected Seasons &amp; Movies ({connectedRelations.length})
-              </h3>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {connectedRelations.slice(0, 9).map((rel) => {
-                const relTitle = rel.node.title.english || rel.node.title.romaji || rel.node.title.native || `Anime #${rel.node.id}`;
-                const relTracked = entryMap.get(rel.node.id);
-                return (
-                  <button
-                    key={rel.node.id}
-                    type="button"
-                    onClick={() => void handleOpenRelated(rel.node.id)}
-                    className="bg-white dark:bg-[#0F1722] border border-[#B8C9DA] dark:border-[#2B435F] hover:border-[#4982B8] dark:hover:border-[#5D9AD4] p-2 flex items-center gap-2.5 text-left transition-colors"
-                  >
-                    <div className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0">
-                      <AnimePoster
-                        src={rel.node.coverImage.large || rel.node.coverImage.extraLarge || ''}
-                        alt={relTitle}
-                        className="w-10 h-14"
-                      />
-                    </div>
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <span className="inline-block text-[10px] font-bold uppercase tracking-wide text-[#B45309] dark:text-amber-400">
-                        {rel.label}
-                      </span>
-                      <p className="text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] line-clamp-1">
-                        {relTitle}
-                      </p>
-                      <p className="text-[11px] text-[#4C5F73] dark:text-[#93ADC7] truncate tabular-nums">
-                        {rel.node.format || 'TV'}
-                        {rel.node.episodes ? ` · ${rel.node.episodes} eps` : ''}
-                        {relTracked ? ` · ${WATCH_STATUS_LABELS[relTracked.watchStatus]}` : ''}
-                      </p>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {tracked && (
-          <div className="pt-3 border-t border-[#C5D5E5] dark:border-[#2A425C] flex flex-col sm:flex-row sm:items-center gap-3">
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="text-xs font-bold text-[#355A82] dark:text-[#93ADC7]">Score:</span>
-              <select
-                value={tracked.rating}
-                onChange={(e) => void onUpdateEntry({ ...tracked, rating: Number(e.target.value) })}
-                aria-label="Personal rating"
-                className={`px-2.5 py-1 text-xs font-bold tabular-nums text-[#B45309] dark:text-amber-400 ${INPUT_CLS}`}
-              >
-                <option value={0}>Unrated</option>
-                {[10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map((n) => (
-                  <option key={n} value={n}>{n} / 10</option>
-                ))}
-              </select>
-            </div>
-            <div className="flex flex-1 gap-2">
-              <input
-                type="text"
-                maxLength={1000}
-                value={notesDraft}
-                onChange={(e) => setNotesDraft(e.target.value)}
-                placeholder="Add episode notes or timestamp..."
-                aria-label="Personal episode notes"
-                className={`flex-1 px-2.5 py-1 text-xs ${INPUT_CLS}`}
-              />
-              <button
-                type="button"
-                onClick={() => void handleSaveNotes()}
-                className={`px-3 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
-              >
-                {notesSaved ? 'Saved' : 'Save Notes'}
-              </button>
-            </div>
-          </div>
-        )}
-      </section>
+      <TheaterSeriesInfo
+        activeTitle={activeTitle}
+        posterUrl={posterUrl}
+        loadedMedia={loadedMedia}
+        tracked={tracked}
+        connectedRelations={connectedRelations}
+        entryMap={entryMap}
+        onOpenRelated={handleOpenRelated}
+        onUpdateEntry={onUpdateEntry}
+      />
     </div>
   );
 }

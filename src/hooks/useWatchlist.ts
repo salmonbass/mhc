@@ -219,6 +219,10 @@ export function useWatchlist() {
   }, [authReady, user]);
 
   const entryMap = useMemo(() => new Map(entries.map((item) => [item.anilistId, item])), [entries]);
+  const entryMapRef = useRef(entryMap);
+  entryMapRef.current = entryMap;
+  const preferencesRef = useRef(preferences);
+  preferencesRef.current = preferences;
 
   const upsertEntry = useCallback(
     async (rawEntry: WatchlistEntry) => {
@@ -235,7 +239,7 @@ export function useWatchlist() {
 
       const path = `users/${user.uid}/watchlist/${clean.anilistId}`;
       const docRef = doc(db, `users/${user.uid}/watchlist`, String(clean.anilistId));
-      const existing = entryMap.get(clean.anilistId);
+      const existing = entryMapRef.current.get(clean.anilistId);
       try {
         if (!existing) await setDoc(docRef, entryToCreateDoc(clean, user.uid));
         else await updateDoc(docRef, entryToMutableFields(clean));
@@ -243,7 +247,7 @@ export function useWatchlist() {
         handleFirestoreError(err, existing ? OperationType.UPDATE : OperationType.CREATE, path);
       }
     },
-    [commitLocalEntries, entryMap, user]
+    [commitLocalEntries, user]
   );
 
   const trackMedia = useCallback(
@@ -251,7 +255,7 @@ export function useWatchlist() {
       media: AniListMedia,
       options?: { watchStatus?: WatchStatus; currentEpisode?: number; preferredLang?: AudioTrack }
     ) => {
-      const existing = entryMap.get(media.id);
+      const existing = entryMapRef.current.get(media.id);
       const entry = existing
         ? {
             ...existing,
@@ -266,16 +270,19 @@ export function useWatchlist() {
             currentEpisode: options?.currentEpisode ?? existing.currentEpisode,
             preferredLang: options?.preferredLang ?? existing.preferredLang,
           }
-        : createEntryFromMedia(media, user ? user.uid : 'local', { preferredLang: preferences.preferredLang, ...options });
+        : createEntryFromMedia(media, user ? user.uid : 'local', {
+            preferredLang: preferencesRef.current.preferredLang,
+            ...options,
+          });
       await upsertEntry(entry);
       return entry;
     },
-    [entryMap, preferences.preferredLang, upsertEntry, user]
+    [upsertEntry, user]
   );
 
   const updateEpisodeProgress = useCallback(
     async (anilistId: number, nextEpisode: number) => {
-      const existing = entryMap.get(anilistId);
+      const existing = entryMapRef.current.get(anilistId);
       if (!existing) return;
 
       const clampedEp = clampInt(nextEpisode, 0, 5000);
@@ -315,7 +322,7 @@ export function useWatchlist() {
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [commitLocalEntries, entryMap, user]
+    [commitLocalEntries, user]
   );
 
   const updatePlaybackProgress = useCallback(
@@ -339,7 +346,7 @@ export function useWatchlist() {
 
       throttleMap[anilistId] = { timeMs: now, sec: resumeSecVal, ep: resumeEpVal };
       if (cleanSec >= 5) recordRecentlyWatched(anilistId, cleanEp);
-      if (!entryMap.has(anilistId)) return;
+      if (!entryMapRef.current.has(anilistId)) return;
 
       if (!user) {
         commitLocalEntries((prev) =>
@@ -364,7 +371,7 @@ export function useWatchlist() {
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [commitLocalEntries, entryMap, user]
+    [commitLocalEntries, user]
   );
 
   const removeEntry = useCallback(
@@ -385,14 +392,15 @@ export function useWatchlist() {
 
   const updatePreferences = useCallback(
     async (patch: Partial<UserPreferences>) => {
+      const cur = preferencesRef.current;
       const next: UserPreferences = {
-        preferredLang: patch.preferredLang ?? preferences.preferredLang,
-        autoplay: patch.autoplay ?? preferences.autoplay,
-        malUsername: patch.malUsername !== undefined ? patch.malUsername.trim().slice(0, 64) : preferences.malUsername || '',
-        preferredQuality: sanitizeQuality(patch.preferredQuality ?? preferences.preferredQuality),
-        autoCleanOffline: patch.autoCleanOffline ?? Boolean(preferences.autoCleanOffline),
-        autoPreloadNext: patch.autoPreloadNext ?? Boolean(preferences.autoPreloadNext),
-        autoSkipIntro: patch.autoSkipIntro ?? Boolean(preferences.autoSkipIntro),
+        preferredLang: patch.preferredLang ?? cur.preferredLang,
+        autoplay: patch.autoplay ?? cur.autoplay,
+        malUsername: patch.malUsername !== undefined ? patch.malUsername.trim().slice(0, 64) : cur.malUsername || '',
+        preferredQuality: sanitizeQuality(patch.preferredQuality ?? cur.preferredQuality),
+        autoCleanOffline: patch.autoCleanOffline ?? Boolean(cur.autoCleanOffline),
+        autoPreloadNext: patch.autoPreloadNext ?? Boolean(cur.autoPreloadNext),
+        autoSkipIntro: patch.autoSkipIntro ?? Boolean(cur.autoSkipIntro),
       };
       setPreferences(next);
       saveLocalPreferences(next);
@@ -412,16 +420,17 @@ export function useWatchlist() {
         handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
       }
     },
-    [preferences, user]
+    [user]
   );
 
   const importEntries = useCallback(
     async (rawItems: Array<Partial<WatchlistEntry> & { anilistId: number }>, mode: 'merge' | 'overwrite' = 'merge') => {
       const ownerId = user ? user.uid : 'local';
+      const currentMap = entryMapRef.current;
       const cleaned = rawItems
         .filter((item) => item && typeof item.anilistId === 'number' && item.anilistId > 0)
         .map((item) => {
-          const existing = entryMap.get(item.anilistId);
+          const existing = currentMap.get(item.anilistId);
           const mergedItem: WatchlistEntry =
             existing && mode === 'merge'
               ? {
@@ -451,7 +460,7 @@ export function useWatchlist() {
           const batch = writeBatch(db);
           for (const item of cleaned.slice(i, i + 400)) {
             const ref = doc(db, watchlistPath, String(item.anilistId));
-            if (!entryMap.has(item.anilistId)) {
+            if (!currentMap.has(item.anilistId)) {
               batch.set(ref, entryToCreateDoc(item, user.uid));
             } else {
               batch.update(ref, {
@@ -473,7 +482,7 @@ export function useWatchlist() {
       }
       return cleaned.length;
     },
-    [commitLocalEntries, entryMap, user]
+    [commitLocalEntries, user]
   );
 
   const signInWithGoogle = useCallback(async () => {

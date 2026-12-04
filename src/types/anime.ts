@@ -17,20 +17,14 @@ export interface StreamChapter {
   end: number;
 }
 
-export type EpisodeFillerType = 'canon' | 'mixed' | 'filler' | 'anime_canon';
-
 export interface EpisodeGuideItem {
   episode: number;
   title: string;
   airDate?: string;
-  fillerType?: EpisodeFillerType;
 }
 
 export interface EpisodeGuideResponse {
   anilistId: number;
-  hasFillerData: boolean;
-  fillerCount: number;
-  mixedCount: number;
   episodes: Record<number, EpisodeGuideItem>;
 }
 

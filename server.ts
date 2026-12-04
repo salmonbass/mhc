@@ -1534,72 +1534,6 @@ app.get('/api/stream/subtitle', async (req, res) => {
 });
 
 const episodeGuideCache = createTtlCache<Record<string, unknown>>(200);
-const aflDirectoryCache = createTtlCache<Array<{ slug: string; title: string; norm: string }>>(4);
-
-function decodeBasicHtmlEntities(raw: string): string {
-  return raw
-    .replace(/&#039;|&#39;/g, "'")
-    .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&#(\d+);/g, (_m, n) => {
-      const code = Number(n);
-      return Number.isFinite(code) && code > 0 ? String.fromCharCode(code) : '';
-    })
-    .trim();
-}
-
-function normalizeTitleForMatch(raw: string): string {
-  return raw
-    .toLowerCase()
-    .replace(/\([^)]*\)/g, ' ')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-}
-
-async function getAflDirectory(): Promise<Array<{ slug: string; title: string; norm: string }>> {
-  const cached = aflDirectoryCache.get('all');
-  if (cached) return cached;
-  const res = await fetch('https://www.animefillerlist.com/shows', {
-    signal: AbortSignal.timeout(5000),
-    headers: { 'User-Agent': 'Mozilla/5.0' },
-  });
-  if (!res.ok) return [];
-  const html = await res.text();
-  const list: Array<{ slug: string; title: string; norm: string }> = [];
-  for (const m of html.matchAll(/<a href="\/shows\/([^"/?#]+)"[^>]*>([^<]+)<\/a>/gi)) {
-    const slug = (m[1] || '').trim();
-    const title = decodeBasicHtmlEntities(m[2] || '');
-    if (!slug || !title || !/^[a-z0-9%._-]+$/i.test(slug)) continue;
-    list.push({ slug, title, norm: normalizeTitleForMatch(title) });
-  }
-  if (list.length > 0) aflDirectoryCache.set('all', list, 6 * 60 * 60 * 1000);
-  return list;
-}
-
-function findMatchingAflSlug(
-  dir: Array<{ slug: string; title: string; norm: string }>,
-  candidates: string[]
-): string | null {
-  const cleanCandidates = candidates
-    .map((c) => c.trim())
-    .filter(Boolean);
-  if (cleanCandidates.length === 0) return null;
-
-  for (const cand of cleanCandidates) {
-    const slugGuess = cand.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-    const exactNorm = normalizeTitleForMatch(cand);
-    const exactHit = dir.find(
-      (item) =>
-        item.slug.toLowerCase() === slugGuess ||
-        item.norm === exactNorm ||
-        item.title.toLowerCase().split(/[()]/).some((part) => normalizeTitleForMatch(part) === exactNorm)
-    );
-    if (exactHit) return exactHit.slug;
-  }
-  return null;
-}
 
 app.get('/api/episodes/meta', async (req, res) => {
   const rawId = String(req.query.id || '').trim();
@@ -1608,101 +1542,48 @@ app.get('/api/episodes/meta', async (req, res) => {
     return;
   }
   const anilistId = Number(rawId);
-  const titleHint = String(req.query.title || '').trim().slice(0, 140);
-  const romajiHint = String(req.query.romaji || '').trim().slice(0, 140);
-  const cacheKey = `${anilistId}:${titleHint.toLowerCase()}`;
+  const cacheKey = String(anilistId);
   const cached = episodeGuideCache.get(cacheKey);
   if (cached) {
     res.json(cached);
     return;
   }
 
-  const episodes: Record<
-    number,
-    { episode: number; title: string; airDate?: string; fillerType?: 'canon' | 'mixed' | 'filler' | 'anime_canon' }
-  > = {};
-  let fillerCount = 0;
-  let mixedCount = 0;
-  let hasFillerData = false;
+  const episodes: Record<number, { episode: number; title: string; airDate?: string }> = {};
 
-  const aniZipPromise = fetch(`https://api.ani.zip/mappings?anilist_id=${anilistId}`, {
-    signal: AbortSignal.timeout(5000),
-    headers: { Accept: 'application/json' },
-  })
-    .then(async (r) => {
-      if (!r.ok) return;
+  try {
+    const r = await fetch(`https://api.ani.zip/mappings?anilist_id=${anilistId}`, {
+      signal: AbortSignal.timeout(5000),
+      headers: { Accept: 'application/json' },
+    });
+    if (r.ok) {
       const data = (await r.json()) as {
         episodes?: Record<
           string,
           { episode?: string; episodeNumber?: number; absoluteEpisodeNumber?: number; title?: { en?: string; 'x-jat'?: string }; airDate?: string; airdate?: string }
         >;
       };
-      if (!data?.episodes) return;
-      for (const [k, epObj] of Object.entries(data.episodes)) {
-        if (!/^\d+$/.test(k)) continue;
-        const epNum = Number(k);
-        if (!Number.isInteger(epNum) || epNum <= 0) continue;
-        const epTitle = String(epObj?.title?.en || epObj?.title?.['x-jat'] || '').trim();
-        const airDate = String(epObj?.airDate || epObj?.airdate || '').trim();
-        episodes[epNum] = {
-          episode: epNum,
-          title: epTitle,
-          ...(airDate ? { airDate } : {}),
-        };
-      }
-    })
-    .catch(() => {});
-
-  const aflPromise = (async () => {
-    try {
-      if (!titleHint && !romajiHint) return;
-      const dir = await getAflDirectory();
-      const slug = findMatchingAflSlug(dir, [titleHint, romajiHint]);
-      if (!slug) return;
-      const aflRes = await fetch(`https://www.animefillerlist.com/shows/${slug}`, {
-        signal: AbortSignal.timeout(5000),
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-      });
-      if (!aflRes.ok) return;
-      const html = await aflRes.text();
-      const rowRegex =
-        /<tr[^>]*>\s*<td class="Number">(\d+)<\/td>\s*<td class="Title">(?:<a[^>]*>)?([^<]+)(?:<\/a>)?<\/td>\s*<td class="Type"><span[^>]*>([^<]+)<\/span><\/td>/gi;
-      for (const m of html.matchAll(rowRegex)) {
-        const epNum = Number(m[1]);
-        if (!Number.isInteger(epNum) || epNum <= 0) continue;
-        const aflTitle = decodeBasicHtmlEntities(m[2] || '');
-        const rawType = (m[3] || '').trim().toLowerCase();
-        let fillerType: 'canon' | 'mixed' | 'filler' | 'anime_canon' = 'canon';
-        if (rawType.includes('mixed')) {
-          fillerType = 'mixed';
-          mixedCount += 1;
-        } else if (rawType.includes('anime canon')) {
-          fillerType = 'anime_canon';
-        } else if (rawType.includes('filler')) {
-          fillerType = 'filler';
-          fillerCount += 1;
+      if (data?.episodes) {
+        for (const [k, epObj] of Object.entries(data.episodes)) {
+          if (!/^\d+$/.test(k)) continue;
+          const epNum = Number(k);
+          if (!Number.isInteger(epNum) || epNum <= 0) continue;
+          const epTitle = String(epObj?.title?.en || epObj?.title?.['x-jat'] || '').trim();
+          const airDate = String(epObj?.airDate || epObj?.airdate || '').trim();
+          episodes[epNum] = {
+            episode: epNum,
+            title: epTitle,
+            ...(airDate ? { airDate } : {}),
+          };
         }
-        hasFillerData = true;
-        const existing = episodes[epNum];
-        episodes[epNum] = {
-          episode: epNum,
-          title: existing?.title || aflTitle,
-          ...(existing?.airDate ? { airDate: existing.airDate } : {}),
-          fillerType,
-        };
       }
-    } catch {
-      // Optional filler overlay
     }
-  })();
-
-  await Promise.all([aniZipPromise, aflPromise]);
+  } catch {
+    // Optional episode metadata
+  }
 
   const payload = {
     anilistId,
-    hasFillerData,
-    fillerCount,
-    mixedCount,
     episodes,
   };
   episodeGuideCache.set(cacheKey, payload, 30 * 60 * 1000);

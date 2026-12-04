@@ -129,6 +129,43 @@ export default function App() {
   const [prefsMenuOpen, setPrefsMenuOpen] = useState(false);
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const prefsMenuRef = useRef<HTMLDivElement | null>(null);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const entryMapRef = useRef(entryMap);
+  entryMapRef.current = entryMap;
+  const preferencesRef = useRef(preferences);
+  preferencesRef.current = preferences;
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const malRef = useRef(mal);
+  malRef.current = mal;
+
+  useEffect(() => {
+    if (!prefsMenuOpen && !accountMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (prefsMenuOpen && prefsMenuRef.current && !prefsMenuRef.current.contains(target)) {
+        setPrefsMenuOpen(false);
+      }
+      if (accountMenuOpen && accountMenuRef.current && !accountMenuRef.current.contains(target)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPrefsMenuOpen(false);
+        setAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [accountMenuOpen, prefsMenuOpen]);
 
   useEffect(() => {
     saveActiveTheaterSession(activeTab, theaterSession);
@@ -177,118 +214,151 @@ export default function App() {
       ? NAV_ITEMS.find((n) => n.id === streamOriginTab)?.label || ''
       : '';
 
-  const startStream = (
-    anilistId: number,
-    episode: number,
-    lang: 'sub' | 'dub',
-    entry?: WatchlistEntry,
-    media?: AniListMedia
-  ) => {
-    const targetEp = Math.max(1, episode);
-    recordRecentlyWatched(anilistId, targetEp);
-    setStreamOriginTab(activeTab !== 'theater' ? activeTab : null);
-    setTheaterSession({
-      anilistId,
-      episode: targetEp,
-      lang,
-      autoplay: preferences.autoplay,
-      startSeconds: getSavedEpisodeSeconds(anilistId, targetEp, entry),
-      ...(media ? { media } : {}),
-    });
-    setActiveTab('theater');
-  };
+  const startStream = useCallback(
+    (
+      anilistId: number,
+      episode: number,
+      lang: 'sub' | 'dub',
+      entry?: WatchlistEntry,
+      media?: AniListMedia
+    ) => {
+      const targetEp = Math.max(1, episode);
+      recordRecentlyWatched(anilistId, targetEp);
+      setStreamOriginTab(activeTabRef.current !== 'theater' ? activeTabRef.current : null);
+      setTheaterSession({
+        anilistId,
+        episode: targetEp,
+        lang,
+        autoplay: preferencesRef.current.autoplay,
+        startSeconds: getSavedEpisodeSeconds(anilistId, targetEp, entry),
+        ...(media ? { media } : {}),
+      });
+      setActiveTab('theater');
+    },
+    []
+  );
 
-  const handleWatchEntry = (entry: WatchlistEntry, episode: number) =>
-    startStream(entry.anilistId, episode, entry.preferredLang || preferences.preferredLang, entry);
+  const handleWatchEntry = useCallback(
+    (entry: WatchlistEntry, episode: number) =>
+      startStream(entry.anilistId, episode, entry.preferredLang || preferencesRef.current.preferredLang, entry),
+    [startStream]
+  );
 
-  const handleWatchOffline = (meta: OfflineEpisodeMeta) => {
-    const tracked = entryMap.get(meta.anilistId);
+  const handleWatchOffline = useCallback((meta: OfflineEpisodeMeta) => {
+    const tracked = entryMapRef.current.get(meta.anilistId);
     recordRecentlyWatched(meta.anilistId, meta.episode);
-    setStreamOriginTab(activeTab !== 'theater' ? activeTab : null);
+    setStreamOriginTab(activeTabRef.current !== 'theater' ? activeTabRef.current : null);
     setTheaterSession({
       anilistId: meta.anilistId,
       episode: meta.episode,
       lang: meta.lang,
-      autoplay: preferences.autoplay,
+      autoplay: preferencesRef.current.autoplay,
       startSeconds: getSavedEpisodeSeconds(meta.anilistId, meta.episode, tracked),
       preferOffline: true,
     });
     setActiveTab('theater');
-  };
+  }, []);
 
-  const handleWatchMedia = (media: AniListMedia, episode = 1) => {
-    const tracked = entryMap.get(media.id);
-    startStream(media.id, episode, tracked?.preferredLang || preferences.preferredLang, tracked, media);
-  };
+  const handleWatchMedia = useCallback(
+    (media: AniListMedia, episode = 1) => {
+      const tracked = entryMapRef.current.get(media.id);
+      startStream(media.id, episode, tracked?.preferredLang || preferencesRef.current.preferredLang, tracked, media);
+    },
+    [startStream]
+  );
 
-  const handleWatchRelation = async (anilistId: number) => {
-    const trackedRel = entryMap.get(anilistId);
-    if (trackedRel) {
-      handleWatchEntry(trackedRel, getNextEpisodeForEntry(trackedRel));
-      return;
-    }
-    try {
-      const media = await fetchAnimeById(anilistId);
-      handleWatchMedia(media, 1);
-    } catch {
-      startStream(anilistId, 1, preferences.preferredLang);
-    }
-  };
+  const handleWatchRelation = useCallback(
+    async (anilistId: number) => {
+      const trackedRel = entryMapRef.current.get(anilistId);
+      if (trackedRel) {
+        handleWatchEntry(trackedRel, getNextEpisodeForEntry(trackedRel));
+        return;
+      }
+      try {
+        const media = await fetchAnimeById(anilistId);
+        handleWatchMedia(media, 1);
+      } catch {
+        startStream(anilistId, 1, preferencesRef.current.preferredLang);
+      }
+    },
+    [handleWatchEntry, handleWatchMedia, startStream]
+  );
 
-  const handleUpsertAndSync = async (entry: WatchlistEntry) => {
-    await upsertEntry(entry);
-    if (mal.malStatus.connected) void mal.pushEntryToMal(entry);
-  };
+  const handleUpsertAndSync = useCallback(
+    async (entry: WatchlistEntry) => {
+      await upsertEntry(entry);
+      if (malRef.current.malStatus.connected) void malRef.current.pushEntryToMal(entry);
+    },
+    [upsertEntry]
+  );
 
-  const handleStepEpisodeAndSync = async (anilistId: number, nextEpisode: number) => {
-    await updateEpisodeProgress(anilistId, nextEpisode);
-    const existing = mal.malStatus.connected ? entryMap.get(anilistId) : undefined;
-    if (!existing) return;
-    const clamped = clampInt(nextEpisode, 0, 5000);
-    const maxKnown = existing.totalEpisodes > 0 ? Math.min(clamped, existing.totalEpisodes) : clamped;
-    const watchStatus = resolveStatusForEpisode(existing.watchStatus, maxKnown, existing.totalEpisodes);
-    void mal.pushEntryToMal({ ...existing, currentEpisode: maxKnown, watchStatus });
-  };
+  const handleStepEpisodeAndSync = useCallback(
+    async (anilistId: number, nextEpisode: number) => {
+      await updateEpisodeProgress(anilistId, nextEpisode);
+      const existing = malRef.current.malStatus.connected ? entryMapRef.current.get(anilistId) : undefined;
+      if (!existing) return;
+      const clamped = clampInt(nextEpisode, 0, 5000);
+      const maxKnown = existing.totalEpisodes > 0 ? Math.min(clamped, existing.totalEpisodes) : clamped;
+      const watchStatus = resolveStatusForEpisode(existing.watchStatus, maxKnown, existing.totalEpisodes);
+      void malRef.current.pushEntryToMal({ ...existing, currentEpisode: maxKnown, watchStatus });
+    },
+    [updateEpisodeProgress]
+  );
 
-  const handleRemoveAndSync = async (anilistId: number) => {
-    const existing = entryMap.get(anilistId);
-    await removeEntry(anilistId);
-    if (mal.malStatus.connected && existing?.malId) void mal.deleteEntryFromMal(existing.malId);
-  };
+  const handleRemoveAndSync = useCallback(
+    async (anilistId: number) => {
+      const existing = entryMapRef.current.get(anilistId);
+      await removeEntry(anilistId);
+      if (malRef.current.malStatus.connected && existing?.malId) {
+        void malRef.current.deleteEntryFromMal(existing.malId);
+      }
+    },
+    [removeEntry]
+  );
 
-  const handleTrackAndSync = async (
-    media: AniListMedia,
-    options?: { watchStatus?: WatchStatus; currentEpisode?: number }
-  ) => {
-    const saved = await trackMedia(media, options);
-    if (mal.malStatus.connected) void mal.pushEntryToMal(saved);
-  };
+  const handleTrackAndSync = useCallback(
+    async (media: AniListMedia, options?: { watchStatus?: WatchStatus; currentEpisode?: number }) => {
+      const saved = await trackMedia(media, options);
+      if (malRef.current.malStatus.connected) void malRef.current.pushEntryToMal(saved);
+    },
+    [trackMedia]
+  );
 
-  const handleMarkEpisodeWatched = async (anilistId: number, episode: number, media?: AniListMedia) => {
-    recordRecentlyWatched(anilistId, episode);
-    await updatePlaybackProgress(anilistId, episode, 0, 0, true);
-    if (preferences.autoCleanOffline) {
-      void deleteOfflineEpisodeForShow(anilistId, episode);
-    }
-    const existing = entryMap.get(anilistId);
-    if (existing) {
-      await handleStepEpisodeAndSync(anilistId, Math.max(existing.currentEpisode, episode));
-      return;
-    }
-    const targetMedia = media ?? (await fetchAnimeById(anilistId).catch(() => null));
-    if (targetMedia) {
-      await handleTrackAndSync(targetMedia, {
-        watchStatus: targetMedia.episodes && episode >= targetMedia.episodes ? 'completed' : 'watching',
-        currentEpisode: episode,
-      });
-    }
-  };
+  const handleMarkEpisodeWatched = useCallback(
+    async (anilistId: number, episode: number, media?: AniListMedia) => {
+      recordRecentlyWatched(anilistId, episode);
+      await updatePlaybackProgress(anilistId, episode, 0, 0, true);
+      if (preferencesRef.current.autoCleanOffline) {
+        void deleteOfflineEpisodeForShow(anilistId, episode);
+      }
+      const existing = entryMapRef.current.get(anilistId);
+      if (existing) {
+        await handleStepEpisodeAndSync(anilistId, Math.max(existing.currentEpisode, episode));
+        return;
+      }
+      const targetMedia = media ?? (await fetchAnimeById(anilistId).catch(() => null));
+      if (targetMedia) {
+        await handleTrackAndSync(targetMedia, {
+          watchStatus: targetMedia.episodes && episode >= targetMedia.episodes ? 'completed' : 'watching',
+          currentEpisode: episode,
+        });
+      }
+    },
+    [handleStepEpisodeAndSync, handleTrackAndSync, updatePlaybackProgress]
+  );
 
-  const handleQuickAddByRef = async (input: string) => {
-    const media = await resolveAnimeFromReference(input);
-    if (!media) throw new Error('Could not find that anime on AniList or MyAnimeList.');
-    await handleTrackAndSync(media, { watchStatus: 'plan_to_watch', currentEpisode: 0 });
-  };
+  const handleQuickAddByRef = useCallback(
+    async (input: string) => {
+      const media = await resolveAnimeFromReference(input);
+      if (!media) throw new Error('Could not find that anime on AniList or MyAnimeList.');
+      await handleTrackAndSync(media, { watchStatus: 'plan_to_watch', currentEpisode: 0 });
+    },
+    [handleTrackAndSync]
+  );
+
+  const handleGoDiscover = useCallback(() => navigateToTab('discover'), [navigateToTab]);
+  const handleGoTheater = useCallback(() => navigateToTab('theater'), [navigateToTab]);
+  const handleOpenMalSync = useCallback(() => setMalModalOpen(true), []);
 
   const handleExportJson = () => {
     const url = URL.createObjectURL(new Blob([JSON.stringify(entries, null, 2)], { type: 'application/json' }));
@@ -321,7 +391,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#E9EFF5] dark:bg-[#080D14] text-[#1A2430] dark:text-[#E6EEF6] pb-10">
-      <div className="max-w-[1200px] mx-auto bg-white dark:bg-[#0F1722] border-x border-b border-[#98B2CD] dark:border-[#2A4365] shadow-sm min-h-screen flex flex-col">
+      <div className="max-w-[1360px] mx-auto bg-white dark:bg-[#0F1722] border-x border-b border-[#98B2CD] dark:border-[#2A4365] shadow-sm min-h-screen flex flex-col">
         <header className="bg-[linear-gradient(180deg,#A8CEE9_0%,#72A8D8_48%,#5892CA_100%)] dark:bg-[linear-gradient(180deg,#2C5582_0%,#1A3657_50%,#122742_100%)] border-b border-[#3F73A6] dark:border-[#2A496B]">
           <div className="px-4 sm:px-5 pt-3 pb-2.5 flex flex-col md:flex-row md:items-center gap-3">
             <button type="button" onClick={() => setActiveTab('watchlist')} className="flex items-center gap-2 shrink-0 text-left group">
@@ -357,13 +427,15 @@ export default function App() {
             <div className="flex items-center justify-end gap-2 shrink-0">
               <PWAInstallButton />
 
-              <div className="relative">
+              <div className="relative" ref={prefsMenuRef}>
                 <button
                   type="button"
                   onClick={() => {
                     setPrefsMenuOpen((o) => !o);
                     setAccountMenuOpen(false);
                   }}
+                  aria-expanded={prefsMenuOpen}
+                  aria-haspopup="menu"
                   aria-label="Player & offline preferences"
                   title="Player & offline preferences"
                   className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold shadow-xs whitespace-nowrap shrink-0 ${BTN_SILVER}`}
@@ -373,8 +445,8 @@ export default function App() {
                 </button>
                 {prefsMenuOpen && (
                   <div
+                    role="menu"
                     className="absolute right-0 mt-1.5 w-64 bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-xs p-2.5 shadow-xl z-40 space-y-2 text-[#1A2430] dark:text-[#E6EEF6]"
-                    onMouseLeave={() => setPrefsMenuOpen(false)}
                   >
                     <p className="text-[11px] font-bold uppercase tracking-wide text-[#355A82] dark:text-[#93ADC7] border-b border-[#D7E1EC] dark:border-[#213347] pb-1">
                       Player &amp; Offline Settings
@@ -445,22 +517,27 @@ export default function App() {
                 {theme === 'light' ? 'Dark Mode' : 'Light Mode'}
               </button>
 
-              <div className="relative">
+              <div className="relative" ref={accountMenuRef}>
                 {!authReady ? (
                   <span className="text-xs text-white/90 whitespace-nowrap">Loading...</span>
                 ) : user ? (
                   <>
                     <button
                       type="button"
-                      onClick={() => setAccountMenuOpen((o) => !o)}
+                      onClick={() => {
+                        setAccountMenuOpen((o) => !o);
+                        setPrefsMenuOpen(false);
+                      }}
+                      aria-expanded={accountMenuOpen}
+                      aria-haspopup="menu"
                       className={`px-3 py-1.5 text-xs font-bold shadow-xs whitespace-nowrap max-w-[160px] truncate ${BTN_GOLD}`}
                     >
                       {user.displayName || user.email || 'Account'}
                     </button>
                     {accountMenuOpen && (
                       <div
+                        role="menu"
                         className="absolute right-0 mt-1.5 w-56 bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-xs p-2 shadow-xl z-40 space-y-1 text-[#1A2430] dark:text-[#E6EEF6]"
-                        onMouseLeave={() => setAccountMenuOpen(false)}
                       >
                         <div className="px-2.5 py-1.5 border-b border-[#D7E1EC] dark:border-[#213347]">
                           <p className="text-xs font-bold truncate">{user.displayName || 'Signed in'}</p>
@@ -586,10 +663,10 @@ export default function App() {
               onWatch={handleWatchEntry}
               onStepEpisode={handleStepEpisodeAndSync}
               onEdit={setEditingEntry}
-              onGoDiscover={() => navigateToTab('discover')}
-              onGoTheater={() => navigateToTab('theater')}
+              onGoDiscover={handleGoDiscover}
+              onGoTheater={handleGoTheater}
               onQuickAddByRef={handleQuickAddByRef}
-              onOpenMalSync={() => setMalModalOpen(true)}
+              onOpenMalSync={handleOpenMalSync}
               onSyncMalNow={async () => {
                 const res = await mal.reconcileWithMal(false);
                 if (res) setImportNotice(`Synced with MyAnimeList (${res.pulled} pulled, ${res.pushed} pushed).`);

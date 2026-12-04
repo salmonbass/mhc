@@ -26,6 +26,7 @@ import { FilterRandomPanel } from './FilterRandomPanel';
 import { MediaActions } from './MediaActions';
 
 const FALLBACK_HERO_BACKDROP = '/src/assets/images/cinema_screening_backdrop_1796098682619.jpg';
+const AIRING_TIME_FORMATTER = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
 
 interface DiscoverViewProps {
   mode: 'discover' | 'airing';
@@ -603,9 +604,7 @@ export function DiscoverView({ mode, entries = [], entryMap, onWatchMedia, onTra
                     const tracked = entryMap.get(media.id);
                     const nextEp = resolveTargetEpisode(media, tracked);
                     const airingAt = media.nextAiringEpisode?.airingAt || 0;
-                    const timeText = airingAt
-                      ? new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' }).format(new Date(airingAt * 1000))
-                      : '';
+                    const timeText = airingAt ? AIRING_TIME_FORMATTER.format(new Date(airingAt * 1000)) : '';
                     return (
                       <div
                         key={media.id}

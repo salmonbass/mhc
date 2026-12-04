@@ -200,9 +200,25 @@ export function formatTimestamp(totalSeconds: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
 }
 
+let cachedEpProgressMap: Record<string, EpisodeProgressRecord> | null = null;
+let cachedRecentMap: Record<number, RecentlyWatchedRecord> | null = null;
+let cachedDismissedMap: Record<number, number> | null = null;
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === LOCAL_EP_PROGRESS_KEY) cachedEpProgressMap = null;
+    else if (e.key === LOCAL_RECENTLY_WATCHED_KEY) cachedRecentMap = null;
+    else if (e.key === LOCAL_DISMISSED_RECENT_KEY) cachedDismissedMap = null;
+  });
+}
+
 export function loadEpisodeProgressMap(): Record<string, EpisodeProgressRecord> {
+  if (cachedEpProgressMap) return cachedEpProgressMap;
   const parsed = readJsonStorage<Record<string, Partial<EpisodeProgressRecord>>>(LOCAL_EP_PROGRESS_KEY, {});
-  if (!parsed || typeof parsed !== 'object') return {};
+  if (!parsed || typeof parsed !== 'object') {
+    cachedEpProgressMap = {};
+    return cachedEpProgressMap;
+  }
   const clean: Record<string, EpisodeProgressRecord> = {};
   for (const [k, v] of Object.entries(parsed)) {
     if (!v || typeof v.anilistId !== 'number' || typeof v.episode !== 'number') continue;
@@ -216,13 +232,15 @@ export function loadEpisodeProgressMap(): Record<string, EpisodeProgressRecord> 
       updatedAtMs: Number(v.updatedAtMs || Date.now()),
     };
   }
+  cachedEpProgressMap = clean;
   return clean;
 }
 
 export function saveEpisodeProgressLocal(record: EpisodeProgressRecord): void {
-  const map = loadEpisodeProgressMap();
+  const map = { ...loadEpisodeProgressMap() };
   const key = `${record.anilistId}:${record.episode}`;
   if (record.seconds < 5) {
+    if (!(key in map)) return;
     delete map[key];
   } else {
     map[key] = {
@@ -234,13 +252,19 @@ export function saveEpisodeProgressLocal(record: EpisodeProgressRecord): void {
     };
   }
   const top = Object.entries(map).sort((a, b) => b[1].updatedAtMs - a[1].updatedAtMs).slice(0, 200);
-  writeJsonStorage(LOCAL_EP_PROGRESS_KEY, Object.fromEntries(top));
+  const next = Object.fromEntries(top);
+  cachedEpProgressMap = next;
+  writeJsonStorage(LOCAL_EP_PROGRESS_KEY, next);
 }
 
 export function clearEpisodeProgressLocal(anilistId: number, episode: number): void {
   const map = loadEpisodeProgressMap();
-  delete map[`${anilistId}:${episode}`];
-  writeJsonStorage(LOCAL_EP_PROGRESS_KEY, map);
+  const key = `${anilistId}:${episode}`;
+  if (!(key in map)) return;
+  const next = { ...map };
+  delete next[key];
+  cachedEpProgressMap = next;
+  writeJsonStorage(LOCAL_EP_PROGRESS_KEY, next);
 }
 
 export function getSavedEpisodeSeconds(anilistId: number, episode: number, entry?: WatchlistEntry): number {
@@ -291,45 +315,60 @@ export function saveActiveTheaterSession(activeTab: NavTab, session: TheaterSess
 }
 
 export function loadRecentlyWatchedMap(): Record<number, RecentlyWatchedRecord> {
+  if (cachedRecentMap) return cachedRecentMap;
   const parsed = readJsonStorage<Record<string, Partial<RecentlyWatchedRecord>>>(LOCAL_RECENTLY_WATCHED_KEY, {});
-  if (!parsed || typeof parsed !== 'object') return {};
+  if (!parsed || typeof parsed !== 'object') {
+    cachedRecentMap = {};
+    return cachedRecentMap;
+  }
   const clean: Record<number, RecentlyWatchedRecord> = {};
   for (const v of Object.values(parsed)) {
     if (!v || typeof v.anilistId !== 'number') continue;
     const id = clampInt(v.anilistId, 1, 999999999);
     clean[id] = { anilistId: id, episode: clampInt(Number(v.episode || 1), 1, 5000), watchedAtMs: Number(v.watchedAtMs || Date.now()) };
   }
+  cachedRecentMap = clean;
   return clean;
 }
 
 export function loadDismissedRecentMap(): Record<number, number> {
+  if (cachedDismissedMap) return cachedDismissedMap;
   const parsed = readJsonStorage<Record<string, unknown>>(LOCAL_DISMISSED_RECENT_KEY, {});
-  if (!parsed || typeof parsed !== 'object') return {};
+  if (!parsed || typeof parsed !== 'object') {
+    cachedDismissedMap = {};
+    return cachedDismissedMap;
+  }
   const clean: Record<number, number> = {};
   for (const [k, v] of Object.entries(parsed)) {
     const id = Number(k);
     const ts = Number(v);
     if (Number.isFinite(id) && id > 0 && Number.isFinite(ts) && ts > 0) clean[clampInt(id, 1, 999999999)] = ts;
   }
+  cachedDismissedMap = clean;
   return clean;
 }
 
 export function dismissFromRecentlyWatched(anilistId: number): void {
-  const dismissed = loadDismissedRecentMap();
+  const dismissed = { ...loadDismissedRecentMap() };
   dismissed[clampInt(anilistId, 1, 999999999)] = Date.now();
+  cachedDismissedMap = dismissed;
   writeJsonStorage(LOCAL_DISMISSED_RECENT_KEY, dismissed);
 }
 
 export function recordRecentlyWatched(anilistId: number, episode: number): void {
   const id = clampInt(anilistId, 1, 999999999);
-  const map = loadRecentlyWatchedMap();
+  const map = { ...loadRecentlyWatchedMap() };
   map[id] = { anilistId: id, episode: clampInt(episode, 1, 5000), watchedAtMs: Date.now() };
   const top = Object.values(map).sort((a, b) => b.watchedAtMs - a.watchedAtMs).slice(0, 50);
-  writeJsonStorage(LOCAL_RECENTLY_WATCHED_KEY, Object.fromEntries(top.map((item) => [item.anilistId, item])));
+  const next = Object.fromEntries(top.map((item) => [item.anilistId, item]));
+  cachedRecentMap = next;
+  writeJsonStorage(LOCAL_RECENTLY_WATCHED_KEY, next);
 
   const dismissed = loadDismissedRecentMap();
   if (dismissed[id]) {
-    delete dismissed[id];
-    writeJsonStorage(LOCAL_DISMISSED_RECENT_KEY, dismissed);
+    const nextDismissed = { ...dismissed };
+    delete nextDismissed[id];
+    cachedDismissedMap = nextDismissed;
+    writeJsonStorage(LOCAL_DISMISSED_RECENT_KEY, nextDismissed);
   }
 }

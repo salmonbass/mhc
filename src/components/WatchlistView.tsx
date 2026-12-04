@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { LayoutGrid, LayoutList, Link2, Play, Plus, RefreshCw, Rows3, Shuffle, SlidersHorizontal, Tv, X } from 'lucide-react';
 import { formatAiringCountdown, parseAnimeReference } from '../lib/anilist';
 import {
@@ -7,7 +7,7 @@ import {
   getSavedEpisodeSeconds,
   WATCH_STATUS_LABELS,
 } from '../lib/storage';
-import { BTN_GOLD, BTN_GREEN, BTN_SILVER, folderTabCls, INPUT_CLS, PANEL_HEADER, TAB_BAR_CLS } from '../lib/ui';
+import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS, PANEL_HEADER } from '../lib/ui';
 import type { WatchStatus, WatchlistEntry } from '../types/anime';
 import { AnimePoster } from './AnimePoster';
 
@@ -43,7 +43,10 @@ const FILTER_TABS: Array<{ id: FilterTab; label: string }> = [
   { id: 'dropped', label: 'Dropped' },
 ];
 
-function WatchlistRow({
+const TODAY_FORMATTER = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const TIME_FORMATTER = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
+
+const WatchlistRow = memo(function WatchlistRow({
   item,
   idx,
   condensed,
@@ -255,7 +258,7 @@ function WatchlistRow({
       </div>
     </div>
   );
-}
+});
 
 export function WatchlistView({
   entries,
@@ -308,8 +311,12 @@ export function WatchlistView({
     }
   };
 
-  const todayStr = useMemo(() => new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date()), []);
-  const timeStr = useMemo(() => new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' }).format(new Date()), []);
+  const handleSelectCollection = useCallback((col: string) => {
+    setCollectionFilter((cur) => (cur === col ? '' : col));
+  }, []);
+
+  const todayStr = useMemo(() => TODAY_FORMATTER.format(new Date()), []);
+  const timeStr = useMemo(() => TIME_FORMATTER.format(new Date()), []);
   const greeting = useMemo(() => {
     const hr = new Date().getHours();
     return hr < 12 ? 'Good Morning' : hr < 17 ? 'Good Afternoon' : 'Good Evening';
@@ -430,8 +437,17 @@ export function WatchlistView({
     }
   };
 
+  const hasActiveSidebarFilters = Boolean(filter !== 'all' || genreFilter || collectionFilter || searchQuery);
+
+  const resetAllFilters = () => {
+    setFilter('all');
+    setGenreFilter('');
+    setCollectionFilter('');
+    onSearchQueryChange('');
+  };
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <div className="flex items-center justify-between border-b border-[#C5D5E5] dark:border-[#2A425C] pb-2">
         <h1 className="text-[20px] font-bold tracking-tight text-[#527EA8] dark:text-[#7CC4FA]">
           {greeting}
@@ -456,496 +472,618 @@ export function WatchlistView({
         ))}
       </section>
 
-      <section className="space-y-2.5">
-        <div className={`${TAB_BAR_CLS} flex-col lg:flex-row lg:items-end justify-between gap-2`}>
-          <div className="flex flex-wrap items-end gap-1">
-            {FILTER_TABS.map((tab) => (
-              <button key={tab.id} type="button" onClick={() => setFilter(tab.id)} className={folderTabCls(filter === tab.id)}>
-                {tab.label}
-                <span className="ml-1.5 font-mono tabular-nums text-[#5E768E] dark:text-[#7A96B3]">{countsByStatus[tab.id]}</span>
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 pb-1.5 shrink-0">
-            {entries.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (!rouletteOpen) {
-                    setRouletteOpen(true);
-                    spinRoulette(rouletteCandidates, null);
-                  } else {
-                    setRouletteOpen(false);
-                  }
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold ${rouletteOpen ? BTN_GOLD : BTN_SILVER} whitespace-nowrap`}
-              >
-                <Shuffle className="w-3.5 h-3.5 text-[#1F6B2E] dark:text-emerald-400" />
-                Tonight&apos;s Watch
-              </button>
-            )}
-            <button type="button" onClick={onGoTheater} className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold ${BTN_SILVER} whitespace-nowrap`}>
-              <Tv className="w-3.5 h-3.5 text-[#2B70B3] dark:text-[#7CC4FA]" />
-              Open Theater
-            </button>
-            {malConnected && onSyncMalNow && (
-              <button
-                type="button"
-                onClick={() => void onSyncMalNow()}
-                disabled={malSyncing}
-                title="Sync both ways with MyAnimeList"
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold ${BTN_GREEN} disabled:opacity-50 whitespace-nowrap`}
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${malSyncing ? 'animate-spin' : ''}`} />
-                {malSyncing ? 'Syncing...' : 'Sync MAL'}
-              </button>
-            )}
-            <button type="button" onClick={onOpenMalSync} className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold ${BTN_GOLD} whitespace-nowrap`}>
-              <Link2 className="w-3.5 h-3.5" />
-              {malConnected ? `MAL: @${linkedMalUsername || 'Synced'}` : linkedMalUsername ? `MAL: ${linkedMalUsername}` : 'Link MyAnimeList'}
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-[#F4F8FC] dark:bg-[#131E2C] border border-[#C6D7E8] dark:border-[#2E4866] px-3 py-2">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <label htmlFor="watchlist-sort" className="font-bold text-[#355A82] dark:text-[#93ADC7]">
-              Sort by:
-            </label>
-            <select id="watchlist-sort" value={sortBy} onChange={(e) => setSortBy(e.target.value as SortOption)} className={`${INPUT_CLS} px-2.5 py-1 text-xs`}>
-              <option value="updated">Recently updated</option>
-              <option value="title">Title A–Z</option>
-              <option value="rating">Highest rated</option>
-              <option value="progress">Most episodes</option>
-            </select>
-
-            <div className="flex items-center gap-1" role="group" aria-label="List layout">
-              <span className="font-bold text-[#355A82] dark:text-[#93ADC7] ml-1">Layout:</span>
-              <div className="inline-flex border border-[#8CA2B8] dark:border-[#3E5571] bg-white dark:bg-[#090E14]">
-                {([
-                  { id: 'standard', label: 'Standard', icon: Rows3 },
-                  { id: 'condensed', label: 'Condensed', icon: LayoutList },
-                  { id: 'boxes', label: 'Boxes', icon: LayoutGrid },
-                ] as const).map((opt, idx) => {
-                  const Icon = opt.icon;
-                  const active = layout === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => handleSelectLayout(opt.id)}
-                      aria-pressed={active}
-                      className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-bold whitespace-nowrap transition-colors ${
-                        idx > 0 ? 'border-l border-[#8CA2B8] dark:border-[#3E5571]' : ''
-                      } ${
-                        active
-                          ? 'bg-[linear-gradient(180deg,#E8F3D4_0%,#CCE39E_100%)] dark:bg-[linear-gradient(180deg,#3E6B14_0%,#2A4A0D_100%)] text-[#1D3B06] dark:text-[#ECFCCB]'
-                          : 'bg-[linear-gradient(180deg,#FFFFFF_0%,#E6EEF6_100%)] dark:bg-[linear-gradient(180deg,#223247_0%,#182433_100%)] text-[#355A82] dark:text-[#93ADC7] hover:text-[#004C99] dark:hover:text-[#7CC4FA]'
-                      }`}
-                    >
-                      <Icon className="w-3.5 h-3.5" />
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => onSearchQueryChange('')}
-                className="px-2 py-1 text-[11px] font-bold bg-white dark:bg-[#090E14] border border-[#8EA8C3] dark:border-[#3A5778] text-[#004C99] dark:text-[#7CC4FA]"
-              >
-                Filter: &ldquo;{searchQuery}&rdquo; ×
-              </button>
-            )}
-            {genreFilter && (
-              <button
-                type="button"
-                onClick={() => setGenreFilter('')}
-                className="px-2 py-1 text-[11px] font-bold bg-[#E8F3D4] dark:bg-[#1E2E14] border border-[#79AC30] dark:border-[#5D8C22] text-[#1D3B06] dark:text-[#D9F99D]"
-              >
-                Genre: {genreFilter} ×
-              </button>
-            )}
-            {collectionFilter && (
-              <button
-                type="button"
-                onClick={() => setCollectionFilter('')}
-                className="px-2 py-1 text-[11px] font-bold bg-[#FFF7E0] dark:bg-[#2A2008] border border-[#D4911E] text-[#2F1D00] dark:text-[#FFE27D]"
-              >
-                Shelf: {collectionFilter} ×
-              </button>
-            )}
-          </div>
-
-          <form onSubmit={handleQuickAdd} className="flex items-center gap-1.5">
-            <label htmlFor="watchlist-quick-add" className="text-xs font-bold text-[#355A82] dark:text-[#93ADC7] whitespace-nowrap">
-              Quick Add:
-            </label>
-            <input
-              id="watchlist-quick-add"
-              type="text"
-              value={quickInput}
-              onChange={(e) => setQuickInput(e.target.value)}
-              placeholder="AniList or MAL URL..."
-              aria-label="Add by AniList ID, AniList URL, or MyAnimeList URL"
-              className={`w-44 sm:w-52 px-2.5 py-1 text-xs ${INPUT_CLS}`}
-            />
-            <button type="submit" disabled={quickAdding || !quickInput.trim()} className={`inline-flex items-center gap-1 px-3 py-1 text-xs font-bold ${BTN_GREEN} disabled:opacity-45 whitespace-nowrap shrink-0`}>
-              <Plus className="w-3.5 h-3.5" />
-              {quickAdding ? 'Adding...' : 'Add ID'}
-            </button>
-          </form>
-        </div>
-
-        {quickError && (
-          <p className="text-xs text-[#B91C1C] dark:text-rose-400 font-medium" role="alert">
-            {quickError}
-          </p>
-        )}
-
-        {collectionShelves.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#C6D7E8] dark:border-[#2E4866] px-3 py-1.5">
-            <span className="text-[11px] font-bold text-[#355A82] dark:text-[#93ADC7] mr-1">Collections:</span>
-            <button
-              type="button"
-              onClick={() => setCollectionFilter('')}
-              className={`px-2 py-0.5 text-[11px] font-bold border rounded-xs ${
-                !collectionFilter
-                  ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] border-[#B5720C]'
-                  : 'bg-white dark:bg-[#0F1722] text-[#355A82] dark:text-[#93ADC7] border-[#9FB4C9] dark:border-[#2E4866]'
-              }`}
-            >
-              All Shelves
-            </button>
-            {collectionShelves.map(([shelf, count]) => (
-              <button
-                key={shelf}
-                type="button"
-                onClick={() => setCollectionFilter((cur) => (cur === shelf ? '' : shelf))}
-                className={`px-2 py-0.5 text-[11px] font-bold border rounded-xs ${
-                  collectionFilter === shelf
-                    ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] border-[#B5720C]'
-                    : 'bg-white dark:bg-[#0F1722] text-[#004C99] dark:text-[#7CC4FA] border-[#9FB4C9] dark:border-[#2E4866] hover:border-[#4982B8]'
-                }`}
-              >
-                {shelf} <span className="opacity-75 tabular-nums">({count})</span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        {rouletteOpen && (
-          <section className="border border-[#79AC30] dark:border-[#5D8C22] bg-[#F7FAFC] dark:bg-[#131E2C]">
-            <div className={`${PANEL_HEADER} px-4 py-2 flex items-center justify-between gap-2`}>
-              <div className="flex items-center gap-2 min-w-0">
-                <Shuffle className="w-3.5 h-3.5 text-[#FFE27D] shrink-0" />
-                <h2 className="text-sm font-bold truncate">Pick Tonight&apos;s Watch</h2>
-                <span className="text-[11px] text-[#DCE7F2] dark:text-[#93ADC7] tabular-nums whitespace-nowrap">
-                  ({rouletteCandidates.length} {rouletteCandidates.length === 1 ? 'match' : 'matches'})
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setRouletteOpen(false)}
-                aria-label="Close Tonight's Watch picker"
-                className="text-[#DCE7F2] hover:text-white p-0.5"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-3.5 space-y-3 bg-white dark:bg-[#0F1722]">
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <select
-                  value={roulettePoolMode}
-                  onChange={(e) => setRoulettePoolMode(e.target.value as 'plan_to_watch' | 'ptw_hold' | 'active')}
-                  aria-label="Watchlist status pool"
-                  className={`${INPUT_CLS} px-2.5 py-1 text-xs font-bold`}
-                >
-                  <option value="plan_to_watch">Plan to Watch ({countsByStatus.plan_to_watch})</option>
-                  <option value="ptw_hold">
-                    Plan to Watch + On Hold ({countsByStatus.plan_to_watch + countsByStatus.on_hold})
-                  </option>
-                  <option value="active">
-                    Watching + Plan to Watch ({countsByStatus.watching + countsByStatus.plan_to_watch})
-                  </option>
-                </select>
-
-                {collectionShelves.length > 0 && (
-                  <select
-                    value={rouletteShelf}
-                    onChange={(e) => setRouletteShelf(e.target.value)}
-                    aria-label="Filter pick by collection shelf"
-                    className={`${INPUT_CLS} px-2.5 py-1 text-xs`}
-                  >
-                    <option value="">Any Shelf</option>
-                    {collectionShelves.map(([shelf, count]) => (
-                      <option key={shelf} value={shelf}>
-                        {shelf} ({count})
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                {topGenres.length > 0 && (
-                  <select
-                    value={rouletteGenre}
-                    onChange={(e) => setRouletteGenre(e.target.value)}
-                    aria-label="Filter pick by genre"
-                    className={`${INPUT_CLS} px-2.5 py-1 text-xs`}
-                  >
-                    <option value="">Any Genre</option>
-                    {topGenres.map((g) => (
-                      <option key={g} value={g}>
-                        {g}
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                <select
-                  value={rouletteLength}
-                  onChange={(e) => setRouletteLength(e.target.value as 'any' | 'short' | 'standard')}
-                  aria-label="Filter pick by episode length"
-                  className={`${INPUT_CLS} px-2.5 py-1 text-xs`}
-                >
-                  <option value="any">Any Length</option>
-                  <option value="short">Short (1–13 eps)</option>
-                  <option value="standard">Standard (14–26 eps)</option>
-                </select>
-              </div>
-
-              {pickedEntry ? (
-                <div className="border border-[#B8C9DA] dark:border-[#2E4866] bg-[#F4F8FC] dark:bg-[#131E2C] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-start sm:items-center gap-3 min-w-0">
-                    <div className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0">
-                      <AnimePoster src={pickedEntry.coverImage} alt={pickedEntry.title} className="w-12 h-17" />
-                    </div>
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onEdit(pickedEntry)}
-                          className="text-sm font-bold text-[#004C99] dark:text-[#7CC4FA] hover:underline text-left truncate max-w-md"
-                        >
-                          {pickedEntry.title}
-                        </button>
-                        <span className="px-1.5 py-0.5 text-[10px] font-bold bg-[#E8F3D4] dark:bg-[#1E2E14] border border-[#79AC30] dark:border-[#5D8C22] text-[#1D3B06] dark:text-[#D9F99D] rounded-xs">
-                          {WATCH_STATUS_LABELS[pickedEntry.watchStatus]}
-                        </span>
-                      </div>
-                      <p className="text-xs text-[#42586E] dark:text-[#9FB6CE] tabular-nums">
-                        {pickedEntry.format || 'TV'}
-                        {pickedEntry.totalEpisodes > 0 ? ` · ${pickedEntry.totalEpisodes} eps` : ''}
-                        {pickedEntry.rating > 0 ? ` · Rated ${pickedEntry.rating}/10` : ''}
-                        {pickedEntry.genres.length > 0 ? ` · ${pickedEntry.genres.slice(0, 3).join(', ')}` : ''}
-                      </p>
-                      {pickedEntry.collections && pickedEntry.collections.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1">
-                          {pickedEntry.collections.map((col) => (
-                            <span
-                              key={col}
-                              className="px-1.5 py-0.5 text-[10px] font-bold bg-white dark:bg-[#0F1722] border border-[#B8C9DA] dark:border-[#34506E] text-[#1E4770] dark:text-[#7CC4FA] rounded-xs"
-                            >
-                              {col}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => onWatch(pickedEntry, getNextEpisodeForEntry(pickedEntry))}
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold tabular-nums ${BTN_GOLD}`}
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      Watch Ep {getNextEpisodeForEntry(pickedEntry)}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => spinRoulette(rouletteCandidates, pickedEntry.anilistId)}
-                      disabled={rouletteCandidates.length <= 1}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold disabled:opacity-45 ${BTN_GREEN}`}
-                    >
-                      <Shuffle className="w-3.5 h-3.5" />
-                      Pick Another
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="border border-[#D7E1EC] dark:border-[#213347] bg-[#F4F8FC] dark:bg-[#131E2C] p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <p className="text-[#4C5F73] dark:text-[#93ADC7]">
-                    No saved entries match those filters right now. Try expanding the status pool or clearing shelf/genre filters.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRoulettePoolMode('active');
-                      setRouletteShelf('');
-                      setRouletteGenre('');
-                      setRouletteLength('any');
-                    }}
-                    className={`px-3 py-1 text-xs font-bold ${BTN_SILVER}`}
-                  >
-                    Reset Filters
-                  </button>
-                </div>
-              )}
-            </div>
-          </section>
-        )}
-      </section>
-
-      {loading && entries.length === 0 ? (
-        <div className="border border-[#9AB0C6] dark:border-[#2E4866] bg-white dark:bg-[#0F1722] divide-y divide-[#D7E1EC] dark:divide-[#213347]">
-          {[1, 2, 3, 4].map((n) => (
-            <div key={n} className="p-4 flex items-center gap-4 animate-pulse">
-              <div className="w-11 h-15 bg-[#E2EAF2] dark:bg-[#1B2A3D] shrink-0" />
-              <div className="flex-1 space-y-2">
-                <div className="h-4 w-48 bg-[#E2EAF2] dark:bg-[#1B2A3D]" />
-                <div className="h-3 w-32 bg-[#EEF4FA] dark:bg-[#152233]" />
-              </div>
-              <div className="h-8 w-28 bg-[#E2EAF2] dark:bg-[#1B2A3D]" />
-            </div>
-          ))}
-        </div>
-      ) : entries.length === 0 ? (
-        <div className="border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C] p-10 text-center space-y-4">
-          <h3 className="text-xl font-bold text-[#1E4770] dark:text-[#E6EEF6]">Your watchlist is empty</h3>
-          <p className="text-sm text-[#4C5F73] dark:text-[#93ADC7] max-w-md mx-auto leading-relaxed">
-            Search the AniList catalog in Discover, link your MyAnimeList account, or enter an AniList ID above to track episodes and stream on AniEmbed.
-          </p>
-          <div className="pt-1 flex flex-wrap items-center justify-center gap-3">
-            <button type="button" onClick={onOpenMalSync} className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold ${BTN_GOLD}`}>
-              <Link2 className="w-4 h-4" />
-              Link MyAnimeList
-            </button>
-            <button type="button" onClick={onGoDiscover} className={`px-4 py-2 text-xs font-bold ${BTN_SILVER}`}>
-              Browse Anime Catalog
-            </button>
-          </div>
-        </div>
-      ) : filteredEntries.length === 0 ? (
-        <div className="border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C] p-8 text-center space-y-2">
-          <p className="text-sm font-bold text-[#1E4770] dark:text-[#E6EEF6]">No matches in this view</p>
-          <p className="text-xs text-[#4C5F73] dark:text-[#93ADC7]">Clear your search filter or switch to All to view your {entries.length} tracked series.</p>
-        </div>
-      ) : (
-        <section className="border border-[#9AB0C6] dark:border-[#2E4866]">
-          <div className={`${PANEL_HEADER} px-4 py-2 flex items-center justify-between`}>
-            <div className="flex items-baseline gap-2.5">
-              <h2 className="text-sm font-bold">Watchlist ({filteredEntries.length})</h2>
-              <span className="text-[11px] text-[#DCE7F2] dark:text-[#93ADC7]">as of {timeStr}</span>
-            </div>
-            <span className="text-[11px] text-[#DCE7F2] dark:text-[#93ADC7] hidden sm:inline">Stream directly via AniEmbed or click title to edit</span>
-          </div>
-
-          {layout === 'boxes' ? (
-            <div className="p-3 bg-white dark:bg-[#0F1722] grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
-              {filteredEntries.map((item) => {
-                const nextEpisode = getNextEpisodeForEntry(item);
+      <div className="flex flex-col lg:flex-row lg:items-start gap-4">
+        {/* Left Sidebar: Status Filters, Collections & Genres */}
+        <aside aria-label="Watchlist filters" className="w-full lg:w-[232px] shrink-0 lg:sticky lg:top-4 space-y-3">
+          {/* Mobile / Tablet Compact Status Filter Bar */}
+          <div className="lg:hidden border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFD] dark:bg-[#131E2C] p-2 space-y-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              {FILTER_TABS.map((tab) => {
+                const active = filter === tab.id;
                 return (
-                  <article
-                    key={item.anilistId}
-                    className="bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] flex flex-col hover:border-[#4982B8] dark:hover:border-[#5D9AD4] transition-colors"
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setFilter(tab.id)}
+                    aria-pressed={active}
+                    className={`px-2.5 py-1.5 text-xs font-bold flex items-center justify-between gap-2 border rounded-xs transition-colors ${
+                      active
+                        ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#FBBF24_0%,#D97706_100%)] text-[#2F1D00] dark:text-[#1C0F00] border-[#B5720C] dark:border-[#92400E]'
+                        : 'bg-white dark:bg-[#0F1722] text-[#1E4770] dark:text-[#C7DAEE] border-[#B8C9DA] dark:border-[#2E4866]'
+                    }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => onWatch(item, nextEpisode)}
-                      title={`Watch Ep ${nextEpisode} of ${item.title}`}
-                      className="group relative aspect-[3/4] w-full overflow-hidden border-b border-[#D7E1EC] dark:border-[#213347] text-left"
-                    >
-                      <AnimePoster src={item.coverImage} alt={item.title} className="w-full h-full transition-transform duration-200 group-hover:scale-[1.03]" />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2">
-                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#FFE27D] tabular-nums">
-                          <Play className="w-3 h-3 fill-current" />
-                          Watch Ep {nextEpisode}
-                        </span>
-                      </div>
-                    </button>
-                    <div className="p-2.5 flex-1 flex flex-col justify-between gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => onEdit(item)}
-                        className="text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] hover:underline line-clamp-2 leading-snug text-left"
-                      >
-                        {item.title}
-                      </button>
-                      <div className="flex items-center justify-between gap-1.5 text-[11px] tabular-nums text-[#4C5F73] dark:text-[#93ADC7]">
-                        <span>
-                          Ep {item.currentEpisode}
-                          {item.totalEpisodes > 0 ? `/${item.totalEpisodes}` : ''}
-                        </span>
-                        {item.rating > 0 ? (
-                          <span className="font-bold text-[#B45309] dark:text-amber-400">{item.rating}/10</span>
-                        ) : (
-                          <span className="truncate text-[#5D738A] dark:text-[#7A96B3]">{WATCH_STATUS_LABELS[item.watchStatus]}</span>
-                        )}
-                      </div>
-                    </div>
-                  </article>
+                    <span className="truncate">{tab.label}</span>
+                    <span className="font-mono tabular-nums text-[11px] opacity-80">{countsByStatus[tab.id]}</span>
+                  </button>
                 );
               })}
             </div>
-          ) : (
-            <div className="divide-y divide-[#D7E1EC] dark:divide-[#213347]">
-              {filteredEntries.map((item, idx) => (
-                <WatchlistRow
-                  key={item.anilistId}
-                  item={item}
-                  idx={idx}
-                  condensed={layout === 'condensed'}
-                  onWatch={onWatch}
-                  onStepEpisode={onStepEpisode}
-                  onEdit={onEdit}
-                  onSelectCollection={(col) => setCollectionFilter((cur) => (cur === col ? '' : col))}
+
+            {collectionShelves.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-[#DCE5EE] dark:border-[#213347]">
+                <span className="text-[11px] font-bold text-[#355A82] dark:text-[#93ADC7] mr-0.5">Shelves:</span>
+                {collectionShelves.map(([shelf, count]) => (
+                  <button
+                    key={shelf}
+                    type="button"
+                    onClick={() => handleSelectCollection(shelf)}
+                    className={`px-2 py-0.5 text-[11px] font-bold border rounded-xs ${
+                      collectionFilter === shelf
+                        ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] border-[#B5720C]'
+                        : 'bg-white dark:bg-[#0F1722] text-[#004C99] dark:text-[#7CC4FA] border-[#9FB4C9] dark:border-[#2E4866]'
+                    }`}
+                  >
+                    {shelf} ({count})
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Desktop Left Sidebar */}
+          <div className="hidden lg:block border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFD] dark:bg-[#131E2C]">
+            <div className={`${PANEL_HEADER} px-3 py-2 flex items-center justify-between gap-2`}>
+              <span className="text-xs font-bold tracking-wide uppercase">Status</span>
+              {hasActiveSidebarFilters && (
+                <button
+                  type="button"
+                  onClick={resetAllFilters}
+                  className="text-[11px] font-bold text-[#FFE27D] hover:underline whitespace-nowrap"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+
+            <nav aria-label="Watchlist status filters" className="p-1.5 space-y-1 bg-white dark:bg-[#0F1722]">
+              {FILTER_TABS.map((tab) => {
+                const active = filter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setFilter(tab.id)}
+                    aria-current={active ? 'page' : undefined}
+                    className={`w-full px-2.5 py-1.5 text-xs font-bold flex items-center justify-between gap-2 border rounded-xs transition-colors text-left ${
+                      active
+                        ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#FBBF24_0%,#D97706_100%)] text-[#2F1D00] dark:text-[#1C0F00] border-[#B5720C] dark:border-[#92400E] shadow-xs'
+                        : 'bg-transparent border-transparent text-[#24374A] dark:text-[#C7DAEE] hover:bg-[#EAF3FC] dark:hover:bg-[#19283B] hover:border-[#B8C9DA] dark:hover:border-[#2E4866]'
+                    }`}
+                  >
+                    <span className="truncate">{tab.label}</span>
+                    <span
+                      className={`font-mono tabular-nums text-[11px] px-1.5 py-0.5 rounded-xs ${
+                        active
+                          ? 'bg-white/45 dark:bg-black/20 text-[#2F1D00] dark:text-[#1C0F00]'
+                          : 'bg-[#EEF4FA] dark:bg-[#162231] text-[#4D6C8C] dark:text-[#8FA8C2]'
+                      }`}
+                    >
+                      {countsByStatus[tab.id]}
+                    </span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            {collectionShelves.length > 0 && (
+              <div className="border-t border-[#C5D5E5] dark:border-[#2A425C]">
+                <div className="bg-[#EEF4FA] dark:bg-[#162231] px-3 py-1.5 border-b border-[#D7E1EC] dark:border-[#213347] flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-[#355A82] dark:text-[#93ADC7]">
+                    Collections
+                  </span>
+                  {collectionFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setCollectionFilter('')}
+                      className="text-[11px] font-bold text-[#004C99] dark:text-[#7CC4FA] underline"
+                    >
+                      All
+                    </button>
+                  )}
+                </div>
+                <div className="p-1.5 space-y-1 bg-white dark:bg-[#0F1722] max-h-48 overflow-y-auto">
+                  {collectionShelves.map(([shelf, count]) => {
+                    const active = collectionFilter === shelf;
+                    return (
+                      <button
+                        key={shelf}
+                        type="button"
+                        onClick={() => handleSelectCollection(shelf)}
+                        className={`w-full px-2.5 py-1 text-xs flex items-center justify-between gap-2 border rounded-xs text-left transition-colors ${
+                          active
+                            ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] border-[#B5720C] font-bold'
+                            : 'bg-transparent border-transparent text-[#004C99] dark:text-[#7CC4FA] hover:bg-[#EAF3FC] dark:hover:bg-[#19283B] hover:border-[#B8C9DA] dark:hover:border-[#2E4866] font-medium'
+                        }`}
+                      >
+                        <span className="truncate">{shelf}</span>
+                        <span className="font-mono tabular-nums text-[11px] opacity-80">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {topGenres.length > 0 && (
+              <div className="border-t border-[#C5D5E5] dark:border-[#2A425C]">
+                <div className="bg-[#EEF4FA] dark:bg-[#162231] px-3 py-1.5 border-b border-[#D7E1EC] dark:border-[#213347] flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-[#355A82] dark:text-[#93ADC7]">
+                    Genres
+                  </span>
+                  {genreFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setGenreFilter('')}
+                      className="text-[11px] font-bold text-[#004C99] dark:text-[#7CC4FA] underline"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <div className="p-2 bg-white dark:bg-[#0F1722] flex flex-wrap gap-1.5">
+                  {topGenres.map((genre) => {
+                    const active = genreFilter === genre;
+                    return (
+                      <button
+                        key={genre}
+                        type="button"
+                        onClick={() => setGenreFilter((cur) => (cur === genre ? '' : genre))}
+                        className={`px-2 py-0.5 text-[11px] font-bold border rounded-xs transition-colors ${
+                          active
+                            ? 'bg-[#E8F3D4] dark:bg-[#1E2E14] text-[#1D3B06] dark:text-[#D9F99D] border-[#79AC30] dark:border-[#5D8C22]'
+                            : 'bg-[#F4F8FC] dark:bg-[#131E2C] text-[#004C99] dark:text-[#7CC4FA] border-[#C6D7E8] dark:border-[#2E4866] hover:border-[#4982B8]'
+                        }`}
+                      >
+                        {genre}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </aside>
+
+        {/* Right Main Column */}
+        <div className="flex-1 min-w-0 space-y-3">
+          {/* Toolbar Strip */}
+          <div className="bg-[#F4F8FC] dark:bg-[#131E2C] border border-[#C6D7E8] dark:border-[#2E4866] px-3 py-2.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {entries.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!rouletteOpen) {
+                        setRouletteOpen(true);
+                        spinRoulette(rouletteCandidates, null);
+                      } else {
+                        setRouletteOpen(false);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold ${rouletteOpen ? BTN_GOLD : BTN_SILVER} whitespace-nowrap`}
+                  >
+                    <Shuffle className="w-3.5 h-3.5 text-[#1F6B2E] dark:text-emerald-400" />
+                    Tonight&apos;s Watch
+                  </button>
+                )}
+                <button type="button" onClick={onGoTheater} className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold ${BTN_SILVER} whitespace-nowrap`}>
+                  <Tv className="w-3.5 h-3.5 text-[#2B70B3] dark:text-[#7CC4FA]" />
+                  Open Theater
+                </button>
+                {malConnected && onSyncMalNow && (
+                  <button
+                    type="button"
+                    onClick={() => void onSyncMalNow()}
+                    disabled={malSyncing}
+                    title="Sync both ways with MyAnimeList"
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold ${BTN_GREEN} disabled:opacity-50 whitespace-nowrap`}
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${malSyncing ? 'animate-spin' : ''}`} />
+                    {malSyncing ? 'Syncing...' : 'Sync MAL'}
+                  </button>
+                )}
+                <button type="button" onClick={onOpenMalSync} className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold ${BTN_GOLD} whitespace-nowrap`}>
+                  <Link2 className="w-3.5 h-3.5" />
+                  {malConnected ? `MAL: @${linkedMalUsername || 'Synced'}` : linkedMalUsername ? `MAL: ${linkedMalUsername}` : 'Link MyAnimeList'}
+                </button>
+              </div>
+
+              <form onSubmit={handleQuickAdd} className="flex items-center gap-1.5">
+                <label htmlFor="watchlist-quick-add" className="text-xs font-bold text-[#355A82] dark:text-[#93ADC7] whitespace-nowrap">
+                  Quick Add:
+                </label>
+                <input
+                  id="watchlist-quick-add"
+                  type="text"
+                  value={quickInput}
+                  onChange={(e) => setQuickInput(e.target.value)}
+                  placeholder="AniList or MAL URL..."
+                  aria-label="Add by AniList ID, AniList URL, or MyAnimeList URL"
+                  className={`w-40 sm:w-48 px-2.5 py-1 text-xs ${INPUT_CLS}`}
                 />
+                <button type="submit" disabled={quickAdding || !quickInput.trim()} className={`inline-flex items-center gap-1 px-3 py-1 text-xs font-bold ${BTN_GREEN} disabled:opacity-45 whitespace-nowrap shrink-0`}>
+                  <Plus className="w-3.5 h-3.5" />
+                  {quickAdding ? 'Adding...' : 'Add ID'}
+                </button>
+              </form>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#DCE5EE] dark:border-[#213347] text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <label htmlFor="watchlist-sort" className="font-bold text-[#355A82] dark:text-[#93ADC7]">
+                  Sort by:
+                </label>
+                <select id="watchlist-sort" value={sortBy} onChange={(e) => setSortBy(e.target.value as SortOption)} className={`${INPUT_CLS} px-2.5 py-1 text-xs`}>
+                  <option value="updated">Recently updated</option>
+                  <option value="title">Title A–Z</option>
+                  <option value="rating">Highest rated</option>
+                  <option value="progress">Most episodes</option>
+                </select>
+
+                <div className="flex items-center gap-1" role="group" aria-label="List layout">
+                  <span className="font-bold text-[#355A82] dark:text-[#93ADC7] ml-1">Layout:</span>
+                  <div className="inline-flex border border-[#8CA2B8] dark:border-[#3E5571] bg-white dark:bg-[#090E14]">
+                    {([
+                      { id: 'standard', label: 'Standard', icon: Rows3 },
+                      { id: 'condensed', label: 'Condensed', icon: LayoutList },
+                      { id: 'boxes', label: 'Boxes', icon: LayoutGrid },
+                    ] as const).map((opt, idx) => {
+                      const Icon = opt.icon;
+                      const active = layout === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleSelectLayout(opt.id)}
+                          aria-pressed={active}
+                          className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-bold whitespace-nowrap transition-colors ${
+                            idx > 0 ? 'border-l border-[#8CA2B8] dark:border-[#3E5571]' : ''
+                          } ${
+                            active
+                              ? 'bg-[linear-gradient(180deg,#E8F3D4_0%,#CCE39E_100%)] dark:bg-[linear-gradient(180deg,#3E6B14_0%,#2A4A0D_100%)] text-[#1D3B06] dark:text-[#ECFCCB]'
+                              : 'bg-[linear-gradient(180deg,#FFFFFF_0%,#E6EEF6_100%)] dark:bg-[linear-gradient(180deg,#223247_0%,#182433_100%)] text-[#355A82] dark:text-[#93ADC7] hover:text-[#004C99] dark:hover:text-[#7CC4FA]'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {(searchQuery || genreFilter || collectionFilter) && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => onSearchQueryChange('')}
+                      className="px-2 py-0.5 text-[11px] font-bold bg-white dark:bg-[#090E14] border border-[#8EA8C3] dark:border-[#3A5778] text-[#004C99] dark:text-[#7CC4FA]"
+                    >
+                      Filter: &ldquo;{searchQuery}&rdquo; ×
+                    </button>
+                  )}
+                  {genreFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setGenreFilter('')}
+                      className="px-2 py-0.5 text-[11px] font-bold bg-[#E8F3D4] dark:bg-[#1E2E14] border border-[#79AC30] dark:border-[#5D8C22] text-[#1D3B06] dark:text-[#D9F99D]"
+                    >
+                      Genre: {genreFilter} ×
+                    </button>
+                  )}
+                  {collectionFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setCollectionFilter('')}
+                      className="px-2 py-0.5 text-[11px] font-bold bg-[#FFF7E0] dark:bg-[#2A2008] border border-[#D4911E] text-[#2F1D00] dark:text-[#FFE27D]"
+                    >
+                      Shelf: {collectionFilter} ×
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {quickError && (
+            <p className="text-xs text-[#B91C1C] dark:text-rose-400 font-medium" role="alert">
+              {quickError}
+            </p>
+          )}
+
+          {rouletteOpen && (
+            <section className="border border-[#79AC30] dark:border-[#5D8C22] bg-[#F7FAFC] dark:bg-[#131E2C]">
+              <div className={`${PANEL_HEADER} px-4 py-2 flex items-center justify-between gap-2`}>
+                <div className="flex items-center gap-2 min-w-0">
+                  <Shuffle className="w-3.5 h-3.5 text-[#FFE27D] shrink-0" />
+                  <h2 className="text-sm font-bold truncate">Pick Tonight&apos;s Watch</h2>
+                  <span className="text-[11px] text-[#DCE7F2] dark:text-[#93ADC7] tabular-nums whitespace-nowrap">
+                    ({rouletteCandidates.length} {rouletteCandidates.length === 1 ? 'match' : 'matches'})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRouletteOpen(false)}
+                  aria-label="Close Tonight's Watch picker"
+                  className="text-[#DCE7F2] hover:text-white p-0.5"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-3.5 space-y-3 bg-white dark:bg-[#0F1722]">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <select
+                    value={roulettePoolMode}
+                    onChange={(e) => setRoulettePoolMode(e.target.value as 'plan_to_watch' | 'ptw_hold' | 'active')}
+                    aria-label="Watchlist status pool"
+                    className={`${INPUT_CLS} px-2.5 py-1 text-xs font-bold`}
+                  >
+                    <option value="plan_to_watch">Plan to Watch ({countsByStatus.plan_to_watch})</option>
+                    <option value="ptw_hold">
+                      Plan to Watch + On Hold ({countsByStatus.plan_to_watch + countsByStatus.on_hold})
+                    </option>
+                    <option value="active">
+                      Watching + Plan to Watch ({countsByStatus.watching + countsByStatus.plan_to_watch})
+                    </option>
+                  </select>
+
+                  {collectionShelves.length > 0 && (
+                    <select
+                      value={rouletteShelf}
+                      onChange={(e) => setRouletteShelf(e.target.value)}
+                      aria-label="Filter pick by collection shelf"
+                      className={`${INPUT_CLS} px-2.5 py-1 text-xs`}
+                    >
+                      <option value="">Any Shelf</option>
+                      {collectionShelves.map(([shelf, count]) => (
+                        <option key={shelf} value={shelf}>
+                          {shelf} ({count})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {topGenres.length > 0 && (
+                    <select
+                      value={rouletteGenre}
+                      onChange={(e) => setRouletteGenre(e.target.value)}
+                      aria-label="Filter pick by genre"
+                      className={`${INPUT_CLS} px-2.5 py-1 text-xs`}
+                    >
+                      <option value="">Any Genre</option>
+                      {topGenres.map((g) => (
+                        <option key={g} value={g}>
+                          {g}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <select
+                    value={rouletteLength}
+                    onChange={(e) => setRouletteLength(e.target.value as 'any' | 'short' | 'standard')}
+                    aria-label="Filter pick by episode length"
+                    className={`${INPUT_CLS} px-2.5 py-1 text-xs`}
+                  >
+                    <option value="any">Any Length</option>
+                    <option value="short">Short (1–13 eps)</option>
+                    <option value="standard">Standard (14–26 eps)</option>
+                  </select>
+                </div>
+
+                {pickedEntry ? (
+                  <div className="border border-[#B8C9DA] dark:border-[#2E4866] bg-[#F4F8FC] dark:bg-[#131E2C] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start sm:items-center gap-3 min-w-0">
+                      <div className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0">
+                        <AnimePoster src={pickedEntry.coverImage} alt={pickedEntry.title} className="w-12 h-17" />
+                      </div>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onEdit(pickedEntry)}
+                            className="text-sm font-bold text-[#004C99] dark:text-[#7CC4FA] hover:underline text-left truncate max-w-md"
+                          >
+                            {pickedEntry.title}
+                          </button>
+                          <span className="px-1.5 py-0.5 text-[10px] font-bold bg-[#E8F3D4] dark:bg-[#1E2E14] border border-[#79AC30] dark:border-[#5D8C22] text-[#1D3B06] dark:text-[#D9F99D] rounded-xs">
+                            {WATCH_STATUS_LABELS[pickedEntry.watchStatus]}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#42586E] dark:text-[#9FB6CE] tabular-nums">
+                          {pickedEntry.format || 'TV'}
+                          {pickedEntry.totalEpisodes > 0 ? ` · ${pickedEntry.totalEpisodes} eps` : ''}
+                          {pickedEntry.rating > 0 ? ` · Rated ${pickedEntry.rating}/10` : ''}
+                          {pickedEntry.genres.length > 0 ? ` · ${pickedEntry.genres.slice(0, 3).join(', ')}` : ''}
+                        </p>
+                        {pickedEntry.collections && pickedEntry.collections.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1">
+                            {pickedEntry.collections.map((col) => (
+                              <span
+                                key={col}
+                                className="px-1.5 py-0.5 text-[10px] font-bold bg-white dark:bg-[#0F1722] border border-[#B8C9DA] dark:border-[#34506E] text-[#1E4770] dark:text-[#7CC4FA] rounded-xs"
+                              >
+                                {col}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onWatch(pickedEntry, getNextEpisodeForEntry(pickedEntry))}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold tabular-nums ${BTN_GOLD}`}
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        Watch Ep {getNextEpisodeForEntry(pickedEntry)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => spinRoulette(rouletteCandidates, pickedEntry.anilistId)}
+                        disabled={rouletteCandidates.length <= 1}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold disabled:opacity-45 ${BTN_GREEN}`}
+                      >
+                        <Shuffle className="w-3.5 h-3.5" />
+                        Pick Another
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="border border-[#D7E1EC] dark:border-[#213347] bg-[#F4F8FC] dark:bg-[#131E2C] p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <p className="text-[#4C5F73] dark:text-[#93ADC7]">
+                      No saved entries match those filters right now. Try expanding the status pool or clearing shelf/genre filters.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRoulettePoolMode('active');
+                        setRouletteShelf('');
+                        setRouletteGenre('');
+                        setRouletteLength('any');
+                      }}
+                      className={`px-3 py-1 text-xs font-bold ${BTN_SILVER}`}
+                    >
+                      Reset Filters
+                    </button>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          {loading && entries.length === 0 ? (
+            <div className="border border-[#9AB0C6] dark:border-[#2E4866] bg-white dark:bg-[#0F1722] divide-y divide-[#D7E1EC] dark:divide-[#213347]">
+              {[1, 2, 3, 4].map((n) => (
+                <div key={n} className="p-4 flex items-center gap-4 animate-pulse">
+                  <div className="w-11 h-15 bg-[#E2EAF2] dark:bg-[#1B2A3D] shrink-0" />
+                  <div className="flex-1 space-y-2">
+                    <div className="h-4 w-48 bg-[#E2EAF2] dark:bg-[#1B2A3D]" />
+                    <div className="h-3 w-32 bg-[#EEF4FA] dark:bg-[#152233]" />
+                  </div>
+                  <div className="h-8 w-28 bg-[#E2EAF2] dark:bg-[#1B2A3D]" />
+                </div>
               ))}
             </div>
-          )}
-        </section>
-      )}
+          ) : entries.length === 0 ? (
+            <div className="border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C] p-10 text-center space-y-4">
+              <h3 className="text-xl font-bold text-[#1E4770] dark:text-[#E6EEF6]">Your watchlist is empty</h3>
+              <p className="text-sm text-[#4C5F73] dark:text-[#93ADC7] max-w-md mx-auto leading-relaxed">
+                Search the AniList catalog in Discover, link your MyAnimeList account, or enter an AniList ID above to track episodes and stream on AniEmbed.
+              </p>
+              <div className="pt-1 flex flex-wrap items-center justify-center gap-3">
+                <button type="button" onClick={onOpenMalSync} className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold ${BTN_GOLD}`}>
+                  <Link2 className="w-4 h-4" />
+                  Link MyAnimeList
+                </button>
+                <button type="button" onClick={onGoDiscover} className={`px-4 py-2 text-xs font-bold ${BTN_SILVER}`}>
+                  Browse Anime Catalog
+                </button>
+              </div>
+            </div>
+          ) : filteredEntries.length === 0 ? (
+            <div className="border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C] p-8 text-center space-y-3">
+              <p className="text-sm font-bold text-[#1E4770] dark:text-[#E6EEF6]">No matches in this view</p>
+              <p className="text-xs text-[#4C5F73] dark:text-[#93ADC7]">Clear your active filters or switch to All to view your {entries.length} tracked series.</p>
+              {hasActiveSidebarFilters && (
+                <button type="button" onClick={resetAllFilters} className={`px-3.5 py-1.5 text-xs font-bold ${BTN_SILVER}`}>
+                  Show All {entries.length} Titles
+                </button>
+              )}
+            </div>
+          ) : (
+            <section className="border border-[#9AB0C6] dark:border-[#2E4866]">
+              <div className={`${PANEL_HEADER} px-4 py-2 flex items-center justify-between`}>
+                <div className="flex items-baseline gap-2.5">
+                  <h2 className="text-sm font-bold">
+                    {FILTER_TABS.find((t) => t.id === filter)?.label || 'Watchlist'} ({filteredEntries.length})
+                  </h2>
+                  <span className="text-[11px] text-[#DCE7F2] dark:text-[#93ADC7]">as of {timeStr}</span>
+                </div>
+                <span className="text-[11px] text-[#DCE7F2] dark:text-[#93ADC7] hidden sm:inline">Stream directly via AniEmbed or click title to edit</span>
+              </div>
 
-      {topGenres.length > 0 && (
-        <section className="border border-[#B0C2D4] dark:border-[#2E4866]">
-          <div className="bg-[linear-gradient(180deg,#D6DFE8_0%,#BCC9D6_100%)] dark:bg-[linear-gradient(180deg,#263950_0%,#1B293B_100%)] px-4 py-1.5 flex items-center justify-between border-b border-[#A5B7C9] dark:border-[#2E4866]">
-            <span className="text-xs font-bold text-[#293B4D] dark:text-[#E2EDF8]">MHC Genre Directory</span>
-            <button
-              type="button"
-              onClick={() => {
-                setFilter('all');
-                setGenreFilter('');
-                setCollectionFilter('');
-                onSearchQueryChange('');
-              }}
-              className="text-[11px] font-bold text-[#004C99] dark:text-[#7CC4FA] underline"
-            >
-              Show All {entries.length} Titles
-            </button>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 bg-white dark:bg-[#0F1722]">
-            {topGenres.map((genre) => (
-              <button
-                key={genre}
-                type="button"
-                onClick={() => setGenreFilter((cur) => (cur === genre ? '' : genre))}
-                className={`px-3 py-1.5 text-left text-xs border-r border-b border-[#DCE5EE] dark:border-[#213347] hover:bg-[#EDF4FB] dark:hover:bg-[#19283B] ${
-                  genreFilter === genre ? 'font-bold text-[#1D3B06] dark:text-[#D9F99D] bg-[#E8F3D4] dark:bg-[#1E2E14]' : 'text-[#004C99] dark:text-[#7CC4FA] underline'
-                }`}
-              >
-                {genre}
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
+              {layout === 'boxes' ? (
+                <div className="p-3 bg-white dark:bg-[#0F1722] grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3">
+                  {filteredEntries.map((item) => {
+                    const nextEpisode = getNextEpisodeForEntry(item);
+                    return (
+                      <article
+                        key={item.anilistId}
+                        className="bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] flex flex-col hover:border-[#4982B8] dark:hover:border-[#5D9AD4] transition-colors"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onWatch(item, nextEpisode)}
+                          title={`Watch Ep ${nextEpisode} of ${item.title}`}
+                          className="group relative aspect-[3/4] w-full overflow-hidden border-b border-[#D7E1EC] dark:border-[#213347] text-left"
+                        >
+                          <AnimePoster src={item.coverImage} alt={item.title} className="w-full h-full transition-transform duration-200 group-hover:scale-[1.03]" />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#FFE27D] tabular-nums">
+                              <Play className="w-3 h-3 fill-current" />
+                              Watch Ep {nextEpisode}
+                            </span>
+                          </div>
+                        </button>
+                        <div className="p-2.5 flex-1 flex flex-col justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onEdit(item)}
+                            className="text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] hover:underline line-clamp-2 leading-snug text-left"
+                          >
+                            {item.title}
+                          </button>
+                          <div className="flex items-center justify-between gap-1.5 text-[11px] tabular-nums text-[#4C5F73] dark:text-[#93ADC7]">
+                            <span>
+                              Ep {item.currentEpisode}
+                              {item.totalEpisodes > 0 ? `/${item.totalEpisodes}` : ''}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {item.rating > 0 && (
+                                <span className="font-bold text-[#B45309] dark:text-amber-400">{item.rating}/10</span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => onEdit(item)}
+                                aria-label={`Edit ${item.title}`}
+                                className="px-1.5 py-0.5 text-[10px] font-bold bg-white dark:bg-[#0F1722] border border-[#9FB4C9] dark:border-[#34506E] text-[#1E4770] dark:text-[#C7DAEE] hover:border-[#4982B8]"
+                              >
+                                Edit
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="divide-y divide-[#D7E1EC] dark:divide-[#213347]">
+                  {filteredEntries.map((item, idx) => (
+                    <WatchlistRow
+                      key={item.anilistId}
+                      item={item}
+                      idx={idx}
+                      condensed={layout === 'condensed'}
+                      onWatch={onWatch}
+                      onStepEpisode={onStepEpisode}
+                      onEdit={onEdit}
+                      onSelectCollection={handleSelectCollection}
+                    />
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

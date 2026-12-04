@@ -250,26 +250,16 @@ export async function checkAniEmbedAvailability(anilistId: number, episode: numb
   );
 }
 
-export async function fetchEpisodeGuide(
-  anilistId: number,
-  title?: string,
-  titleRomaji?: string
-): Promise<EpisodeGuideResponse> {
-  const cleanTitle = (title || '').trim();
-  const cleanRomaji = (titleRomaji || '').trim();
-  const key = `epguide:${anilistId}:${cleanTitle.toLowerCase()}:${cleanRomaji.toLowerCase()}`;
+export async function fetchEpisodeGuide(anilistId: number): Promise<EpisodeGuideResponse> {
   return cachedRun(
-    key,
+    `epguide:${anilistId}`,
     15 * 60 * 1000,
     async () => {
-      const params = new URLSearchParams({ id: String(anilistId) });
-      if (cleanTitle) params.set('title', cleanTitle);
-      if (cleanRomaji) params.set('romaji', cleanRomaji);
-      const response = await fetch(`/api/episodes/meta?${params.toString()}`);
+      const response = await fetch(`/api/episodes/meta?id=${encodeURIComponent(anilistId)}`);
       if (!response.ok) throw new Error(`Episode guide failed (${response.status})`);
       return (await response.json()) as EpisodeGuideResponse;
     },
-    (res) => Boolean(res && (res.hasFillerData || Object.keys(res.episodes || {}).length > 0))
+    (res) => Boolean(res && Object.keys(res.episodes || {}).length > 0)
   );
 }
 
