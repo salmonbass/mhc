@@ -88,6 +88,7 @@ interface TheaterViewProps {
     duration: number,
     flushNow?: boolean
   ) => Promise<void>;
+  onDismissContinueWatching?: (anilistId: number, recencyMs?: number) => Promise<void>;
   onUpdateEntry: (entry: WatchlistEntry) => Promise<void>;
   onTrackMedia: (media: AniListMedia, status?: WatchStatus) => Promise<void>;
   onGoDiscover: () => void;
@@ -115,6 +116,7 @@ export function TheaterView({
   onWatchMedia,
   onMarkEpisodeWatched,
   onSavePlaybackProgress,
+  onDismissContinueWatching,
   onUpdateEntry,
   onTrackMedia,
   onGoDiscover,
@@ -839,6 +841,7 @@ export function TheaterView({
         userName={userName}
         onWatchEntry={onWatchEntry}
         onWatchOffline={onWatchOffline}
+        onDismissContinueWatching={onDismissContinueWatching}
         onGoDiscover={onGoDiscover}
       />
     );

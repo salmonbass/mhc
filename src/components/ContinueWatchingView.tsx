@@ -40,6 +40,7 @@ interface ContinueWatchingViewProps {
   userName?: string;
   onWatchEntry: (entry: WatchlistEntry, episode: number) => void;
   onWatchOffline?: (meta: OfflineEpisodeMeta) => void;
+  onDismissContinueWatching?: (anilistId: number, recencyMs?: number) => Promise<void>;
   onGoDiscover: () => void;
 }
 
@@ -48,6 +49,7 @@ export function ContinueWatchingView({
   userName,
   onWatchEntry,
   onWatchOffline,
+  onDismissContinueWatching,
   onGoDiscover,
 }: ContinueWatchingViewProps) {
   const [expandContinue, setExpandContinue] = useState(false);
@@ -83,7 +85,8 @@ export function ContinueWatchingView({
           epProg?.updatedAtMs || 0,
           hasCloudResume ? item.updatedAtMs : 0
         );
-        if ((dismissedMap[item.anilistId] || 0) >= recencyMs) return null;
+        const dismissedAt = dismissedMap[item.anilistId] || 0;
+        if (dismissedAt > 0 && dismissedAt >= recencyMs) return null;
 
         const midEp = epProg?.episode || (hasCloudResume ? item.resumeEpisode || 0 : 0);
         const nextEp =
@@ -335,18 +338,20 @@ export function ContinueWatchingView({
         <div className="p-4">
           {recentlyWatchedCards.length > 0 ? (
             <div ref={recentRowRef} className="flex gap-3.5 overflow-x-auto pb-1 scroll-smooth">
-              {recentlyWatchedCards.map(({ item, nextEp, savedSec, savedDur, progressPct }) => (
+              {recentlyWatchedCards.map(({ item, nextEp, savedSec, savedDur, progressPct, recencyMs }) => (
                 <div key={item.anilistId} className="relative w-[224px] sm:w-[252px] shrink-0 group">
                   <button
                     type="button"
                     aria-label={`Remove ${item.title} from Continue Watching`}
                     title="Clear from Continue Watching (keeps episode progress)"
                     onClick={(e) => {
+                      e.preventDefault();
                       e.stopPropagation();
-                      dismissFromRecentlyWatched(item.anilistId);
+                      dismissFromRecentlyWatched(item.anilistId, recencyMs);
                       setDismissedTick((t) => t + 1);
+                      void onDismissContinueWatching?.(item.anilistId, recencyMs);
                     }}
-                    className="absolute top-1.5 right-1.5 z-10 w-6 h-6 flex items-center justify-center bg-black/75 hover:bg-[#B91C1C] text-white border border-white/40 rounded-xs opacity-90 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-all shadow-xs"
+                    className="absolute top-1.5 right-1.5 z-10 w-7 h-7 flex items-center justify-center bg-black/80 hover:bg-[#B91C1C] text-white border border-white/45 rounded-xs opacity-90 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 focus-visible:opacity-100 transition-all shadow-xs touch-manipulation"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>

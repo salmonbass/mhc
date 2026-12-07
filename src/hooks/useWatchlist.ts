@@ -20,6 +20,7 @@ import {
   clearEpisodeProgressLocal,
   clearLocalWatchlist,
   createEntryFromMedia,
+  dismissFromRecentlyWatched,
   loadLocalPreferences,
   loadLocalWatchlist,
   recordRecentlyWatched,
@@ -33,8 +34,14 @@ import {
 } from '../lib/storage';
 import type { AniListMedia, AudioTrack, UserPreferences, WatchStatus, WatchlistEntry } from '../types/anime';
 
-const toMillis = (val: unknown): number =>
-  val instanceof Timestamp ? val.toMillis() : typeof val === 'number' ? val : Date.now();
+const toMillis = (val: unknown, fallback = 0): number => {
+  if (val instanceof Timestamp) return val.toMillis();
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (val && typeof val === 'object' && 'toMillis' in val && typeof (val as { toMillis?: unknown }).toMillis === 'function') {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  return fallback;
+};
 
 function docToWatchlistEntry(d: Record<string, unknown>, uid: string): WatchlistEntry {
   return sanitizeWatchlistEntry(
@@ -61,8 +68,8 @@ function docToWatchlistEntry(d: Record<string, unknown>, uid: string): Watchlist
       resumeEpisode: Number(d.resumeEpisode || 0),
       resumeSeconds: Number(d.resumeSeconds || 0),
       resumeDuration: Number(d.resumeDuration || 0),
-      createdAtMs: toMillis(d.createdAt),
-      updatedAtMs: toMillis(d.updatedAt),
+      createdAtMs: toMillis(d.createdAt, 0),
+      updatedAtMs: toMillis(d.updatedAt, 0),
     },
     uid
   );
@@ -289,8 +296,9 @@ export function useWatchlist() {
       const maxKnown = existing.totalEpisodes > 0 ? Math.min(clampedEp, existing.totalEpisodes) : clampedEp;
       const nextStatus = resolveStatusForEpisode(existing.watchStatus, maxKnown, existing.totalEpisodes);
 
-      if (existing.resumeEpisode && existing.resumeEpisode <= maxKnown) {
-        clearEpisodeProgressLocal(anilistId, existing.resumeEpisode);
+      const clearResume = Boolean(existing.resumeEpisode && existing.resumeEpisode <= maxKnown);
+      if (clearResume) {
+        clearEpisodeProgressLocal(anilistId, existing.resumeEpisode!);
       }
 
       if (!user) {
@@ -301,8 +309,9 @@ export function useWatchlist() {
                   ...e,
                   currentEpisode: maxKnown,
                   watchStatus: nextStatus,
-                  resumeEpisode: e.resumeEpisode && e.resumeEpisode <= maxKnown ? 0 : e.resumeEpisode,
-                  resumeSeconds: e.resumeEpisode && e.resumeEpisode <= maxKnown ? 0 : e.resumeSeconds,
+                  resumeEpisode: clearResume ? 0 : e.resumeEpisode,
+                  resumeSeconds: clearResume ? 0 : e.resumeSeconds,
+                  resumeDuration: clearResume ? 0 : e.resumeDuration,
                   updatedAtMs: Date.now(),
                 }
               : e
@@ -316,6 +325,45 @@ export function useWatchlist() {
         await updateDoc(doc(db, `users/${user.uid}/watchlist`, String(anilistId)), {
           currentEpisode: maxKnown,
           watchStatus: nextStatus,
+          ...(clearResume ? { resumeEpisode: 0, resumeSeconds: 0, resumeDuration: 0 } : {}),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [commitLocalEntries, user]
+  );
+
+  const dismissContinueWatching = useCallback(
+    async (anilistId: number, knownRecencyMs = 0) => {
+      const id = clampInt(anilistId, 1, 999999999);
+      const existing = entryMapRef.current.get(id);
+      const minTs = Math.max(knownRecencyMs, existing?.updatedAtMs || 0);
+      dismissFromRecentlyWatched(id, minTs);
+      delete lastCloudProgressSyncRef.current[id];
+      delete lastLocalProgressSyncRef.current[id];
+
+      const hasCloudResume = Boolean(
+        existing && ((existing.resumeSeconds ?? 0) > 0 || (existing.resumeEpisode ?? 0) > 0)
+      );
+      if (!existing || !hasCloudResume) return;
+
+      if (!user) {
+        commitLocalEntries((prev) =>
+          prev.map((e) =>
+            e.anilistId === id ? { ...e, resumeEpisode: 0, resumeSeconds: 0, resumeDuration: 0 } : e
+          )
+        );
+        return;
+      }
+
+      const path = `users/${user.uid}/watchlist/${id}`;
+      try {
+        await updateDoc(doc(db, `users/${user.uid}/watchlist`, String(id)), {
+          resumeEpisode: 0,
+          resumeSeconds: 0,
+          resumeDuration: 0,
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
@@ -521,6 +569,7 @@ export function useWatchlist() {
     trackMedia,
     updateEpisodeProgress,
     updatePlaybackProgress,
+    dismissContinueWatching,
     removeEntry,
     updatePreferences,
     importEntries,

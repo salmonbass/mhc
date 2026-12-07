@@ -74,6 +74,7 @@ export default function App() {
     trackMedia,
     updateEpisodeProgress,
     updatePlaybackProgress,
+    dismissContinueWatching,
     removeEntry,
     updatePreferences,
     importEntries,
@@ -706,6 +707,7 @@ export default function App() {
               onWatchMedia={handleWatchMedia}
               onMarkEpisodeWatched={handleMarkEpisodeWatched}
               onSavePlaybackProgress={updatePlaybackProgress}
+              onDismissContinueWatching={dismissContinueWatching}
               onUpdateEntry={handleUpsertAndSync}
               onTrackMedia={(media, status) =>
                 handleTrackAndSync(media, { watchStatus: status ?? 'watching', currentEpisode: 0 })

@@ -122,8 +122,8 @@ export function sanitizeWatchlistEntry(entry: WatchlistEntry, ownerId: string): 
     resumeEpisode: clampInt(entry.resumeEpisode ?? 0, 0, 5000),
     resumeSeconds: clampInt(entry.resumeSeconds ?? 0, 0, 86400),
     resumeDuration: clampInt(entry.resumeDuration ?? 0, 0, 86400),
-    createdAtMs: entry.createdAtMs || Date.now(),
-    updatedAtMs: entry.updatedAtMs || Date.now(),
+    createdAtMs: typeof entry.createdAtMs === 'number' && Number.isFinite(entry.createdAtMs) ? entry.createdAtMs : 0,
+    updatedAtMs: typeof entry.updatedAtMs === 'number' && Number.isFinite(entry.updatedAtMs) ? entry.updatedAtMs : 0,
   };
 }
 
@@ -229,7 +229,7 @@ export function loadEpisodeProgressMap(): Record<string, EpisodeProgressRecord> 
       episode: clampInt(v.episode, 1, 5000),
       seconds,
       duration: clampInt(Number(v.duration || 0), 0, 86400),
-      updatedAtMs: Number(v.updatedAtMs || Date.now()),
+      updatedAtMs: typeof v.updatedAtMs === 'number' && Number.isFinite(v.updatedAtMs) ? v.updatedAtMs : 0,
     };
   }
   cachedEpProgressMap = clean;
@@ -263,6 +263,23 @@ export function clearEpisodeProgressLocal(anilistId: number, episode: number): v
   if (!(key in map)) return;
   const next = { ...map };
   delete next[key];
+  cachedEpProgressMap = next;
+  writeJsonStorage(LOCAL_EP_PROGRESS_KEY, next);
+}
+
+export function clearShowEpisodeProgressLocal(anilistId: number): void {
+  const id = clampInt(anilistId, 1, 999999999);
+  const map = loadEpisodeProgressMap();
+  let changed = false;
+  const next: Record<string, EpisodeProgressRecord> = {};
+  for (const [k, v] of Object.entries(map)) {
+    if (v.anilistId === id) {
+      changed = true;
+      continue;
+    }
+    next[k] = v;
+  }
+  if (!changed) return;
   cachedEpProgressMap = next;
   writeJsonStorage(LOCAL_EP_PROGRESS_KEY, next);
 }
@@ -325,7 +342,11 @@ export function loadRecentlyWatchedMap(): Record<number, RecentlyWatchedRecord> 
   for (const v of Object.values(parsed)) {
     if (!v || typeof v.anilistId !== 'number') continue;
     const id = clampInt(v.anilistId, 1, 999999999);
-    clean[id] = { anilistId: id, episode: clampInt(Number(v.episode || 1), 1, 5000), watchedAtMs: Number(v.watchedAtMs || Date.now()) };
+    clean[id] = {
+      anilistId: id,
+      episode: clampInt(Number(v.episode || 1), 1, 5000),
+      watchedAtMs: typeof v.watchedAtMs === 'number' && Number.isFinite(v.watchedAtMs) ? v.watchedAtMs : 0,
+    };
   }
   cachedRecentMap = clean;
   return clean;
@@ -348,11 +369,22 @@ export function loadDismissedRecentMap(): Record<number, number> {
   return clean;
 }
 
-export function dismissFromRecentlyWatched(anilistId: number): void {
+export function dismissFromRecentlyWatched(anilistId: number, knownRecencyMs = 0): void {
+  const id = clampInt(anilistId, 1, 999999999);
   const dismissed = { ...loadDismissedRecentMap() };
-  dismissed[clampInt(anilistId, 1, 999999999)] = Date.now();
+  dismissed[id] = Math.max(Date.now(), knownRecencyMs + 60_000);
   cachedDismissedMap = dismissed;
   writeJsonStorage(LOCAL_DISMISSED_RECENT_KEY, dismissed);
+
+  const recent = loadRecentlyWatchedMap();
+  if (id in recent) {
+    const nextRecent = { ...recent };
+    delete nextRecent[id];
+    cachedRecentMap = nextRecent;
+    writeJsonStorage(LOCAL_RECENTLY_WATCHED_KEY, nextRecent);
+  }
+
+  clearShowEpisodeProgressLocal(id);
 }
 
 export function recordRecentlyWatched(anilistId: number, episode: number): void {
