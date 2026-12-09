@@ -99,6 +99,55 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidMangaEntry(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'mangaKey', 'anilistId', 'sourceId', 'sourceMangaId',
+          'title', 'titleRomaji', 'coverImage', 'bannerImage',
+          'format', 'releaseStatus', 'readStatus', 'currentChapter', 'totalChapters',
+          'rating', 'notes', 'genres', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'mangaKey', 'anilistId', 'malId', 'sourceId', 'sourceMangaId', 'sourceUrl',
+          'title', 'titleRomaji', 'coverImage', 'bannerImage',
+          'format', 'releaseStatus', 'readStatus', 'currentChapter', 'totalChapters',
+          'rating', 'notes', 'genres', 'collections',
+          'resumeChapterId', 'resumeChapterNum', 'resumePage', 'resumeTotalPages',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.mangaKey)
+        && data.anilistId is int && data.anilistId >= 0
+        && (!('malId' in data) || (data.malId is int && data.malId >= 0))
+        && data.sourceId is string && data.sourceId.size() <= 120
+        && data.sourceMangaId is string && data.sourceMangaId.size() <= 240
+        && (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 500))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.titleRomaji is string && data.titleRomaji.size() <= 240
+        && data.coverImage is string && data.coverImage.size() <= 500
+        && data.bannerImage is string && data.bannerImage.size() <= 500
+        && data.format is string && data.format.size() <= 40
+        && data.releaseStatus is string && data.releaseStatus.size() <= 40
+        && data.readStatus in ['reading', 'plan_to_read', 'completed', 'on_hold', 'dropped']
+        && data.currentChapter is number && data.currentChapter >= 0 && data.currentChapter <= 10000
+        && data.totalChapters is int && data.totalChapters >= 0 && data.totalChapters <= 10000
+        && data.rating is int && data.rating >= 0 && data.rating <= 10
+        && data.notes is string && data.notes.size() <= 1000
+        && data.genres is list && data.genres.size() <= 10
+        && (data.genres.size() == 0 || (data.genres[0] is string && data.genres[0].size() <= 60))
+        && (!('collections' in data) || (
+          data.collections is list && data.collections.size() <= 10
+          && (data.collections.size() == 0 || (data.collections[0] is string && data.collections[0].size() >= 1 && data.collections[0].size() <= 40))
+        ))
+        && (!('resumeChapterId' in data) || (data.resumeChapterId is string && data.resumeChapterId.size() <= 240))
+        && (!('resumeChapterNum' in data) || (data.resumeChapterNum is number && data.resumeChapterNum >= 0 && data.resumeChapterNum <= 10000))
+        && (!('resumePage' in data) || (data.resumePage is int && data.resumePage >= 0 && data.resumePage <= 2000))
+        && (!('resumeTotalPages' in data) || (data.resumeTotalPages is int && data.resumeTotalPages >= 0 && data.resumeTotalPages <= 2000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
@@ -163,6 +212,48 @@ service cloud.firestore {
           );
 
         allow delete: if isValidId(userId) && isValidAnimeDocId(animeId) && isOwner(userId);
+      }
+
+      match /mangalist/{mangaId} {
+        allow get: if isValidId(userId) && isValidId(mangaId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(mangaId)
+          && isOwner(userId)
+          && isValidMangaEntry(incoming(), userId)
+          && incoming().mangaKey == mangaId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId)
+          && isValidId(mangaId)
+          && isOwner(userId)
+          && isValidMangaEntry(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().mangaKey == existing().mangaKey
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'currentChapter', 'readStatus', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'resumeChapterId', 'resumeChapterNum', 'resumePage', 'resumeTotalPages', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'collections', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'anilistId', 'malId', 'sourceId', 'sourceMangaId', 'sourceUrl',
+              'readStatus', 'currentChapter', 'totalChapters', 'rating', 'notes',
+              'title', 'titleRomaji', 'coverImage', 'bannerImage', 'format',
+              'releaseStatus', 'genres', 'collections',
+              'resumeChapterId', 'resumeChapterNum', 'resumePage', 'resumeTotalPages', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isValidId(userId) && isValidId(mangaId) && isOwner(userId);
       }
     }
   }

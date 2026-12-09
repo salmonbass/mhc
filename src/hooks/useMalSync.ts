@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchAnimeById } from '../lib/anilist';
+import { resolveMangaMalId } from '../lib/mangaApi';
 import type { WatchStatus, WatchlistEntry } from '../types/anime';
+import type { MangaEntry, MangaReadStatus } from '../types/manga';
 
 const MAL_SESSION_STORAGE_KEY = 'mhc_mal_session_v1';
 const MAL_OAUTH_STORAGE_EVENT_KEY = 'mhc_mal_oauth_result_v1';
@@ -35,6 +37,28 @@ interface MalMeEntry {
   malUpdatedAtMs: number;
 }
 
+interface MalMeMangaEntry {
+  mangaKey: string;
+  anilistId: number;
+  malId: number;
+  sourceId: string;
+  sourceMangaId: string;
+  sourceUrl: string;
+  title: string;
+  titleRomaji: string;
+  coverImage: string;
+  bannerImage: string;
+  format: string;
+  releaseStatus: string;
+  readStatus: MangaReadStatus;
+  currentChapter: number;
+  totalChapters: number;
+  rating: number;
+  notes: string;
+  genres: string[];
+  malUpdatedAtMs: number;
+}
+
 interface OAuthCallbackPayload {
   type?: string;
   username?: string;
@@ -45,8 +69,12 @@ interface OAuthCallbackPayload {
 interface UseMalSyncOptions {
   entries: WatchlistEntry[];
   entryMap: Map<number, WatchlistEntry>;
+  mangaEntries?: MangaEntry[];
+  mangaByMalMap?: Map<number, MangaEntry>;
+  mangaByAnilistMap?: Map<number, MangaEntry>;
   readyForSync?: boolean;
   onImportEntries: (items: Array<Partial<WatchlistEntry> & { anilistId: number }>, mode: 'merge' | 'overwrite') => Promise<number>;
+  onImportMangaEntries?: (items: Array<Partial<MangaEntry> & { mangaKey: string }>, mode: 'merge' | 'overwrite') => Promise<number>;
   onSaveUsername: (username: string) => Promise<void>;
 }
 
@@ -76,7 +104,17 @@ export function isEmbeddedInIframe(): boolean {
   }
 }
 
-export function useMalSync({ entries, entryMap, readyForSync = true, onImportEntries, onSaveUsername }: UseMalSyncOptions) {
+export function useMalSync({
+  entries,
+  entryMap,
+  mangaEntries = [],
+  mangaByMalMap,
+  mangaByAnilistMap,
+  readyForSync = true,
+  onImportEntries,
+  onImportMangaEntries,
+  onSaveUsername,
+}: UseMalSyncOptions) {
   const [status, setStatus] = useState<MalOAuthStatus>({
     configured: false,
     hasSecret: false,
@@ -99,7 +137,9 @@ export function useMalSync({ entries, entryMap, readyForSync = true, onImportEnt
   const lastAutoSyncRef = useRef<number>(0);
   const popupWatchTimerRef = useRef<number | null>(null);
   const pollTimerRef = useRef<number | null>(null);
-  const reconcileInFlightRef = useRef<Promise<{ pulled: number; pushed: number } | null> | null>(null);
+  const reconcileInFlightRef = useRef<
+    Promise<{ pulled: number; pushed: number; mangaPulled: number; mangaPushed: number } | null> | null
+  >(null);
 
   const stopAuthWatchers = useCallback(() => {
     if (popupWatchTimerRef.current !== null) window.clearInterval(popupWatchTimerRef.current);
@@ -395,8 +435,64 @@ export function useMalSync({ entries, entryMap, readyForSync = true, onImportEnt
     [malJsonRequest, status.connected]
   );
 
+  const pushMangaEntryToMal = useCallback(
+    async (entry: MangaEntry): Promise<boolean> => {
+      if (!status.connected) return false;
+      const resolved = await resolveMangaMalId(entry);
+      const malId = resolved.malId;
+      if (!malId) return false;
+
+      try {
+        const res = await malJsonRequest<{ error?: string; refreshedToken?: string }>('/api/mal/manga/status', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            malId,
+            readStatus: entry.readStatus,
+            currentChapter: Math.floor(entry.currentChapter),
+            rating: entry.rating,
+            notes: entry.notes,
+          }),
+        });
+        if (res.status === 401) {
+          setSyncError('MyAnimeList session expired. Reconnect to keep syncing.');
+          return false;
+        }
+        if (!res.ok) {
+          setSyncError(res.data?.error || 'Could not push manga update to MyAnimeList.');
+          return false;
+        }
+        if (!entry.malId && onImportMangaEntries) {
+          void onImportMangaEntries(
+            [{ mangaKey: entry.mangaKey, malId, anilistId: entry.anilistId || resolved.anilistId || 0 }],
+            'merge'
+          );
+        }
+        return true;
+      } catch {
+        setSyncError('Network error while pushing manga update to MyAnimeList.');
+        return false;
+      }
+    },
+    [malJsonRequest, onImportMangaEntries, status.connected]
+  );
+
+  const deleteMangaFromMal = useCallback(
+    async (malId: number): Promise<boolean> => {
+      if (!status.connected || !malId) return false;
+      try {
+        return (await malJsonRequest(`/api/mal/manga/status/${malId}`, { method: 'DELETE' })).ok;
+      } catch {
+        return false;
+      }
+    },
+    [malJsonRequest, status.connected]
+  );
+
   const reconcileWithMal = useCallback(
-    async (quiet = false): Promise<{ pulled: number; pushed: number } | null> => {
+    async (
+      quiet = false
+    ): Promise<{ pulled: number; pushed: number; mangaPulled: number; mangaPushed: number } | null> => {
       if (!status.connected) return null;
       if (reconcileInFlightRef.current) return reconcileInFlightRef.current;
 
@@ -426,7 +522,10 @@ export function useMalSync({ entries, entryMap, readyForSync = true, onImportEnt
               toPullToLocal.push(malItem);
               continue;
             }
-            const normalizedEp = malItem.watchStatus === 'completed' && malItem.totalEpisodes > 0 ? malItem.totalEpisodes : malItem.currentEpisode;
+            const normalizedEp =
+              malItem.watchStatus === 'completed' && malItem.totalEpisodes > 0
+                ? malItem.totalEpisodes
+                : malItem.currentEpisode;
             const differs =
               local.watchStatus !== malItem.watchStatus ||
               local.currentEpisode !== normalizedEp ||
@@ -449,9 +548,73 @@ export function useMalSync({ entries, entryMap, readyForSync = true, onImportEnt
           for (const entry of toPushToMal) {
             if (await pushEntryToMal(entry)) pushedCount += 1;
           }
+
+          let mangaPulled = 0;
+          let mangaPushed = 0;
+
+          if (onImportMangaEntries) {
+            const mangaRes = await malJsonRequest<{ entries?: MalMeMangaEntry[]; error?: string }>('/api/mal/me/mangalist');
+            if (mangaRes.ok && mangaRes.data) {
+              const seenMalMangaIds = new Set<number>();
+              const seenAnilistMangaIds = new Set<number>();
+              const mangaToPull: Array<Partial<MangaEntry> & { mangaKey: string }> = [];
+              const mangaToPush: MangaEntry[] = [];
+
+              for (const malItem of mangaRes.data.entries || []) {
+                seenMalMangaIds.add(malItem.malId);
+                if (malItem.anilistId > 0) seenAnilistMangaIds.add(malItem.anilistId);
+                const local =
+                  mangaByMalMap?.get(malItem.malId) ||
+                  (malItem.anilistId > 0 ? mangaByAnilistMap?.get(malItem.anilistId) : undefined);
+
+                if (!local) {
+                  mangaToPull.push(malItem);
+                  continue;
+                }
+
+                const normalizedCh =
+                  malItem.readStatus === 'completed' && malItem.totalChapters > 0
+                    ? malItem.totalChapters
+                    : malItem.currentChapter;
+                const differs =
+                  local.readStatus !== malItem.readStatus ||
+                  Math.floor(local.currentChapter) !== Math.floor(normalizedCh) ||
+                  local.rating !== malItem.rating ||
+                  (local.notes || '').trim() !== (malItem.notes || '').trim();
+                if (!differs) continue;
+
+                if (malItem.malUpdatedAtMs >= local.updatedAtMs - 5000) {
+                  mangaToPull.push({
+                    ...malItem,
+                    mangaKey: local.mangaKey,
+                    currentChapter: normalizedCh,
+                  });
+                } else {
+                  mangaToPush.push({ ...local, malId: malItem.malId });
+                }
+              }
+
+              for (const local of mangaEntries) {
+                const matchedByMal = local.malId && seenMalMangaIds.has(local.malId);
+                const matchedByAl = local.anilistId > 0 && seenAnilistMangaIds.has(local.anilistId);
+                if (!matchedByMal && !matchedByAl) {
+                  mangaToPush.push(local);
+                }
+              }
+
+              if (mangaToPull.length > 0) {
+                await onImportMangaEntries(mangaToPull, 'overwrite');
+                mangaPulled = mangaToPull.length;
+              }
+              for (const mEntry of mangaToPush) {
+                if (await pushMangaEntryToMal(mEntry)) mangaPushed += 1;
+              }
+            }
+          }
+
           lastAutoSyncRef.current = Date.now();
           setLastSyncedAt(Date.now());
-          return { pulled: toPullToLocal.length, pushed: pushedCount };
+          return { pulled: toPullToLocal.length, pushed: pushedCount, mangaPulled, mangaPushed };
         } catch (err) {
           if (!quiet) setSyncError(err instanceof Error ? err.message : 'Two-way sync failed.');
           return null;
@@ -464,7 +627,20 @@ export function useMalSync({ entries, entryMap, readyForSync = true, onImportEnt
       reconcileInFlightRef.current = task;
       return task;
     },
-    [entries, entryMap, malJsonRequest, onImportEntries, onSaveUsername, pushEntryToMal, status.connected]
+    [
+      entries,
+      entryMap,
+      malJsonRequest,
+      mangaByAnilistMap,
+      mangaByMalMap,
+      mangaEntries,
+      onImportEntries,
+      onImportMangaEntries,
+      onSaveUsername,
+      pushEntryToMal,
+      pushMangaEntryToMal,
+      status.connected,
+    ]
   );
 
   useEffect(() => {
@@ -637,5 +813,7 @@ export function useMalSync({ entries, entryMap, readyForSync = true, onImportEnt
     reconcileWithMal,
     pushEntryToMal,
     deleteEntryFromMal,
+    pushMangaEntryToMal,
+    deleteMangaFromMal,
   };
 }

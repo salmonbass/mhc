@@ -193,6 +193,157 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MangaEntry": {
+      "title": "MangaEntry",
+      "description": "A tracked manga, manhwa, or manhua series in the user's Tachimanga-style personal library with repository source binding and chapter/page progress.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the library owner",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mangaKey": {
+          "type": "string",
+          "description": "Canonical document identifier for this manga entry",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "anilistId": {
+          "type": "integer",
+          "description": "Optional AniList manga identifier (0 if source-only)"
+        },
+        "malId": {
+          "type": "integer",
+          "description": "Optional MyAnimeList manga identifier (0 if unknown)"
+        },
+        "sourceId": {
+          "type": "string",
+          "description": "Bound manga source adapter or extension package identifier",
+          "maxLength": 120
+        },
+        "sourceMangaId": {
+          "type": "string",
+          "description": "Series identifier or slug within the bound source",
+          "maxLength": 240
+        },
+        "sourceUrl": {
+          "type": "string",
+          "description": "Optional upstream series URL within the bound source",
+          "maxLength": 500
+        },
+        "title": {
+          "type": "string",
+          "description": "Primary display title",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "titleRomaji": {
+          "type": "string",
+          "description": "Romaji or alternate title",
+          "maxLength": 240
+        },
+        "coverImage": {
+          "type": "string",
+          "description": "Manga cover image URL",
+          "maxLength": 500
+        },
+        "bannerImage": {
+          "type": "string",
+          "description": "Optional manga banner image URL",
+          "maxLength": 500
+        },
+        "format": {
+          "type": "string",
+          "description": "Publication format (MANGA, ONE_SHOT, NOVEL, MANHWA, MANHUA)",
+          "maxLength": 40
+        },
+        "releaseStatus": {
+          "type": "string",
+          "description": "Publishing status",
+          "maxLength": 40
+        },
+        "readStatus": {
+          "type": "string",
+          "enum": ["reading", "plan_to_read", "completed", "on_hold", "dropped"],
+          "description": "Personal manga reading status"
+        },
+        "currentChapter": {
+          "type": "number",
+          "description": "Highest read chapter number"
+        },
+        "totalChapters": {
+          "type": "integer",
+          "description": "Known total chapter count (0 if unknown or ongoing)"
+        },
+        "rating": {
+          "type": "integer",
+          "description": "Personal rating from 0 (unrated) to 10"
+        },
+        "notes": {
+          "type": "string",
+          "description": "Personal reading notes",
+          "maxLength": 1000
+        },
+        "genres": {
+          "type": "array",
+          "description": "Up to 10 genre labels"
+        },
+        "collections": {
+          "type": "array",
+          "description": "Up to 10 custom personal category/shelf labels (each max 40 chars)"
+        },
+        "resumeChapterId": {
+          "type": "string",
+          "description": "Source identifier of the last opened chapter",
+          "maxLength": 240
+        },
+        "resumeChapterNum": {
+          "type": "number",
+          "description": "Chapter number of the last opened chapter"
+        },
+        "resumePage": {
+          "type": "integer",
+          "description": "Last saved page index (0-based)"
+        },
+        "resumeTotalPages": {
+          "type": "integer",
+          "description": "Total pages in the last opened chapter"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp"
+        }
+      },
+      "required": [
+        "ownerId",
+        "mangaKey",
+        "anilistId",
+        "sourceId",
+        "sourceMangaId",
+        "title",
+        "titleRomaji",
+        "coverImage",
+        "bannerImage",
+        "format",
+        "releaseStatus",
+        "readStatus",
+        "currentChapter",
+        "totalChapters",
+        "rating",
+        "notes",
+        "genres",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -203,6 +354,10 @@
     "/users/{userId}/watchlist/{animeId}": {
       "schema": { "$ref": "#/entities/WatchlistEntry" },
       "description": "Stores an anime entry tracked by the owning user."
+    },
+    "/users/{userId}/mangalist/{mangaId}": {
+      "schema": { "$ref": "#/entities/MangaEntry" },
+      "description": "Stores a manga entry tracked by the owning user."
     }
   }
 }

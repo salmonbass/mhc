@@ -1,14 +1,39 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, LogOut, Moon, Settings, Sun, Upload } from 'lucide-react';
+import { BookOpen, Download, Film, LogOut, Moon, Settings, Sun, Upload } from 'lucide-react';
 import { DiscoverView } from './components/DiscoverView';
 import { EditEntryModal } from './components/EditEntryModal';
+import { EditMangaModal } from './components/EditMangaModal';
 import { MalSyncModal } from './components/MalSyncModal';
+import { MangaBrowseView, type MangaBrowseSubTab } from './components/MangaBrowseView';
+import { MangaLibraryView } from './components/MangaLibraryView';
+import { MangaReaderView } from './components/MangaReaderView';
+import { MangaUpdatesView } from './components/MangaUpdatesView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { TheaterView } from './components/TheaterView';
 import { WatchlistView } from './components/WatchlistView';
 import { useMalSync } from './hooks/useMalSync';
+import { useMangaLibrary } from './hooks/useMangaLibrary';
 import { useWatchlist } from './hooks/useWatchlist';
 import { fetchAnimeById, resolveAnimeFromReference } from './lib/anilist';
+import { getMangaDisplayTitle, resolveMangaChapterCount } from './lib/mangaApi';
+import {
+  BUILTIN_MANGA_SOURCES,
+  clampChapterNum,
+  createMangaEntryFromAniList,
+  createMangaEntryFromSearch,
+  extensionToInstalledSources,
+  loadInstalledMangaSources,
+  loadMangaRepos,
+  loadMediaMode,
+  loadSavedMangaSession,
+  makeMangaKey,
+  resolveMangaStatusForChapter,
+  sanitizeMangaEntry,
+  saveActiveMangaSession,
+  saveInstalledMangaSources,
+  saveMangaRepos,
+  saveMediaMode,
+} from './lib/mangaStorage';
 import { deleteOfflineEpisodeForShow, type OfflineEpisodeMeta } from './lib/offlineVideo';
 import {
   clampInt,
@@ -21,12 +46,32 @@ import {
 } from './lib/storage';
 import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS } from './lib/ui';
 import type { AniListMedia, NavTab, TheaterSession, VideoQuality, WatchStatus, WatchlistEntry } from './types/anime';
+import type {
+  AniListMangaMedia,
+  AppMediaMode,
+  InstalledMangaSource,
+  MangaChapterItem,
+  MangaEntry,
+  MangaNavTab,
+  MangaReadStatus,
+  MangaReaderSession,
+  MangaRepoExtension,
+  MangaRepoRecord,
+  MangaSearchResult,
+} from './types/manga';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string }> = [
   { id: 'watchlist', label: 'Watchlist' },
   { id: 'discover', label: 'Discover' },
   { id: 'airing', label: 'Airing' },
   { id: 'theater', label: 'Theater' },
+];
+
+const MANGA_NAV_ITEMS: Array<{ id: MangaNavTab; label: string }> = [
+  { id: 'library', label: 'Library' },
+  { id: 'browse', label: 'Browse' },
+  { id: 'reader', label: 'Reader' },
+  { id: 'updates', label: 'Updates' },
 ];
 
 type PortalTheme = 'light' | 'dark';
@@ -82,6 +127,22 @@ export default function App() {
     signOutUser,
   } = useWatchlist();
 
+  const {
+    mangaEntries,
+    mangaEntryMap,
+    mangaByAnilistMap,
+    mangaByMalMap,
+    loadingMangaCloud,
+    upsertMangaEntry,
+    trackAniListManga,
+    trackSourceManga,
+    updateChapterProgress,
+    updateMangaTotalChapters,
+    updateReadingProgress,
+    removeMangaEntry,
+    importMangaEntries,
+  } = useMangaLibrary(user, authReady);
+
   const handleSaveMalUsername = useCallback(
     (username: string) => updatePreferences({ malUsername: username }),
     [updatePreferences]
@@ -90,8 +151,12 @@ export default function App() {
   const mal = useMalSync({
     entries,
     entryMap,
-    readyForSync: authReady && !loadingCloud,
+    mangaEntries,
+    mangaByMalMap,
+    mangaByAnilistMap,
+    readyForSync: authReady && !loadingCloud && !loadingMangaCloud,
     onImportEntries: importEntries,
+    onImportMangaEntries: importMangaEntries,
     onSaveUsername: handleSaveMalUsername,
   });
 
@@ -111,6 +176,25 @@ export default function App() {
       // Ignore storage failures
     }
   }, [theme]);
+
+  const [mediaMode, setMediaMode] = useState<AppMediaMode>(() => loadMediaMode());
+  const [initialSavedManga] = useState(() => loadSavedMangaSession());
+  const [mangaTab, setMangaTab] = useState<MangaNavTab>(() =>
+    initialSavedManga?.mangaTab === 'reader' && initialSavedManga.session ? 'reader' : 'library'
+  );
+  const [browseInitialSubTab, setBrowseInitialSubTab] = useState<MangaBrowseSubTab>('discover');
+  const [mangaSearch, setMangaSearch] = useState('');
+  const [mangaSession, setMangaSession] = useState<MangaReaderSession | null>(() =>
+    initialSavedManga?.mangaTab === 'reader' ? initialSavedManga.session : null
+  );
+  const [mangaOriginTab, setMangaOriginTab] = useState<MangaNavTab | null>(null);
+  const [editingManga, setEditingManga] = useState<MangaEntry | null>(null);
+  const [mangaRepos, setMangaRepos] = useState<MangaRepoRecord[]>(() => loadMangaRepos());
+  const [installedSources, setInstalledSources] = useState<InstalledMangaSource[]>(() =>
+    loadInstalledMangaSources()
+  );
+  const [syncingMangaTotals, setSyncingMangaTotals] = useState(false);
+  const checkedTotalKeysRef = useRef<Set<string>>(new Set());
 
   const [initialSavedTheater] = useState(() => loadSavedTheaterSession());
   const [activeTab, setActiveTab] = useState<NavTab>(() =>
@@ -132,9 +216,13 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const prefsMenuRef = useRef<HTMLDivElement | null>(null);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const mangaTabRef = useRef(mangaTab);
+  mangaTabRef.current = mangaTab;
 
   const entryMapRef = useRef(entryMap);
   entryMapRef.current = entryMap;
+  const mangaEntryMapRef = useRef(mangaEntryMap);
+  mangaEntryMapRef.current = mangaEntryMap;
   const preferencesRef = useRef(preferences);
   preferencesRef.current = preferences;
   const activeTabRef = useRef(activeTab);
@@ -171,6 +259,14 @@ export default function App() {
   useEffect(() => {
     saveActiveTheaterSession(activeTab, theaterSession);
   }, [activeTab, theaterSession]);
+
+  useEffect(() => {
+    saveMediaMode(mediaMode);
+  }, [mediaMode]);
+
+  useEffect(() => {
+    saveActiveMangaSession(mangaTab, mangaSession);
+  }, [mangaSession, mangaTab]);
 
   useEffect(() => {
     if (mal.malOAuthRedirectEvent) {
@@ -361,11 +457,348 @@ export default function App() {
   const handleGoTheater = useCallback(() => navigateToTab('theater'), [navigateToTab]);
   const handleOpenMalSync = useCallback(() => setMalModalOpen(true), []);
 
+  const navigateToMangaTab = useCallback(
+    (nextTab: MangaNavTab, subTab?: MangaBrowseSubTab) => {
+      if (nextTab === 'browse') {
+        if (subTab) {
+          setBrowseInitialSubTab(subTab);
+        } else if (mangaTab !== 'browse') {
+          setBrowseInitialSubTab('discover');
+        }
+      }
+      if (nextTab === 'reader' && mangaTab === 'reader' && mangaSession) {
+        setMangaSession(null);
+        setMangaOriginTab(null);
+        return;
+      }
+      if (nextTab !== mangaTab) setMangaTab(nextTab);
+    },
+    [mangaSession, mangaTab]
+  );
+
+  const handleAddOrUpdateRepo = useCallback((repo: MangaRepoRecord) => {
+    setMangaRepos((prev) => {
+      const next = prev.some((r) => r.id === repo.id || r.url === repo.url)
+        ? prev.map((r) => (r.id === repo.id || r.url === repo.url ? repo : r))
+        : [repo, ...prev];
+      saveMangaRepos(next);
+      return next;
+    });
+  }, []);
+
+  const handleRemoveRepo = useCallback((repoId: string) => {
+    setMangaRepos((prev) => {
+      const next = prev.filter((r) => r.id !== repoId);
+      saveMangaRepos(next);
+      return next;
+    });
+  }, []);
+
+  const handleInstallExtension = useCallback((ext: MangaRepoExtension, repoUrl: string) => {
+    const added = extensionToInstalledSources(ext, repoUrl);
+    if (added.length === 0) return;
+    setInstalledSources((prev) => {
+      const filtered = prev.filter((s) => s.pkg !== ext.pkg);
+      const next = [...filtered, ...added];
+      saveInstalledMangaSources(next);
+      return next;
+    });
+  }, []);
+
+  const handleUninstallExtension = useCallback((pkg: string) => {
+    setInstalledSources((prev) => {
+      const builtinFallback = BUILTIN_MANGA_SOURCES.find((b) => b.pkg === pkg);
+      const next = builtinFallback
+        ? prev.map((s) => (s.pkg === pkg ? builtinFallback : s))
+        : prev.filter((s) => s.pkg !== pkg);
+      saveInstalledMangaSources(next);
+      return next;
+    });
+  }, []);
+
+  const handleOpenMangaEntry = useCallback((entry: MangaEntry) => {
+    setMangaOriginTab(mangaTabRef.current !== 'reader' ? mangaTabRef.current : null);
+    setMangaSession({
+      mangaKey: entry.mangaKey,
+      title: entry.title,
+      coverImage: entry.coverImage,
+      anilistId: entry.anilistId || undefined,
+      sourceId: entry.sourceId || 'weebcentral',
+      sourceMangaId: entry.sourceMangaId || '',
+      sourceUrl: entry.sourceUrl || '',
+      chapterId: entry.resumeChapterId || undefined,
+      chapterNumber: entry.resumeChapterNum || undefined,
+      startPage: entry.resumePage || 0,
+    });
+    setMangaTab('reader');
+  }, []);
+
+  const handleOpenAniListManga = useCallback(
+    (media: AniListMangaMedia) => {
+      const tracked = mangaByAnilistMap.get(media.id);
+      if (tracked) {
+        handleOpenMangaEntry(tracked);
+        return;
+      }
+      setMangaOriginTab(mangaTabRef.current !== 'reader' ? mangaTabRef.current : null);
+      setMangaSession({
+        mangaKey: makeMangaKey({ anilistId: media.id }),
+        title: getMangaDisplayTitle(media),
+        coverImage: media.coverImage.extraLarge || media.coverImage.large || media.coverImage.medium || '',
+        anilistId: media.id,
+        sourceId: 'weebcentral',
+        sourceMangaId: '',
+        anilistMedia: media,
+      });
+      setMangaTab('reader');
+    },
+    [handleOpenMangaEntry, mangaByAnilistMap]
+  );
+
+  const handleOpenSourceManga = useCallback((item: MangaSearchResult, source: InstalledMangaSource) => {
+    setMangaOriginTab(mangaTabRef.current !== 'reader' ? mangaTabRef.current : null);
+    setMangaSession({
+      mangaKey: makeMangaKey({ sourceId: item.sourceId || source.sourceId, sourceMangaId: item.sourceMangaId }),
+      title: item.title,
+      coverImage: item.coverImage,
+      sourceId: item.sourceId || (source.adapterId === 'generic' ? source.sourceId : source.adapterId),
+      sourceMangaId: item.sourceMangaId,
+      sourceUrl: item.sourceUrl,
+      baseUrl: item.baseUrl || source.baseUrl,
+    });
+    setMangaTab('reader');
+  }, []);
+
+  const handleOpenUpdateChapter = useCallback(
+    async (
+      entry: MangaEntry,
+      chapter: MangaChapterItem,
+      resolved?: { sourceId: string; sourceMangaId: string; sourceUrl: string; totalChapters: number }
+    ) => {
+      if (resolved && (!entry.sourceMangaId || entry.sourceId !== resolved.sourceId)) {
+        void upsertMangaEntry({
+          ...entry,
+          sourceId: resolved.sourceId,
+          sourceMangaId: resolved.sourceMangaId,
+          sourceUrl: resolved.sourceUrl,
+          totalChapters: entry.totalChapters || resolved.totalChapters,
+        });
+      }
+      setMangaOriginTab(mangaTabRef.current !== 'reader' ? mangaTabRef.current : null);
+      setMangaSession({
+        mangaKey: entry.mangaKey,
+        title: entry.title,
+        coverImage: entry.coverImage,
+        anilistId: entry.anilistId || undefined,
+        sourceId: resolved?.sourceId || entry.sourceId || 'weebcentral',
+        sourceMangaId: resolved?.sourceMangaId || entry.sourceMangaId || '',
+        sourceUrl: resolved?.sourceUrl || entry.sourceUrl || '',
+        chapterId: chapter.id,
+        chapterTitle: chapter.title,
+        chapterNumber: chapter.chapterNumber,
+        startPage: entry.resumeChapterId === chapter.id ? entry.resumePage || 0 : 0,
+      });
+      setMangaTab('reader');
+    },
+    [upsertMangaEntry]
+  );
+
+  const handleTrackAndBindSource = useCallback(
+    async (opts: {
+      anilistMedia?: AniListMangaMedia;
+      entry?: MangaEntry;
+      sourceId: string;
+      sourceMangaId: string;
+      sourceUrl: string;
+      title: string;
+      coverImage?: string;
+      totalChapters?: number;
+    }) => {
+      const ownerId = user ? user.uid : 'local';
+      let baseEntry: MangaEntry;
+      if (opts.entry) {
+        baseEntry = {
+          ...opts.entry,
+          sourceId: opts.sourceId,
+          sourceMangaId: opts.sourceMangaId,
+          sourceUrl: opts.sourceUrl,
+          totalChapters: opts.entry.totalChapters || opts.totalChapters || 0,
+        };
+      } else if (opts.anilistMedia) {
+        baseEntry = createMangaEntryFromAniList(opts.anilistMedia, ownerId, {
+          readStatus: 'reading',
+          sourceId: opts.sourceId,
+          sourceMangaId: opts.sourceMangaId,
+          sourceUrl: opts.sourceUrl,
+        });
+      } else {
+        baseEntry = createMangaEntryFromSearch(
+          {
+            sourceId: opts.sourceId,
+            sourceName: opts.sourceId,
+            sourceMangaId: opts.sourceMangaId,
+            sourceUrl: opts.sourceUrl,
+            title: opts.title,
+            coverImage: opts.coverImage || '',
+          },
+          ownerId,
+          { readStatus: 'reading' }
+        );
+        if (opts.totalChapters) baseEntry.totalChapters = opts.totalChapters;
+      }
+      return upsertMangaEntry(baseEntry);
+    },
+    [upsertMangaEntry, user]
+  );
+
+  const handleUpsertMangaAndSync = useCallback(
+    async (entry: MangaEntry) => {
+      const saved = await upsertMangaEntry(entry);
+      if (malRef.current.malStatus.connected) void malRef.current.pushMangaEntryToMal(saved);
+      return saved;
+    },
+    [upsertMangaEntry]
+  );
+
+  const handleStepChapterAndSync = useCallback(
+    async (mangaKey: string, nextChapter: number) => {
+      await updateChapterProgress(mangaKey, nextChapter);
+      const existing = malRef.current.malStatus.connected ? mangaEntryMapRef.current.get(mangaKey) : undefined;
+      if (!existing) return;
+      const clamped = clampChapterNum(nextChapter);
+      const maxKnown = existing.totalChapters > 0 ? Math.min(clamped, existing.totalChapters) : clamped;
+      const readStatus = resolveMangaStatusForChapter(existing.readStatus, maxKnown, existing.totalChapters);
+      void malRef.current.pushMangaEntryToMal({ ...existing, currentChapter: maxKnown, readStatus });
+    },
+    [updateChapterProgress]
+  );
+
+  const handleRemoveMangaAndSync = useCallback(
+    async (mangaKey: string) => {
+      const existing = mangaEntryMapRef.current.get(mangaKey);
+      await removeMangaEntry(mangaKey);
+      if (malRef.current.malStatus.connected && existing?.malId) {
+        void malRef.current.deleteMangaFromMal(existing.malId);
+      }
+    },
+    [removeMangaEntry]
+  );
+
+  const handleTrackAniListMangaAndSync = useCallback(
+    async (media: AniListMangaMedia, options?: { readStatus?: MangaReadStatus; currentChapter?: number }) => {
+      const saved = await trackAniListManga(media, options);
+      if (malRef.current.malStatus.connected) void malRef.current.pushMangaEntryToMal(saved);
+      return saved;
+    },
+    [trackAniListManga]
+  );
+
+  const handleTrackSourceMangaAndSync = useCallback(
+    async (item: MangaSearchResult, options?: { readStatus?: MangaReadStatus; currentChapter?: number }) => {
+      const saved = await trackSourceManga(item, options);
+      if (malRef.current.malStatus.connected) void malRef.current.pushMangaEntryToMal(saved);
+      return saved;
+    },
+    [trackSourceManga]
+  );
+
+  const handleTrackAndBindSourceAndSync = useCallback(
+    async (opts: Parameters<typeof handleTrackAndBindSource>[0]) => {
+      const saved = await handleTrackAndBindSource(opts);
+      if (malRef.current.malStatus.connected) void malRef.current.pushMangaEntryToMal(saved);
+      return saved;
+    },
+    [handleTrackAndBindSource]
+  );
+
+  const handleUpdateReadingProgressAndSync = useCallback(
+    async (
+      mangaKey: string,
+      chapterId: string,
+      chapterNumber: number,
+      page: number,
+      totalPages: number,
+      flushNow = false
+    ) => {
+      const prev = mangaEntryMapRef.current.get(mangaKey);
+      await updateReadingProgress(mangaKey, chapterId, chapterNumber, page, totalPages, flushNow);
+      if (!malRef.current.malStatus.connected || !prev) return;
+      const cleanCh = clampChapterNum(chapterNumber);
+      const nextChapter = Math.max(
+        prev.currentChapter,
+        prev.totalChapters > 0 ? Math.min(cleanCh, prev.totalChapters) : cleanCh
+      );
+      if (Math.floor(nextChapter) <= Math.floor(prev.currentChapter)) return;
+      const readStatus = resolveMangaStatusForChapter(prev.readStatus, nextChapter, prev.totalChapters);
+      void malRef.current.pushMangaEntryToMal({ ...prev, currentChapter: nextChapter, readStatus });
+    },
+    [updateReadingProgress]
+  );
+
+  const handleUpdateMangaTotalChapters = useCallback(
+    async (mangaKey: string, totalChapters: number) => {
+      const prev = mangaEntryMapRef.current.get(mangaKey);
+      await updateMangaTotalChapters(mangaKey, totalChapters);
+      if (
+        prev &&
+        malRef.current.malStatus.connected &&
+        prev.readStatus === 'completed' &&
+        totalChapters > prev.currentChapter
+      ) {
+        void malRef.current.pushMangaEntryToMal({ ...prev, totalChapters, currentChapter: totalChapters });
+      }
+    },
+    [updateMangaTotalChapters]
+  );
+
+  const syncMangaChapterTotals = useCallback(
+    async (forceOngoing = false) => {
+      const candidates = mangaEntries
+        .filter((e) => {
+          if (forceOngoing) return e.totalChapters === 0 || e.releaseStatus !== 'FINISHED';
+          return e.totalChapters === 0 && !checkedTotalKeysRef.current.has(e.mangaKey);
+        })
+        .slice(0, forceOngoing ? 30 : 12);
+      if (candidates.length === 0) return;
+
+      for (const c of candidates) checkedTotalKeysRef.current.add(c.mangaKey);
+      setSyncingMangaTotals(true);
+      try {
+        for (let i = 0; i < candidates.length; i += 2) {
+          const chunk = candidates.slice(i, i + 2);
+          await Promise.all(
+            chunk.map(async (entry) => {
+              const res = await resolveMangaChapterCount(entry).catch(() => ({ totalChapters: 0 }));
+              if (res.totalChapters > 0 && (entry.totalChapters === 0 || res.totalChapters > entry.totalChapters)) {
+                await handleUpdateMangaTotalChapters(entry.mangaKey, res.totalChapters);
+              }
+            })
+          );
+        }
+      } finally {
+        setSyncingMangaTotals(false);
+      }
+    },
+    [handleUpdateMangaTotalChapters, mangaEntries]
+  );
+
+  useEffect(() => {
+    if (mediaMode !== 'manga' || loadingMangaCloud) return;
+    const hasUncheckedMissing = mangaEntries.some(
+      (e) => e.totalChapters === 0 && !checkedTotalKeysRef.current.has(e.mangaKey)
+    );
+    if (hasUncheckedMissing) {
+      void syncMangaChapterTotals(false);
+    }
+  }, [loadingMangaCloud, mangaEntries, mediaMode, syncMangaChapterTotals]);
+
   const handleExportJson = () => {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(entries, null, 2)], { type: 'application/json' }));
+    const payload = mediaMode === 'manga' ? mangaEntries : entries;
+    const prefix = mediaMode === 'manga' ? 'mhc-mangalist' : 'mhc-watchlist';
+    const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
     const link = document.createElement('a');
     link.href = url;
-    link.download = `mhc-watchlist-${new Date().toISOString().slice(0, 10)}.json`;
+    link.download = `${prefix}-${new Date().toISOString().slice(0, 10)}.json`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -375,12 +808,23 @@ export default function App() {
     e.target.value = '';
     if (!file) return;
     try {
-      const parsed = JSON.parse(await file.text()) as WatchlistEntry[];
+      const parsed = JSON.parse(await file.text()) as Array<WatchlistEntry | MangaEntry>;
       if (!Array.isArray(parsed)) {
-        setImportNotice('Invalid JSON format: expected an array of watchlist entries.');
+        setImportNotice('Invalid JSON format: expected an array of entries.');
         return;
       }
-      setImportNotice(`Imported ${await importEntries(parsed)} anime entries into your watchlist.`);
+      const looksLikeManga = parsed.some((item) => item && typeof item === 'object' && 'mangaKey' in item);
+      if (mediaMode === 'manga' || looksLikeManga) {
+        let count = 0;
+        for (const raw of parsed) {
+          if (!raw || typeof raw !== 'object') continue;
+          await upsertMangaEntry(sanitizeMangaEntry(raw as MangaEntry, user ? user.uid : 'local'));
+          count += 1;
+        }
+        setImportNotice(`Imported ${count} manga entries into your library.`);
+        return;
+      }
+      setImportNotice(`Imported ${await importEntries(parsed as WatchlistEntry[])} anime entries into your watchlist.`);
     } catch {
       setImportNotice('Could not parse JSON file.');
     }
@@ -395,7 +839,11 @@ export default function App() {
       <div className="max-w-[1360px] mx-auto bg-white dark:bg-[#0F1722] border-x border-b border-[#98B2CD] dark:border-[#2A4365] shadow-sm min-h-screen flex flex-col">
         <header className="bg-[linear-gradient(180deg,#A8CEE9_0%,#72A8D8_48%,#5892CA_100%)] dark:bg-[linear-gradient(180deg,#2C5582_0%,#1A3657_50%,#122742_100%)] border-b border-[#3F73A6] dark:border-[#2A496B]">
           <div className="px-4 sm:px-5 pt-3 pb-2.5 flex flex-col md:flex-row md:items-center gap-3">
-            <button type="button" onClick={() => setActiveTab('watchlist')} className="flex items-center gap-2 shrink-0 text-left group">
+            <button
+              type="button"
+              onClick={() => (mediaMode === 'manga' ? setMangaTab('library') : setActiveTab('watchlist'))}
+              className="flex items-center gap-2 shrink-0 text-left group"
+            >
               <MhcLogo />
               <span className="text-[14px] sm:text-[15px] font-extrabold tracking-tight text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.38)] group-hover:brightness-110 leading-tight whitespace-nowrap">
                 MHC
@@ -406,21 +854,35 @@ export default function App() {
               <div className="flex items-center gap-1.5 bg-[#D6EBAD] dark:bg-[#1E2E14] border border-[#79AC30] dark:border-[#5D8C22] p-1 rounded-xs shadow-inner">
                 <input
                   type="search"
-                  value={watchlistSearch}
+                  value={mediaMode === 'manga' ? mangaSearch : watchlistSearch}
                   onChange={(e) => {
-                    setWatchlistSearch(e.target.value);
-                    if (activeTab !== 'watchlist') setActiveTab('watchlist');
+                    const val = e.target.value;
+                    if (mediaMode === 'manga') {
+                      setMangaSearch(val);
+                      if (mangaTab !== 'library') setMangaTab('library');
+                    } else {
+                      setWatchlistSearch(val);
+                      if (activeTab !== 'watchlist') setActiveTab('watchlist');
+                    }
                   }}
-                  placeholder="Filter your anime list..."
-                  aria-label="Filter your anime list"
+                  placeholder={mediaMode === 'manga' ? 'Filter your manga library...' : 'Filter your anime list...'}
+                  aria-label={mediaMode === 'manga' ? 'Filter your manga library' : 'Filter your anime list'}
                   className={`flex-1 min-w-0 px-2.5 py-1 text-xs ${INPUT_CLS}`}
                 />
                 <button
                   type="button"
-                  onClick={() => (watchlistSearch ? setWatchlistSearch('') : navigateToTab('discover'))}
+                  onClick={() => {
+                    if (mediaMode === 'manga') {
+                      if (mangaSearch) setMangaSearch('');
+                      else navigateToMangaTab('browse', 'discover');
+                    } else {
+                      if (watchlistSearch) setWatchlistSearch('');
+                      else navigateToTab('discover');
+                    }
+                  }}
                   className={`px-3 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_GREEN}`}
                 >
-                  {watchlistSearch ? 'Clear' : 'Browse All'}
+                  {(mediaMode === 'manga' ? mangaSearch : watchlistSearch) ? 'Clear' : 'Browse All'}
                 </button>
               </div>
             </div>
@@ -596,31 +1058,90 @@ export default function App() {
             </div>
           </div>
 
-          <div className="px-4 sm:px-5 flex items-end justify-between gap-4 pt-1">
-            <nav aria-label="Primary navigation" className="flex items-end gap-1.5 text-xs font-bold">
-              {NAV_ITEMS.map((item) => (
+          <div className="px-4 sm:px-5 flex flex-wrap items-end justify-between gap-3 pt-1">
+            <div className="flex flex-wrap items-end gap-3">
+              <div
+                role="group"
+                aria-label="Switch media mode"
+                className="mb-1 flex items-center p-0.5 rounded-xs bg-[#1E4770]/50 dark:bg-[#0B1624] border border-[#3B6D9E] dark:border-[#2E4F75]"
+              >
                 <button
-                  key={item.id}
                   type="button"
-                  onClick={() => navigateToTab(item.id)}
-                  className={`px-3.5 py-1.5 rounded-t-md transition-colors whitespace-nowrap shrink-0 ${
-                    activeTab === item.id
-                      ? 'bg-white dark:bg-[#0F1722] text-[#1E4770] dark:text-[#7CC4FA] border-t border-x border-[#497FB3] dark:border-[#345982] shadow-xs'
-                      : 'text-white hover:underline'
+                  onClick={() => setMediaMode('anime')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-xs transition-colors whitespace-nowrap shrink-0 ${
+                    mediaMode === 'anime'
+                      ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] shadow-xs'
+                      : 'text-[#DCE7F2] hover:text-white'
                   }`}
                 >
-                  {item.label}
+                  <Film className="w-3 h-3" />
+                  Anime
                 </button>
-              ))}
-            </nav>
+                <button
+                  type="button"
+                  onClick={() => setMediaMode('manga')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-xs transition-colors whitespace-nowrap shrink-0 ${
+                    mediaMode === 'manga'
+                      ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] shadow-xs'
+                      : 'text-[#DCE7F2] hover:text-white'
+                  }`}
+                >
+                  <BookOpen className="w-3 h-3" />
+                  Manga
+                </button>
+              </div>
 
-            <button
-              type="button"
-              onClick={() => setMalModalOpen(true)}
-              className="hidden sm:inline pb-1.5 text-[11px] font-bold text-[#FFE27D] hover:underline whitespace-nowrap"
-            >
-              {malLabel}
-            </button>
+              <nav aria-label="Primary navigation" className="flex items-end gap-1.5 text-xs font-bold">
+                {(mediaMode === 'manga' ? MANGA_NAV_ITEMS : NAV_ITEMS).map((item) => {
+                  const active = mediaMode === 'manga' ? mangaTab === item.id : activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() =>
+                        mediaMode === 'manga'
+                          ? navigateToMangaTab(item.id as MangaNavTab)
+                          : navigateToTab(item.id as NavTab)
+                      }
+                      className={`px-3.5 py-1.5 rounded-t-md transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'bg-white dark:bg-[#0F1722] text-[#1E4770] dark:text-[#7CC4FA] border-t border-x border-[#497FB3] dark:border-[#345982] shadow-xs'
+                          : 'text-white hover:underline'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
+
+            {mediaMode === 'manga' ? (
+              <div className="hidden sm:flex items-center gap-4 pb-1.5 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setMalModalOpen(true)}
+                  className="text-[#FFE27D] hover:underline whitespace-nowrap"
+                >
+                  {malLabel}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateToMangaTab('browse', 'repos')}
+                  className="text-[#FFE27D] hover:underline whitespace-nowrap"
+                >
+                  Repos &amp; Sources ({installedSources.length})
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setMalModalOpen(true)}
+                className="hidden sm:inline pb-1.5 text-[11px] font-bold text-[#FFE27D] hover:underline whitespace-nowrap"
+              >
+                {malLabel}
+              </button>
+            )}
           </div>
         </header>
 
@@ -651,7 +1172,7 @@ export default function App() {
             </div>
           )}
 
-          {activeTab === 'watchlist' && (
+          {mediaMode === 'anime' && activeTab === 'watchlist' && (
             <WatchlistView
               entries={entries}
               loading={loadingCloud}
@@ -670,12 +1191,18 @@ export default function App() {
               onOpenMalSync={handleOpenMalSync}
               onSyncMalNow={async () => {
                 const res = await mal.reconcileWithMal(false);
-                if (res) setImportNotice(`Synced with MyAnimeList (${res.pulled} pulled, ${res.pushed} pushed).`);
+                if (res) {
+                  const detail =
+                    res.mangaPulled > 0 || res.mangaPushed > 0
+                      ? ` (${res.pulled} pulled / ${res.pushed} pushed anime, ${res.mangaPulled} pulled / ${res.mangaPushed} pushed manga)`
+                      : ` (${res.pulled} pulled, ${res.pushed} pushed)`;
+                  setImportNotice(`Synced with MyAnimeList${detail}.`);
+                }
               }}
             />
           )}
 
-          {(activeTab === 'discover' || activeTab === 'airing') && (
+          {mediaMode === 'anime' && (activeTab === 'discover' || activeTab === 'airing') && (
             <DiscoverView
               mode={activeTab}
               entries={entries}
@@ -691,7 +1218,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'theater' && (
+          {mediaMode === 'anime' && activeTab === 'theater' && (
             <TheaterView
               session={theaterSession}
               entries={entries}
@@ -726,6 +1253,93 @@ export default function App() {
               backLabel={streamOriginLabel}
             />
           )}
+
+          {mediaMode === 'manga' && mangaTab === 'library' && (
+            <MangaLibraryView
+              entries={mangaEntries}
+              loading={loadingMangaCloud}
+              userName={user?.displayName || ''}
+              searchQuery={mangaSearch}
+              onSearchQueryChange={setMangaSearch}
+              onReadEntry={handleOpenMangaEntry}
+              onStepChapter={handleStepChapterAndSync}
+              onEdit={setEditingManga}
+              onRefreshChapterTotals={() => syncMangaChapterTotals(true)}
+              syncingTotals={syncingMangaTotals}
+              onGoBrowse={() => navigateToMangaTab('browse', 'discover')}
+              onGoRepos={() => navigateToMangaTab('browse', 'repos')}
+            />
+          )}
+
+          {mediaMode === 'manga' && mangaTab === 'updates' && (
+            <MangaUpdatesView
+              mangaEntries={mangaEntries}
+              installedSources={installedSources}
+              onOpenChapter={(entry, chapter, resolved) => void handleOpenUpdateChapter(entry, chapter, resolved)}
+              onOpenEntry={handleOpenMangaEntry}
+              onSyncTotalChapters={handleUpdateMangaTotalChapters}
+              onGoBrowse={() => navigateToMangaTab('browse', 'discover')}
+            />
+          )}
+
+          {mediaMode === 'manga' && mangaTab === 'browse' && (
+            <MangaBrowseView
+              initialSubTab={browseInitialSubTab}
+              onSubTabChange={setBrowseInitialSubTab}
+              mangaEntries={mangaEntries}
+              mangaByAnilistMap={mangaByAnilistMap}
+              repos={mangaRepos}
+              installedSources={installedSources}
+              onAddOrUpdateRepo={handleAddOrUpdateRepo}
+              onRemoveRepo={handleRemoveRepo}
+              onInstallExtension={handleInstallExtension}
+              onUninstallExtension={handleUninstallExtension}
+              onOpenAniListManga={handleOpenAniListManga}
+              onTrackAniListManga={async (media) => {
+                await handleTrackAniListMangaAndSync(media, { readStatus: 'plan_to_read', currentChapter: 0 });
+              }}
+              onOpenSourceManga={handleOpenSourceManga}
+              onTrackSourceManga={async (item) => {
+                await handleTrackSourceMangaAndSync(item, { readStatus: 'plan_to_read', currentChapter: 0 });
+              }}
+              onEditEntry={setEditingManga}
+            />
+          )}
+
+          {mediaMode === 'manga' && mangaTab === 'reader' && (
+            <MangaReaderView
+              session={mangaSession}
+              entries={mangaEntries}
+              mangaEntryMap={mangaEntryMap}
+              mangaByAnilistMap={mangaByAnilistMap}
+              installedSources={installedSources}
+              onUpdateSession={(next) => {
+                if (!next) setMangaOriginTab(null);
+                setMangaSession(next);
+              }}
+              onOpenEntry={handleOpenMangaEntry}
+              onTrackAndBindSource={handleTrackAndBindSourceAndSync}
+              onUpdateReadingProgress={handleUpdateReadingProgressAndSync}
+              onUpdateEntry={handleUpsertMangaAndSync}
+              onStepChapter={handleStepChapterAndSync}
+              onUpdateTotalChapters={handleUpdateMangaTotalChapters}
+              onGoLibrary={() => navigateToMangaTab('library')}
+              onGoBrowse={() => navigateToMangaTab('browse', 'discover')}
+              onBack={
+                mangaOriginTab && mangaOriginTab !== 'reader'
+                  ? () => {
+                      setMangaTab(mangaOriginTab);
+                      setMangaOriginTab(null);
+                    }
+                  : undefined
+              }
+              backLabel={
+                mangaOriginTab && mangaOriginTab !== 'reader'
+                  ? MANGA_NAV_ITEMS.find((n) => n.id === mangaOriginTab)?.label || 'Back'
+                  : undefined
+              }
+            />
+          )}
         </main>
 
         <footer className="border-t border-[#C5D5E5] dark:border-[#2A425C] bg-[#F4F8FC] dark:bg-[#131E2C] px-4 sm:px-5 py-3.5">
@@ -735,14 +1349,18 @@ export default function App() {
               <span aria-hidden="true">·</span>
               <span>Catalog via AniList</span>
               <span aria-hidden="true">·</span>
-              <span>Streams via aniembed.se</span>
+              <span>
+                {mediaMode === 'manga'
+                  ? `Manga via ${installedSources.length} active sources`
+                  : 'Streams via aniembed.se'}
+              </span>
             </div>
 
             <div className="flex items-center gap-4">
               <button
                 type="button"
                 onClick={handleExportJson}
-                disabled={entries.length === 0}
+                disabled={(mediaMode === 'manga' ? mangaEntries.length : entries.length) === 0}
                 className="inline-flex items-center gap-1.5 text-[#004C99] dark:text-[#7CC4FA] font-bold hover:underline disabled:opacity-40 whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -777,6 +1395,14 @@ export default function App() {
         onWatchRelation={(id) => void handleWatchRelation(id)}
       />
 
+      <EditMangaModal
+        entry={editingManga}
+        onClose={() => setEditingManga(null)}
+        onSave={handleUpsertMangaAndSync}
+        onDelete={handleRemoveMangaAndSync}
+        onRead={handleOpenMangaEntry}
+      />
+
       <MalSyncModal
         open={malModalOpen}
         linkedUsername={mal.malStatus.username || preferences.malUsername || ''}
@@ -798,6 +1424,7 @@ export default function App() {
         onDisconnectOAuth={mal.disconnectOAuth}
         onReconcileNow={() => mal.reconcileWithMal(false)}
         onImportEntries={importEntries}
+        onImportMangaEntries={importMangaEntries}
         onSaveUsername={handleSaveMalUsername}
       />
 

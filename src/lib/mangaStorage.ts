@@ -1,0 +1,444 @@
+import type {
+  AniListMangaMedia,
+  AppMediaMode,
+  InstalledMangaSource,
+  MangaEntry,
+  MangaFitMode,
+  MangaNavTab,
+  MangaReadingMode,
+  MangaReadStatus,
+  MangaRepoExtension,
+  MangaRepoRecord,
+  MangaRepoResponse,
+  MangaSearchResult,
+  MangaReaderSession,
+} from '../types/manga';
+import { getMangaDisplayTitle, getMangaFormatLabel } from './mangaApi';
+import { clampInt, clampText, sanitizeCollections } from './storage';
+
+const MEDIA_MODE_KEY = 'mhc_media_mode_v1';
+const LOCAL_MANGA_LIBRARY_KEY = 'mhc_local_mangalist_v1';
+const MANGA_REPOS_KEY = 'mhc_manga_repos_v1';
+const INSTALLED_SOURCES_KEY = 'mhc_installed_manga_sources_v1';
+const MANGA_READ_CHAPTERS_KEY = 'mhc_manga_read_chapters_v1';
+const MANGA_READER_PREFS_KEY = 'mhc_manga_reader_prefs_v1';
+const MANGA_SESSION_KEY = 'mhc_last_manga_session_v1';
+
+export const DEFAULT_KEIYOUSHI_REPO_URL = 'https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json';
+
+export const MANGA_STATUS_LABELS: Record<MangaReadStatus, string> = {
+  reading: 'Reading',
+  plan_to_read: 'Plan to Read',
+  completed: 'Completed',
+  on_hold: 'On Hold',
+  dropped: 'Dropped',
+};
+
+const VALID_MANGA_STATUSES: MangaReadStatus[] = ['reading', 'plan_to_read', 'completed', 'on_hold', 'dropped'];
+
+export const BUILTIN_MANGA_SOURCES: InstalledMangaSource[] = [
+  {
+    sourceId: 'weebcentral',
+    adapterId: 'weebcentral',
+    pkg: 'eu.kanade.tachiyomi.extension.en.weebcentral',
+    name: 'WeebCentral',
+    lang: 'en',
+    baseUrl: 'https://weebcentral.com',
+    icon: 'https://cdn.jsdelivr.net/gh/keiyoushi/extensions-source@main/src/en/weebcentral/res/mipmap-xhdpi/ic_launcher.png',
+    version: '1.6.0',
+    nsfw: false,
+    repoUrl: 'built-in',
+    builtIn: true,
+    installedAtMs: 0,
+  },
+  {
+    sourceId: 'mangapill',
+    adapterId: 'mangapill',
+    pkg: 'eu.kanade.tachiyomi.extension.en.mangapill',
+    name: 'MangaPill',
+    lang: 'en',
+    baseUrl: 'https://mangapill.com',
+    icon: 'https://cdn.jsdelivr.net/gh/keiyoushi/extensions-source@main/src/en/mangapill/res/mipmap-xhdpi/ic_launcher.png',
+    version: '1.6.1',
+    nsfw: false,
+    repoUrl: 'built-in',
+    builtIn: true,
+    installedAtMs: 0,
+  },
+  {
+    sourceId: 'mangadex',
+    adapterId: 'mangadex',
+    pkg: 'eu.kanade.tachiyomi.extension.en.mangadex',
+    name: 'MangaDex',
+    lang: 'en',
+    baseUrl: 'https://mangadex.org',
+    icon: 'https://cdn.jsdelivr.net/gh/keiyoushi/extensions-source@main/src/en/mangadex/res/mipmap-xhdpi/ic_launcher.png',
+    version: '1.4.0',
+    nsfw: false,
+    repoUrl: 'built-in',
+    builtIn: true,
+    installedAtMs: 0,
+  },
+];
+
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(key: string, val: unknown): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(val));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function loadMediaMode(): AppMediaMode {
+  try {
+    return window.localStorage.getItem(MEDIA_MODE_KEY) === 'manga' ? 'manga' : 'anime';
+  } catch {
+    return 'anime';
+  }
+}
+
+export function saveMediaMode(mode: AppMediaMode): void {
+  try {
+    window.localStorage.setItem(MEDIA_MODE_KEY, mode);
+  } catch {
+    // Ignore
+  }
+}
+
+function stableHash(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+export function makeMangaKey(opts: { anilistId?: number; sourceId?: string; sourceMangaId?: string }): string {
+  if (opts.anilistId && opts.anilistId > 0) return `al_${clampInt(opts.anilistId, 1, 999999999)}`;
+  const raw = `${opts.sourceId || 'src'}_${opts.sourceMangaId || 'item'}`;
+  const slug = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 72);
+  return `src_${slug || 'manga'}_${stableHash(raw)}`;
+}
+
+export function clampChapterNum(value: number): number {
+  if (!Number.isFinite(value) || value < 0) return 0;
+  return Math.min(10000, Math.round(value * 100) / 100);
+}
+
+export function resolveMangaStatusForChapter(
+  currentStatus: MangaReadStatus,
+  chapter: number,
+  totalChapters: number
+): MangaReadStatus {
+  if (totalChapters > 0 && chapter >= totalChapters) return 'completed';
+  if (chapter > 0 && currentStatus === 'plan_to_read') return 'reading';
+  return currentStatus;
+}
+
+export function sanitizeMangaEntry(entry: MangaEntry, ownerId: string): MangaEntry {
+  const readStatus: MangaReadStatus = VALID_MANGA_STATUSES.includes(entry.readStatus) ? entry.readStatus : 'reading';
+  const totalChapters = clampInt(entry.totalChapters || 0, 0, 10000);
+  const rawCurrent = clampChapterNum(entry.currentChapter || 0);
+  const mangaKey = (entry.mangaKey || makeMangaKey(entry)).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) || 'manga_1';
+
+  return {
+    ownerId,
+    mangaKey,
+    anilistId: clampInt(entry.anilistId || 0, 0, 999999999),
+    malId: clampInt(entry.malId || 0, 0, 999999999),
+    sourceId: clampText(entry.sourceId || 'weebcentral', 120) || 'weebcentral',
+    sourceMangaId: clampText(entry.sourceMangaId || '', 240),
+    sourceUrl: clampText(entry.sourceUrl || '', 500),
+    title: clampText(entry.title || 'Untitled Manga', 240) || 'Untitled Manga',
+    titleRomaji: clampText(entry.titleRomaji || '', 240),
+    coverImage: clampText(entry.coverImage || '', 500),
+    bannerImage: clampText(entry.bannerImage || '', 500),
+    format: clampText(entry.format || 'MANGA', 40) || 'MANGA',
+    releaseStatus: clampText(entry.releaseStatus || 'RELEASING', 40) || 'RELEASING',
+    readStatus,
+    currentChapter: readStatus === 'completed' && totalChapters > 0 ? totalChapters : rawCurrent,
+    totalChapters,
+    rating: clampInt(entry.rating || 0, 0, 10),
+    notes: (entry.notes || '').slice(0, 1000),
+    genres: (entry.genres || [])
+      .filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
+      .slice(0, 10)
+      .map((g) => g.trim().slice(0, 60)),
+    collections: sanitizeCollections(entry.collections),
+    resumeChapterId: clampText(entry.resumeChapterId || '', 240),
+    resumeChapterNum: clampChapterNum(entry.resumeChapterNum ?? 0),
+    resumePage: clampInt(entry.resumePage ?? 0, 0, 2000),
+    resumeTotalPages: clampInt(entry.resumeTotalPages ?? 0, 0, 2000),
+    createdAtMs: typeof entry.createdAtMs === 'number' && Number.isFinite(entry.createdAtMs) ? entry.createdAtMs : 0,
+    updatedAtMs: typeof entry.updatedAtMs === 'number' && Number.isFinite(entry.updatedAtMs) ? entry.updatedAtMs : 0,
+  };
+}
+
+export function createMangaEntryFromAniList(
+  media: AniListMangaMedia,
+  ownerId: string,
+  options?: { readStatus?: MangaReadStatus; currentChapter?: number; sourceId?: string; sourceMangaId?: string; sourceUrl?: string }
+): MangaEntry {
+  const now = Date.now();
+  const totalChapters = media.chapters ?? 0;
+  const currentChapter = options?.currentChapter ?? 0;
+  return sanitizeMangaEntry(
+    {
+      ownerId,
+      mangaKey: makeMangaKey({ anilistId: media.id }),
+      anilistId: media.id,
+      malId: media.idMal ?? 0,
+      sourceId: options?.sourceId || 'weebcentral',
+      sourceMangaId: options?.sourceMangaId || '',
+      sourceUrl: options?.sourceUrl || '',
+      title: getMangaDisplayTitle(media),
+      titleRomaji: media.title.romaji || '',
+      coverImage: media.coverImage.extraLarge || media.coverImage.large || media.coverImage.medium || '',
+      bannerImage: media.bannerImage || '',
+      format: getMangaFormatLabel(media).toUpperCase(),
+      releaseStatus: media.status || 'RELEASING',
+      readStatus:
+        options?.readStatus ?? (totalChapters > 0 && currentChapter >= totalChapters ? 'completed' : 'reading'),
+      currentChapter,
+      totalChapters,
+      rating: 0,
+      notes: '',
+      genres: media.genres || [],
+      createdAtMs: now,
+      updatedAtMs: now,
+    },
+    ownerId
+  );
+}
+
+export function createMangaEntryFromSearch(
+  item: MangaSearchResult,
+  ownerId: string,
+  options?: { readStatus?: MangaReadStatus; currentChapter?: number }
+): MangaEntry {
+  const now = Date.now();
+  return sanitizeMangaEntry(
+    {
+      ownerId,
+      mangaKey: makeMangaKey({ sourceId: item.sourceId, sourceMangaId: item.sourceMangaId }),
+      anilistId: 0,
+      malId: 0,
+      sourceId: item.sourceId,
+      sourceMangaId: item.sourceMangaId,
+      sourceUrl: item.sourceUrl,
+      title: item.title,
+      titleRomaji: '',
+      coverImage: item.coverImage || '',
+      bannerImage: '',
+      format: 'MANGA',
+      releaseStatus: item.status || 'RELEASING',
+      readStatus: options?.readStatus ?? 'reading',
+      currentChapter: options?.currentChapter ?? 0,
+      totalChapters: 0,
+      rating: 0,
+      notes: '',
+      genres: item.genres || [],
+      createdAtMs: now,
+      updatedAtMs: now,
+    },
+    ownerId
+  );
+}
+
+export function loadLocalMangaLibrary(): MangaEntry[] {
+  const parsed = readJson<MangaEntry[]>(LOCAL_MANGA_LIBRARY_KEY, []);
+  return Array.isArray(parsed) ? parsed.map((item) => sanitizeMangaEntry(item, 'local')) : [];
+}
+
+export const saveLocalMangaLibrary = (entries: MangaEntry[]) => writeJson(LOCAL_MANGA_LIBRARY_KEY, entries);
+
+export function clearLocalMangaLibrary(): void {
+  try {
+    window.localStorage.removeItem(LOCAL_MANGA_LIBRARY_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadMangaRepos(): MangaRepoRecord[] {
+  const parsed = readJson<MangaRepoRecord[]>(MANGA_REPOS_KEY, []);
+  return Array.isArray(parsed) ? parsed : [];
+}
+
+export function saveMangaRepos(repos: MangaRepoRecord[]): void {
+  // Strip raw apk links if large so localStorage comfortably holds full 1700+ extension catalogs
+  const compact = repos.map((repo) => ({
+    ...repo,
+    extensions: repo.extensions.map(({ apk: _apk, ...rest }) => rest),
+  }));
+  writeJson(MANGA_REPOS_KEY, compact);
+}
+
+export function buildRepoRecord(res: MangaRepoResponse, existingId?: string): MangaRepoRecord {
+  const now = Date.now();
+  return {
+    id: existingId || `repo_${stableHash(res.repoUrl)}`,
+    url: res.repoUrl,
+    resolvedUrl: res.resolvedUrl,
+    name: res.repoName || 'Manga Repository',
+    icon: res.repoIcon,
+    extensionCount: res.extensions.length,
+    addedAtMs: now,
+    lastSyncedAtMs: now,
+    note: res.note,
+    extensions: res.extensions,
+  };
+}
+
+export function loadInstalledMangaSources(): InstalledMangaSource[] {
+  const custom = readJson<InstalledMangaSource[]>(INSTALLED_SOURCES_KEY, []);
+  const byPkg = new Map<string, InstalledMangaSource>();
+  for (const b of BUILTIN_MANGA_SOURCES) byPkg.set(b.pkg, b);
+  if (Array.isArray(custom)) {
+    for (const item of custom) {
+      if (item && item.sourceId && item.pkg) byPkg.set(item.pkg, item);
+    }
+  }
+  return Array.from(byPkg.values());
+}
+
+export function saveInstalledMangaSources(sources: InstalledMangaSource[]): void {
+  writeJson(
+    INSTALLED_SOURCES_KEY,
+    sources.filter((s) => !s.builtIn)
+  );
+}
+
+export function extensionToInstalledSources(ext: MangaRepoExtension, repoUrl: string): InstalledMangaSource[] {
+  const now = Date.now();
+  return (ext.sources || []).map((src, idx) => ({
+    sourceId: src.id || `${ext.pkg}:${idx}`,
+    adapterId: inferClientAdapterId(src.name || ext.name, src.baseUrl),
+    pkg: ext.pkg,
+    name: src.name || ext.name,
+    lang: src.lang || ext.lang || 'en',
+    baseUrl: src.baseUrl || '',
+    icon: ext.icon,
+    version: ext.version,
+    nsfw: ext.nsfw > 0,
+    repoUrl,
+    installedAtMs: now,
+  }));
+}
+
+function inferClientAdapterId(name: string, baseUrl: string): string {
+  const combined = `${name} ${baseUrl}`.toLowerCase();
+  if (combined.includes('weebcentral')) return 'weebcentral';
+  if (combined.includes('mangapill')) return 'mangapill';
+  if (combined.includes('mangadex')) return 'mangadex';
+  if (combined.includes('tcb')) return 'tcbscans';
+  return 'generic';
+}
+
+export interface MangaReaderPrefs {
+  readingMode: MangaReadingMode;
+  fitMode: MangaFitMode;
+  pageGap: boolean;
+  showPageNumber: boolean;
+  hideFullscreenOverlay: boolean;
+}
+
+const DEFAULT_READER_PREFS: MangaReaderPrefs = {
+  readingMode: 'vertical',
+  fitMode: 'width',
+  pageGap: true,
+  showPageNumber: true,
+  hideFullscreenOverlay: false,
+};
+
+export function loadMangaReaderPrefs(): MangaReaderPrefs {
+  const raw = readJson<Partial<MangaReaderPrefs>>(MANGA_READER_PREFS_KEY, {});
+  return {
+    readingMode:
+      raw.readingMode === 'ltr' || raw.readingMode === 'rtl' || raw.readingMode === 'vertical'
+        ? raw.readingMode
+        : DEFAULT_READER_PREFS.readingMode,
+    fitMode:
+      raw.fitMode === 'height' || raw.fitMode === 'original' || raw.fitMode === 'width'
+        ? raw.fitMode
+        : DEFAULT_READER_PREFS.fitMode,
+    pageGap: typeof raw.pageGap === 'boolean' ? raw.pageGap : true,
+    showPageNumber: typeof raw.showPageNumber === 'boolean' ? raw.showPageNumber : true,
+    hideFullscreenOverlay: Boolean(raw.hideFullscreenOverlay),
+  };
+}
+
+export function saveMangaReaderPrefs(prefs: MangaReaderPrefs): void {
+  writeJson(MANGA_READER_PREFS_KEY, prefs);
+}
+
+export function loadReadChaptersMap(): Record<string, string[]> {
+  const raw = readJson<Record<string, unknown>>(MANGA_READ_CHAPTERS_KEY, {});
+  if (!raw || typeof raw !== 'object') return {};
+  const clean: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (Array.isArray(v)) clean[k] = v.filter((x): x is string => typeof x === 'string').slice(-2500);
+  }
+  return clean;
+}
+
+export function markChaptersReadLocal(mangaKey: string, chapterIds: string[], read = true): Record<string, string[]> {
+  const map = { ...loadReadChaptersMap() };
+  const list = new Set(map[mangaKey] || []);
+  for (const id of chapterIds) {
+    if (!id) continue;
+    if (read) list.add(id);
+    else list.delete(id);
+  }
+  map[mangaKey] = Array.from(list).slice(-2500);
+  writeJson(MANGA_READ_CHAPTERS_KEY, map);
+  return map;
+}
+
+export function markChapterReadLocal(mangaKey: string, chapterId: string, read = true): Record<string, string[]> {
+  return markChaptersReadLocal(mangaKey, [chapterId], read);
+}
+
+export function clearReadChaptersLocal(mangaKey: string): Record<string, string[]> {
+  const map = { ...loadReadChaptersMap() };
+  delete map[mangaKey];
+  writeJson(MANGA_READ_CHAPTERS_KEY, map);
+  return map;
+}
+
+export function isChapterMarkedRead(
+  ch: { id: string; chapterNumber: number },
+  entry: Pick<MangaEntry, 'readStatus' | 'currentChapter'> | undefined,
+  readSet: Set<string>
+): boolean {
+  if (readSet.has(ch.id)) return true;
+  if (!entry) return false;
+  if (entry.readStatus === 'completed') return true;
+  return entry.currentChapter > 0 && ch.chapterNumber <= entry.currentChapter;
+}
+
+export function loadSavedMangaSession(): { mangaTab: MangaNavTab; session: MangaReaderSession | null } | null {
+  const raw = readJson<{ mangaTab?: MangaNavTab; session?: MangaReaderSession | null } | null>(MANGA_SESSION_KEY, null);
+  if (!raw) return null;
+  const valid: MangaNavTab[] = ['library', 'updates', 'browse', 'reader'];
+  const mangaTab = valid.includes(raw.mangaTab as MangaNavTab) ? (raw.mangaTab as MangaNavTab) : 'library';
+  return { mangaTab, session: raw.session?.title ? raw.session : null };
+}
+
+export function saveActiveMangaSession(mangaTab: MangaNavTab, session: MangaReaderSession | null): void {
+  writeJson(MANGA_SESSION_KEY, { mangaTab, session });
+}

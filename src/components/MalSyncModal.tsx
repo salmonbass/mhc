@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Copy, ExternalLink, KeyRound, RefreshCw, Unlink, Upload, X } from 'lucide-react';
 import { isEmbeddedInIframe, type MalOAuthStatus } from '../hooks/useMalSync';
 import { fetchMalUserList, parseAndResolveMalXml } from '../lib/anilist';
+import { fetchMalMangaUserList, parseAndResolveMalMangaXml } from '../lib/mangaApi';
 import { BTN_GOLD, BTN_SILVER, folderTabCls, INPUT_CLS, MODAL_HEADER, TAB_BAR_CLS } from '../lib/ui';
 import type { WatchlistEntry } from '../types/anime';
+import type { MangaEntry } from '../types/manga';
 
 interface MalSyncModalProps {
   open: boolean;
@@ -24,8 +26,9 @@ interface MalSyncModalProps {
   onCompleteManualOAuth: (value: string) => Promise<boolean>;
   onConnectWithAccessToken: (accessToken: string, refreshToken?: string) => Promise<boolean>;
   onDisconnectOAuth: () => Promise<void>;
-  onReconcileNow: () => Promise<{ pulled: number; pushed: number } | null>;
+  onReconcileNow: () => Promise<{ pulled: number; pushed: number; mangaPulled?: number; mangaPushed?: number } | null>;
   onImportEntries: (items: Array<Partial<WatchlistEntry> & { anilistId: number }>, mode: 'merge' | 'overwrite') => Promise<number>;
+  onImportMangaEntries?: (items: Array<Partial<MangaEntry> & { mangaKey: string }>, mode: 'merge' | 'overwrite') => Promise<number>;
   onSaveUsername: (username: string) => Promise<void>;
 }
 
@@ -56,10 +59,12 @@ export function MalSyncModal({
   onDisconnectOAuth,
   onReconcileNow,
   onImportEntries,
+  onImportMangaEntries,
   onSaveUsername,
 }: MalSyncModalProps) {
   const [tab, setTab] = useState<'oauth' | 'username' | 'xml'>('oauth');
   const [usernameInput, setUsernameInput] = useState(linkedUsername);
+  const [publicScope, setPublicScope] = useState<'both' | 'anime' | 'manga'>('both');
   const [syncMode, setSyncMode] = useState<'merge' | 'overwrite'>('merge');
   const [busy, setBusy] = useState(false);
   const [manualBusy, setManualBusy] = useState(false);
@@ -211,7 +216,7 @@ export function MalSyncModal({
                         Connected as @{malStatus.username || linkedUsername || 'MyAnimeList user'}
                       </p>
                       <p className="text-xs text-[#276749] dark:text-emerald-200/80 mt-0.5">
-                        Episode updates, scores, status changes, and removals sync automatically in both directions.
+                        Anime &amp; Manga updates, scores, status changes, and removals sync automatically in both directions.
                       </p>
                     </div>
                     {lastSyncedAt && (
@@ -237,7 +242,7 @@ export function MalSyncModal({
                         const res = await onReconcileNow();
                         if (res) {
                           setResultMsg(
-                            `Two-way sync complete: ${res.pulled} updated from MyAnimeList, ${res.pushed} pushed to MyAnimeList.`
+                            `Two-way sync complete: Anime (${res.pulled} pulled, ${res.pushed} pushed) · Manga (${res.mangaPulled ?? 0} pulled, ${res.mangaPushed ?? 0} pushed).`
                           );
                         }
                       }}
@@ -530,15 +535,52 @@ export function MalSyncModal({
                 e.preventDefault();
                 if (!usernameInput.trim()) return;
                 void runImportAction(async () => {
-                  const data = await fetchMalUserList(usernameInput);
-                  const count = await onImportEntries(data.entries, syncMode);
-                  if (data.username) await onSaveUsername(data.username);
-                  return `Imported ${count} of ${data.totalMalCount} MyAnimeList titles from @${data.username || usernameInput}.`;
+                  let resolvedName = usernameInput.trim();
+                  let animeCount = 0;
+                  let mangaCount = 0;
+
+                  if (publicScope === 'anime' || publicScope === 'both') {
+                    const animeData = await fetchMalUserList(usernameInput);
+                    animeCount = await onImportEntries(animeData.entries, syncMode);
+                    if (animeData.username) resolvedName = animeData.username;
+                  }
+                  if ((publicScope === 'manga' || publicScope === 'both') && onImportMangaEntries) {
+                    const mangaData = await fetchMalMangaUserList(usernameInput);
+                    mangaCount = await onImportMangaEntries(mangaData.entries, syncMode);
+                    if (mangaData.username) resolvedName = mangaData.username;
+                  }
+                  if (resolvedName) await onSaveUsername(resolvedName);
+                  return `Imported ${animeCount} anime and ${mangaCount} manga titles from @${resolvedName}.`;
                 }, 'Failed to sync MyAnimeList.');
               }}
               className="space-y-4"
             >
               <div>
+                <label className="block text-xs font-bold text-[#355A82] dark:text-[#93ADC7] mb-1.5">
+                  Lists to import
+                </label>
+                <div className="grid grid-cols-3 gap-2 mb-3">
+                  {(
+                    [
+                      { id: 'both', label: 'Anime + Manga' },
+                      { id: 'anime', label: 'Anime Only' },
+                      { id: 'manga', label: 'Manga Only' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPublicScope(opt.id)}
+                      className={`px-2.5 py-1.5 text-xs font-bold border transition-colors ${
+                        publicScope === opt.id
+                          ? 'bg-[#EEF4FA] dark:bg-[#17283D] border-[#4982B8] text-[#111111] dark:text-white'
+                          : 'bg-white dark:bg-[#090E14] border-[#C2D2E2] dark:border-[#2E4866] text-[#4C5F73] dark:text-[#93ADC7]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
                 <label htmlFor="mal-username-input" className="block text-xs font-bold text-[#355A82] dark:text-[#93ADC7] mb-1.5">
                   MyAnimeList username or profile URL
                 </label>
@@ -581,9 +623,9 @@ export function MalSyncModal({
                     MyAnimeList Export page
                     <ExternalLink className="w-3 h-3" />
                   </a>{' '}
-                  and export your Anime List.
+                  and export your Anime List or Manga List.
                 </p>
-                <p>2. Unzip the `.xml.gz` archive and choose the `.xml` file below.</p>
+                <p>2. Unzip the `.xml.gz` archive and choose the `.xml` file below (auto-detects anime or manga XML).</p>
               </div>
 
               <input
@@ -595,9 +637,17 @@ export function MalSyncModal({
                   e.target.value = '';
                   if (!file) return;
                   void runImportAction(async () => {
-                    const data = await parseAndResolveMalXml(await file.text());
+                    const xmlText = await file.text();
+                    const hasManga = /<manga>/i.test(xmlText) && /<manga_mangadb_id>/i.test(xmlText);
+                    const hasAnime = /<anime>/i.test(xmlText) && /<series_animedb_id>/i.test(xmlText);
+                    if (hasManga && !hasAnime && onImportMangaEntries) {
+                      const data = await parseAndResolveMalMangaXml(xmlText);
+                      const count = await onImportMangaEntries(data.entries, syncMode);
+                      return `Imported ${count} of ${data.totalMalCount} manga titles from your MyAnimeList XML export.`;
+                    }
+                    const data = await parseAndResolveMalXml(xmlText);
                     const count = await onImportEntries(data.entries, syncMode);
-                    return `Imported ${count} of ${data.totalMalCount} titles from your MyAnimeList XML export.`;
+                    return `Imported ${count} of ${data.totalMalCount} anime titles from your MyAnimeList XML export.`;
                   }, 'Failed to import MAL XML.');
                 }}
                 className="hidden"

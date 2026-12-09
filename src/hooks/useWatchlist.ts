@@ -43,7 +43,8 @@ const toMillis = (val: unknown, fallback = 0): number => {
   return fallback;
 };
 
-function docToWatchlistEntry(d: Record<string, unknown>, uid: string): WatchlistEntry {
+function docToWatchlistEntry(d: Record<string, unknown>, uid: string, pendingWriteFallbackMs = 0): WatchlistEntry {
+  const nowFallback = pendingWriteFallbackMs || Date.now();
   return sanitizeWatchlistEntry(
     {
       ownerId: String(d.ownerId || uid),
@@ -68,8 +69,8 @@ function docToWatchlistEntry(d: Record<string, unknown>, uid: string): Watchlist
       resumeEpisode: Number(d.resumeEpisode || 0),
       resumeSeconds: Number(d.resumeSeconds || 0),
       resumeDuration: Number(d.resumeDuration || 0),
-      createdAtMs: toMillis(d.createdAt, 0),
-      updatedAtMs: toMillis(d.updatedAt, 0),
+      createdAtMs: toMillis(d.createdAt, nowFallback),
+      updatedAtMs: Math.max(pendingWriteFallbackMs, toMillis(d.updatedAt, nowFallback)),
     },
     uid
   );
@@ -188,7 +189,20 @@ export function useWatchlist() {
     return onSnapshot(
       query(collection(db, watchlistPath), where('ownerId', '==', user.uid)),
       async (snapshot) => {
-        const cloudEntries = snapshot.docs.map((docSnap) => docToWatchlistEntry(docSnap.data(), user.uid));
+        let maxServerMs = Date.now();
+        for (const docSnap of snapshot.docs) {
+          if (!docSnap.metadata.hasPendingWrites) {
+            const ts = toMillis(docSnap.data({ serverTimestamps: 'estimate' }).updatedAt, 0);
+            if (ts > maxServerMs) maxServerMs = ts;
+          }
+        }
+        const cloudEntries = snapshot.docs.map((docSnap) =>
+          docToWatchlistEntry(
+            docSnap.data({ serverTimestamps: 'estimate' }),
+            user.uid,
+            docSnap.metadata.hasPendingWrites ? maxServerMs + 1 : 0
+          )
+        );
 
         if (migratedUidRef.current !== user.uid) {
           migratedUidRef.current = user.uid;
