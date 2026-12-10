@@ -331,34 +331,8 @@ export function MangaLibraryView({
           </div>
 
           <div className="p-2 space-y-3">
-            <div>
-              <p className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#5D738A] dark:text-[#829BB5]">
-                Status
-              </p>
-              <div className="space-y-0.5">
-                {FILTER_TABS.map((tab) => {
-                  const active = statusFilter === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setStatusFilter(tab.id)}
-                      className={`w-full px-2.5 py-1.5 text-xs font-bold flex items-center justify-between gap-2 rounded-xs transition-colors ${
-                        active
-                          ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] border border-[#B5720C]'
-                          : 'text-[#1E4770] dark:text-[#D5E6F7] hover:bg-[#EAF3FC] dark:hover:bg-[#19283B]'
-                      }`}
-                    >
-                      <span className="truncate">{tab.label}</span>
-                      <span className="tabular-nums text-[11px] opacity-80">{counts[tab.id]}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
             {allCollections.length > 0 && (
-              <div className="pt-2 border-t border-[#D7E1EC] dark:border-[#213347]">
+              <div>
                 <p className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#5D738A] dark:text-[#829BB5]">
                   Categories
                 </p>
@@ -393,7 +367,7 @@ export function MangaLibraryView({
             )}
 
             {allGenres.length > 0 && (
-              <div className="pt-2 border-t border-[#D7E1EC] dark:border-[#213347]">
+              <div className={allCollections.length > 0 ? 'pt-2 border-t border-[#D7E1EC] dark:border-[#213347]' : ''}>
                 <label
                   htmlFor="manga-genre-select"
                   className="block px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#5D738A] dark:text-[#829BB5]"
@@ -416,7 +390,7 @@ export function MangaLibraryView({
               </div>
             )}
 
-            <div className="pt-2 border-t border-[#D7E1EC] dark:border-[#213347] space-y-1.5">
+            <div className={allCollections.length > 0 || allGenres.length > 0 ? 'pt-2 border-t border-[#D7E1EC] dark:border-[#213347] space-y-1.5' : 'space-y-1.5'}>
               <button type="button" onClick={onGoBrowse} className={`w-full px-2.5 py-1.5 text-xs font-bold ${BTN_GOLD}`}>
                 Browse &amp; Search Manga
               </button>
@@ -453,7 +427,7 @@ export function MangaLibraryView({
           </section>
 
           <div>
-            <div className="lg:hidden">
+            <div>
               <div className="flex items-end gap-1 overflow-x-auto">
                 {FILTER_TABS.map((tab) => (
                   <button

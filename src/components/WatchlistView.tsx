@@ -449,12 +449,11 @@ export function WatchlistView({
   return (
     <div className="space-y-4">
       <div className="flex flex-col lg:flex-row lg:items-start gap-4">
-        {/* Left Sidebar: Status Filters, Collections & Genres */}
-        <aside aria-label="Watchlist filters" className="hidden lg:block w-56 shrink-0 lg:sticky lg:top-4 border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C]">
-          {/* Desktop Left Sidebar */}
-          <div>
+        {/* Left Sidebar: Collections & Genres */}
+        {(collectionShelves.length > 0 || topGenres.length > 0) && (
+          <aside aria-label="Watchlist filters" className="hidden lg:block w-56 shrink-0 lg:sticky lg:top-4 border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C]">
             <div className={`${PANEL_HEADER} px-3 py-2 flex items-center justify-between gap-2`}>
-              <span className="text-xs font-bold tracking-wide uppercase">Status</span>
+              <span className="text-xs font-bold tracking-wide uppercase">Filters</span>
               {hasActiveSidebarFilters && (
                 <button
                   type="button"
@@ -466,38 +465,8 @@ export function WatchlistView({
               )}
             </div>
 
-            <nav aria-label="Watchlist status filters" className="p-1.5 space-y-1 bg-white dark:bg-[#0F1722]">
-              {FILTER_TABS.map((tab) => {
-                const active = filter === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setFilter(tab.id)}
-                    aria-current={active ? 'page' : undefined}
-                    className={`w-full px-2.5 py-1.5 text-xs font-bold flex items-center justify-between gap-2 border rounded-xs transition-colors text-left ${
-                      active
-                        ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#FBBF24_0%,#D97706_100%)] text-[#2F1D00] dark:text-[#1C0F00] border-[#B5720C] dark:border-[#92400E] shadow-xs'
-                        : 'bg-transparent border-transparent text-[#24374A] dark:text-[#C7DAEE] hover:bg-[#EAF3FC] dark:hover:bg-[#19283B] hover:border-[#B8C9DA] dark:hover:border-[#2E4866]'
-                    }`}
-                  >
-                    <span className="truncate">{tab.label}</span>
-                    <span
-                      className={`font-mono tabular-nums text-[11px] px-1.5 py-0.5 rounded-xs ${
-                        active
-                          ? 'bg-white/45 dark:bg-black/20 text-[#2F1D00] dark:text-[#1C0F00]'
-                          : 'bg-[#EEF4FA] dark:bg-[#162231] text-[#4D6C8C] dark:text-[#8FA8C2]'
-                      }`}
-                    >
-                      {countsByStatus[tab.id]}
-                    </span>
-                  </button>
-                );
-              })}
-            </nav>
-
             {collectionShelves.length > 0 && (
-              <div className="border-t border-[#C5D5E5] dark:border-[#2A425C]">
+              <div>
                 <div className="bg-[#EEF4FA] dark:bg-[#162231] px-3 py-1.5 border-b border-[#D7E1EC] dark:border-[#213347] flex items-center justify-between">
                   <span className="text-[11px] font-bold uppercase tracking-wide text-[#355A82] dark:text-[#93ADC7]">
                     Collections
@@ -536,7 +505,7 @@ export function WatchlistView({
             )}
 
             {topGenres.length > 0 && (
-              <div className="border-t border-[#C5D5E5] dark:border-[#2A425C]">
+              <div className={collectionShelves.length > 0 ? 'border-t border-[#C5D5E5] dark:border-[#2A425C]' : ''}>
                 <div className="bg-[#EEF4FA] dark:bg-[#162231] px-3 py-1.5 border-b border-[#D7E1EC] dark:border-[#213347] flex items-center justify-between">
                   <span className="text-[11px] font-bold uppercase tracking-wide text-[#355A82] dark:text-[#93ADC7]">
                     Genres
@@ -572,8 +541,8 @@ export function WatchlistView({
                 </div>
               </div>
             )}
-          </div>
-        </aside>
+          </aside>
+        )}
 
         {/* Right Main Column */}
         <div className="flex-1 min-w-0 space-y-3">
@@ -913,9 +882,9 @@ export function WatchlistView({
             </section>
           )}
 
-          {/* Mobile / Tablet Flush Status Tabs + Watchlist Section */}
+          {/* Flush Status Tabs + Watchlist Section (all viewports) */}
           <div>
-            <div className="lg:hidden">
+            <div>
               <div className="flex items-end gap-1 overflow-x-auto">
                 {FILTER_TABS.map((tab) => (
                   <button
@@ -934,7 +903,7 @@ export function WatchlistView({
                 ))}
               </div>
               {collectionShelves.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 px-3 py-1.5 border border-b-0 border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C]">
+                <div className="lg:hidden flex flex-wrap items-center gap-1.5 px-3 py-1.5 border border-b-0 border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C]">
                   <span className="text-[11px] font-bold text-[#355A82] dark:text-[#93ADC7] mr-0.5">Shelves:</span>
                   {collectionShelves.map(([shelf, count]) => (
                     <button
