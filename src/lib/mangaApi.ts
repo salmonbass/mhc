@@ -4,6 +4,7 @@ import type {
   MangaEntry,
   MangaPagesResult,
   MangaReadStatus,
+  MangaRelationEdge,
   MangaRepoResponse,
   MangaSearchResult,
   MangaSeriesDetail,
@@ -11,6 +12,7 @@ import type {
 
 const ANILIST_ENDPOINT = 'https://graphql.anilist.co';
 const MANGA_FIELDS = `id idMal title{romaji english native}coverImage{extraLarge large medium color}bannerImage format status chapters volumes countryOfOrigin averageScore startDate{year} genres description(asHtml:false)staff(perPage:3,sort:[RELEVANCE]){nodes{name{full}}}`;
+const MANGA_DETAIL_FIELDS = `${MANGA_FIELDS} relations{edges{relationType(version:2) node{id type title{romaji english native} format chapters episodes coverImage{extraLarge large medium}}}}`;
 
 const memoryCache = new Map<string, { data: unknown; expiresAt: number }>();
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -44,19 +46,66 @@ async function queryAniListManga<T>(query: string, variables: Record<string, unk
 
 export type MangaDiscoverSort = 'TRENDING_DESC' | 'POPULARITY_DESC' | 'SCORE_DESC' | 'UPDATED_AT_DESC';
 
+export async function fetchDiscoverMangaPage(
+  sort: MangaDiscoverSort = 'TRENDING_DESC',
+  page = 1,
+  perPage = 48,
+  countryOfOrigin?: 'JP' | 'KR' | 'CN'
+): Promise<{ items: AniListMangaMedia[]; hasNextPage: boolean }> {
+  const safePerPage = Math.min(50, Math.max(1, perPage));
+  if (sort === 'TRENDING_DESC') {
+    const country = countryOfOrigin || 'JP';
+    const minStartDate = (Math.min(new Date().getFullYear(), 2026) - 4) * 10000 + 1231;
+    const query = `query($page:Int,$perPage:Int,$country:CountryCode,$startAfter:FuzzyDateInt){Page(page:$page,perPage:$perPage){pageInfo{hasNextPage}media(type:MANGA,isAdult:false,countryOfOrigin:$country,format_in:[MANGA],status_not:NOT_YET_RELEASED,startDate_greater:$startAfter,averageScore_greater:70,popularity_greater:2500,sort:[TRENDING_DESC,SCORE_DESC,POPULARITY_DESC]){${MANGA_FIELDS} trending popularity}}}`;
+    const data = await queryAniListManga<{
+      Page: {
+        pageInfo?: { hasNextPage?: boolean };
+        media: Array<AniListMangaMedia & { trending?: number | null; popularity?: number | null }>;
+      };
+    }>(
+      query,
+      { page, perPage: safePerPage, country, startAfter: minStartDate },
+      `manga:discover:TRENDING_DESC:${page}:${safePerPage}:${country}:${minStartDate}:v4`
+    );
+
+    const ranked = (data.Page.media || [])
+      .map((item) => {
+        const trendPts = (item.trending || 0) * 1.3;
+        const scorePts = Math.max(0, (item.averageScore || 71) - 68) * 1.4;
+        const popPts = Math.log10(Math.max(1000, item.popularity || 1000)) * 6;
+        return { item, rank: trendPts + scorePts + popPts };
+      })
+      .sort((a, b) => b.rank - a.rank)
+      .map(({ item }) => item);
+
+    return {
+      items: ranked,
+      hasNextPage: Boolean(data.Page.pageInfo?.hasNextPage),
+    };
+  }
+
+  const query = `query($sort:[MediaSort],$page:Int,$perPage:Int,$country:CountryCode){Page(page:$page,perPage:$perPage){pageInfo{hasNextPage}media(type:MANGA,isAdult:false,countryOfOrigin:$country,sort:$sort){${MANGA_FIELDS}}}}`;
+  const data = await queryAniListManga<{
+    Page: { pageInfo?: { hasNextPage?: boolean }; media: AniListMangaMedia[] };
+  }>(
+    query,
+    { sort: [sort], page, perPage: safePerPage, ...(countryOfOrigin ? { country: countryOfOrigin } : {}) },
+    `manga:discover:${sort}:${page}:${safePerPage}:${countryOfOrigin || 'ALL'}`
+  );
+  return {
+    items: data.Page.media || [],
+    hasNextPage: Boolean(data.Page.pageInfo?.hasNextPage),
+  };
+}
+
 export async function fetchDiscoverManga(
   sort: MangaDiscoverSort = 'TRENDING_DESC',
   page = 1,
-  perPage = 24,
+  perPage = 48,
   countryOfOrigin?: 'JP' | 'KR' | 'CN'
 ): Promise<AniListMangaMedia[]> {
-  const query = `query($sort:[MediaSort],$page:Int,$perPage:Int,$country:CountryCode){Page(page:$page,perPage:$perPage){media(type:MANGA,isAdult:false,countryOfOrigin:$country,sort:$sort){${MANGA_FIELDS}}}}`;
-  const data = await queryAniListManga<{ Page: { media: AniListMangaMedia[] } }>(
-    query,
-    { sort: [sort], page, perPage, ...(countryOfOrigin ? { country: countryOfOrigin } : {}) },
-    `manga:discover:${sort}:${page}:${perPage}:${countryOfOrigin || 'ALL'}`
-  );
-  return data.Page.media || [];
+  const res = await fetchDiscoverMangaPage(sort, page, perPage, countryOfOrigin);
+  return res.items;
 }
 
 export async function searchAniListManga(search: string, page = 1, perPage = 24): Promise<AniListMangaMedia[]> {
@@ -175,9 +224,9 @@ export async function fetchRandomFilteredManga(
 
 export async function fetchAniListMangaById(id: number): Promise<AniListMangaMedia> {
   const data = await queryAniListManga<{ Media: AniListMangaMedia }>(
-    `query($id:Int){Media(id:$id,type:MANGA){${MANGA_FIELDS}}}`,
+    `query($id:Int){Media(id:$id,type:MANGA){${MANGA_DETAIL_FIELDS}}}`,
     { id },
-    `manga:id:${id}`
+    `manga:id:detail:${id}`
   );
   return data.Media;
 }
@@ -219,6 +268,52 @@ export function getMangaFormatLabel(media: AniListMangaMedia): string {
   if (media.format === 'ONE_SHOT') return 'One-Shot';
   if (media.format === 'NOVEL') return 'Light Novel';
   return 'Manga';
+}
+
+const MANGA_RELATION_PRIORITY: Record<string, { order: number; label: string }> = {
+  PREQUEL: { order: 0, label: 'Prequel' },
+  SEQUEL: { order: 1, label: 'Sequel' },
+  PARENT: { order: 2, label: 'Main Story' },
+  SIDE_STORY: { order: 3, label: 'Side Story' },
+  SPIN_OFF: { order: 4, label: 'Spin-Off' },
+  ADAPTATION: { order: 5, label: 'Anime Adaptation' },
+  ALTERNATIVE: { order: 6, label: 'Alternative' },
+  SUMMARY: { order: 7, label: 'Summary' },
+  CHARACTER: { order: 8, label: 'Crossover' },
+  OTHER: { order: 9, label: 'Related' },
+};
+
+export interface ConnectedMangaRelation {
+  relationType: string;
+  label: string;
+  node: MangaRelationEdge['node'];
+}
+
+export function getConnectedMangaRelations(media?: AniListMangaMedia | null): ConnectedMangaRelation[] {
+  const edges = media?.relations?.edges;
+  if (!Array.isArray(edges) || edges.length === 0) return [];
+  const seen = new Set<string>();
+  const out: ConnectedMangaRelation[] = [];
+  for (const edge of edges) {
+    if (!edge?.node?.id || (edge.node.type !== 'MANGA' && edge.node.type !== 'ANIME')) continue;
+    const dedupeKey = `${edge.node.type}:${edge.node.id}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    const meta = MANGA_RELATION_PRIORITY[edge.relationType] || { order: 10, label: 'Related' };
+    out.push({
+      relationType: edge.relationType,
+      label: edge.node.type === 'ANIME' && edge.relationType === 'ADAPTATION' ? 'Anime Adaptation' : meta.label,
+      node: edge.node,
+    });
+  }
+  return out.sort((a, b) => {
+    const typeScoreA = a.node.type === 'MANGA' ? 0 : 1;
+    const typeScoreB = b.node.type === 'MANGA' ? 0 : 1;
+    if (typeScoreA !== typeScoreB) return typeScoreA - typeScoreB;
+    const pa = MANGA_RELATION_PRIORITY[a.relationType]?.order ?? 99;
+    const pb = MANGA_RELATION_PRIORITY[b.relationType]?.order ?? 99;
+    return pa - pb;
+  });
 }
 
 function normMangaTitleKey(value: string): string {

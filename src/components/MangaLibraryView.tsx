@@ -33,6 +33,8 @@ const FILTER_TABS: Array<{ id: FilterTab; label: string }> = [
   { id: 'dropped', label: 'Dropped' },
 ];
 
+const TODAY_FORMATTER = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+
 const MangaLibraryRow = memo(function MangaLibraryRow({
   item,
   idx,
@@ -232,7 +234,13 @@ export function MangaLibraryView({
   const [layout, setLayout] = useState<ListLayout>('standard');
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
-  const counts = useMemo(() => {
+  const todayStr = useMemo(() => TODAY_FORMATTER.format(new Date()), []);
+  const greeting = useMemo(() => {
+    const hr = new Date().getHours();
+    return hr < 12 ? 'Good Morning' : hr < 17 ? 'Good Afternoon' : 'Good Evening';
+  }, []);
+
+  const { counts, stats } = useMemo(() => {
     const c: Record<FilterTab, number> = {
       all: entries.length,
       reading: 0,
@@ -241,10 +249,26 @@ export function MangaLibraryView({
       on_hold: 0,
       dropped: 0,
     };
+    let totalChaptersRead = 0;
+    let ratedSum = 0;
+    let ratedCount = 0;
     for (const item of entries) {
       if (item.readStatus in c) c[item.readStatus] += 1;
+      totalChaptersRead += Math.max(0, item.currentChapter || 0);
+      if (item.rating > 0) {
+        ratedSum += item.rating;
+        ratedCount += 1;
+      }
     }
-    return c;
+    return {
+      counts: c,
+      stats: {
+        reading: c.reading,
+        completed: c.completed,
+        totalChaptersRead: Math.round(totalChaptersRead * 10) / 10,
+        meanScore: ratedCount > 0 ? (ratedSum / ratedCount).toFixed(1) : '—',
+      },
+    };
   }, [entries]);
 
   const allCollections = useMemo(() => {
@@ -403,12 +427,58 @@ export function MangaLibraryView({
           </div>
         </aside>
 
-        <section className="flex-1 min-w-0 border border-[#9AB0C6] dark:border-[#2E4866] bg-white dark:bg-[#0F1722]">
-          <div className={`${PANEL_HEADER} px-4 py-2 flex flex-wrap items-center justify-between gap-2`}>
-            <div className="flex items-baseline gap-2.5">
-              <h1 className="text-sm sm:text-base font-bold">
-                {firstName ? `${firstName}'s Manga Library` : 'Manga Library'}
-              </h1>
+        <div className="flex-1 min-w-0 space-y-3">
+          <div className="flex items-center justify-between border-b border-[#C5D5E5] dark:border-[#2A425C] pb-2">
+            <h1 className="text-[20px] font-bold tracking-tight text-[#527EA8] dark:text-[#7CC4FA]">
+              {greeting}
+              {userName ? `, ${userName}` : ''}
+            </h1>
+            <span className="text-xs font-medium text-[#4D6C8C] dark:text-[#93ADC7]">{todayStr}</span>
+          </div>
+
+          <section className="grid grid-cols-2 sm:grid-cols-4 bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9EB6CE] dark:border-[#2E4866] divide-y sm:divide-y-0 sm:divide-x divide-[#BBD0E4] dark:divide-[#2A425C]">
+            {[
+              { label: 'Currently reading', val: stats.reading, accent: false },
+              { label: 'Chapters read', val: stats.totalChaptersRead, accent: false },
+              { label: 'Completed series', val: stats.completed, accent: false },
+              { label: 'Mean personal score', val: stats.meanScore, accent: true },
+            ].map((s) => (
+              <div key={s.label} className="px-4 py-2.5">
+                <p className="text-[11px] font-bold text-[#4D6C8C] dark:text-[#93ADC7]">{s.label}</p>
+                <p className={`mt-0.5 text-2xl font-bold tabular-nums ${s.accent ? 'text-[#B45309] dark:text-amber-400' : 'text-[#1E4770] dark:text-[#E6EEF6]'}`}>
+                  {s.val}
+                </p>
+              </div>
+            ))}
+          </section>
+
+          <div>
+            <div className="lg:hidden">
+              <div className="flex items-end gap-1 overflow-x-auto">
+                {FILTER_TABS.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setStatusFilter(tab.id)}
+                    aria-pressed={statusFilter === tab.id}
+                    className={`px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 rounded-t-xs border border-b-0 transition-colors ${
+                      statusFilter === tab.id
+                        ? 'bg-[#FFE27D] text-[#2F1D00] border-[#B5720C]'
+                        : 'bg-[#EEF4FA] dark:bg-[#131E2C] text-[#1E4770] dark:text-[#93ADC7] border-[#9AB0C6] dark:border-[#2E4866] hover:bg-white dark:hover:bg-[#19283B]'
+                    }`}
+                  >
+                    {tab.label} ({counts[tab.id]})
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <section className="border border-[#9AB0C6] dark:border-[#2E4866] bg-white dark:bg-[#0F1722]">
+              <div className={`${PANEL_HEADER} px-4 py-2 flex flex-wrap items-center justify-between gap-2`}>
+              <div className="flex items-baseline gap-2.5">
+                <h2 className="text-sm sm:text-base font-bold">
+                  {firstName ? `${firstName}'s Manga Library` : 'Manga Library'}
+                </h2>
               <span className="text-xs text-[#DCE7F2] dark:text-[#93ADC7] tabular-nums">
                 ({filteredEntries.length}
                 {filteredEntries.length !== entries.length ? ` of ${entries.length}` : ''} series)
@@ -477,60 +547,42 @@ export function MangaLibraryView({
             </div>
           </div>
 
-          <div className="lg:hidden px-3 py-2 border-b border-[#D7E1EC] dark:border-[#213347] bg-[#F7FAFC] dark:bg-[#131E2C] space-y-2">
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-              {FILTER_TABS.map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setStatusFilter(tab.id)}
-                  className={`px-2.5 py-1 text-xs font-bold whitespace-nowrap shrink-0 rounded-xs border ${
-                    statusFilter === tab.id
-                      ? 'bg-[#FFE27D] text-[#2F1D00] border-[#B5720C]'
-                      : 'bg-white dark:bg-[#0F1722] text-[#1E4770] dark:text-[#93ADC7] border-[#B8C9DA] dark:border-[#2E4866]'
-                  }`}
+          {mobileFiltersOpen && (
+            <div className="lg:hidden px-3 py-2 border-b border-[#D7E1EC] dark:border-[#213347] bg-[#F7FAFC] dark:bg-[#131E2C] flex flex-wrap items-center gap-2">
+              {allGenres.length > 0 && (
+                <select
+                  value={genreFilter}
+                  onChange={(e) => setGenreFilter(e.target.value)}
+                  className={`px-2 py-1 text-xs ${INPUT_CLS}`}
                 >
-                  {tab.label} ({counts[tab.id]})
+                  <option value="ALL">All Genres</option>
+                  {allGenres.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button type="button" onClick={onGoRepos} className={`px-2.5 py-1 text-xs font-bold ${BTN_SILVER}`}>
+                Extensions &amp; Repos
+              </button>
+              {hasFilters && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter('all');
+                    setCollectionFilter('ALL');
+                    setGenreFilter('ALL');
+                    onSearchQueryChange('');
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-[#991B1B] dark:text-rose-400"
+                >
+                  <X className="w-3 h-3" />
+                  Reset
                 </button>
-              ))}
+              )}
             </div>
-            {mobileFiltersOpen && (
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                {allGenres.length > 0 && (
-                  <select
-                    value={genreFilter}
-                    onChange={(e) => setGenreFilter(e.target.value)}
-                    className={`px-2 py-1 text-xs ${INPUT_CLS}`}
-                  >
-                    <option value="ALL">All Genres</option>
-                    {allGenres.map((g) => (
-                      <option key={g} value={g}>
-                        {g}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <button type="button" onClick={onGoRepos} className={`px-2.5 py-1 text-xs font-bold ${BTN_SILVER}`}>
-                  Extensions &amp; Repos
-                </button>
-                {hasFilters && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStatusFilter('all');
-                      setCollectionFilter('ALL');
-                      setGenreFilter('ALL');
-                      onSearchQueryChange('');
-                    }}
-                    className="inline-flex items-center gap-1 text-xs font-bold text-[#991B1B] dark:text-rose-400"
-                  >
-                    <X className="w-3 h-3" />
-                    Reset
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+          )}
 
           {loading && entries.length === 0 ? (
             <div className="p-8 text-center text-xs text-[#5D738A] dark:text-[#93ADC7]">Loading your manga library...</div>
@@ -608,7 +660,9 @@ export function MangaLibraryView({
               ))}
             </div>
           )}
-        </section>
+            </section>
+          </div>
+        </div>
       </div>
     </div>
   );

@@ -194,9 +194,9 @@ export function MangaFilterRandomPanel({
         </div>
       </div>
 
-      <div className="p-3.5 space-y-3.5">
+      <div className="p-3 space-y-2.5">
         <div>
-          <div className="flex items-center justify-between mb-1.5">
+          <div className="flex items-center justify-between mb-1">
             <span className="text-[11px] font-bold uppercase tracking-wide text-[#355A82] dark:text-[#93ADC7]">
               Genres
             </span>
@@ -210,7 +210,7 @@ export function MangaFilterRandomPanel({
               </button>
             )}
           </div>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-1">
             {ANILIST_GENRES.map((genre) => {
               const selected = filters.genres?.includes(genre) ?? false;
               return (
@@ -218,7 +218,7 @@ export function MangaFilterRandomPanel({
                   key={genre}
                   type="button"
                   onClick={() => onToggleItem('genres', genre)}
-                  className={`px-2 py-1 text-[11px] font-bold border rounded-xs transition-colors whitespace-nowrap ${
+                  className={`px-2 py-0.5 text-[11px] font-bold border rounded-xs transition-colors whitespace-nowrap ${
                     selected ? BTN_GOLD : chipInactive
                   }`}
                 >
@@ -229,8 +229,8 @@ export function MangaFilterRandomPanel({
           </div>
         </div>
 
-        <div className="pt-2.5 border-t border-[#DCE5EE] dark:border-[#213347]">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+        <div className="pt-2 border-t border-[#DCE5EE] dark:border-[#213347]">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
             <span className="text-[11px] font-bold uppercase tracking-wide text-[#355A82] dark:text-[#93ADC7]">
               Themes &amp; Tags
             </span>
@@ -242,7 +242,7 @@ export function MangaFilterRandomPanel({
                   onChange={(e) => setThemeSearch(e.target.value)}
                   placeholder="Add any theme (e.g. Regression)..."
                   aria-label="Search all AniList manga themes and tags"
-                  className={`w-52 px-2 py-1 text-[11px] ${INPUT_CLS}`}
+                  className={`w-48 px-2 py-0.5 text-[11px] ${INPUT_CLS}`}
                 />
                 {matchingThemeSuggestions.length > 0 && (
                   <div className="absolute right-0 mt-1 w-56 max-h-48 overflow-y-auto bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] shadow-lg z-30">
@@ -273,7 +273,7 @@ export function MangaFilterRandomPanel({
               )}
             </div>
           </div>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-1">
             {displayedThemeChips.map((theme) => {
               const selected = filters.tags?.includes(theme) ?? false;
               return (
@@ -281,7 +281,7 @@ export function MangaFilterRandomPanel({
                   key={theme}
                   type="button"
                   onClick={() => onToggleItem('tags', theme)}
-                  className={`px-2 py-1 text-[11px] font-bold border rounded-xs transition-colors whitespace-nowrap ${
+                  className={`px-2 py-0.5 text-[11px] font-bold border rounded-xs transition-colors whitespace-nowrap ${
                     selected
                       ? 'bg-[#D6EBAD] dark:bg-[#1E2E14] border-[#6E9E2A] dark:border-[#6FA32F] text-[#1D3B06] dark:text-[#ECFCCB]'
                       : chipInactive
@@ -294,12 +294,12 @@ export function MangaFilterRandomPanel({
           </div>
         </div>
 
-        <div className="pt-2.5 border-t border-[#DCE5EE] dark:border-[#213347] grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        <div className="pt-2 border-t border-[#DCE5EE] dark:border-[#213347] grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
           {selectConfigs.map((cfg) => (
             <div key={cfg.id}>
               <label
                 htmlFor={cfg.id}
-                className="block text-[11px] font-bold text-[#355A82] dark:text-[#93ADC7] mb-1"
+                className="block text-[10px] font-bold text-[#355A82] dark:text-[#93ADC7] mb-0.5"
               >
                 {cfg.label}
               </label>
@@ -307,7 +307,7 @@ export function MangaFilterRandomPanel({
                 id={cfg.id}
                 value={cfg.value}
                 onChange={(e) => cfg.onChange(e.target.value)}
-                className={`w-full px-2 py-1.5 text-xs ${INPUT_CLS}`}
+                className={`w-full px-2 py-1 text-xs ${INPUT_CLS}`}
               >
                 {cfg.options.map(([val, text]) => (
                   <option key={val} value={val}>
@@ -363,7 +363,7 @@ export function MangaFilterRandomPanel({
             </div>
           </div>
 
-          <div className="p-3.5 flex flex-col sm:flex-row items-start gap-4">
+          <div className="p-3 flex flex-col sm:flex-row items-start gap-3">
             <button
               type="button"
               onClick={() => onOpenManga(randomPick)}
@@ -372,7 +372,7 @@ export function MangaFilterRandomPanel({
               <AnimePoster
                 src={randomPick.coverImage.extraLarge || randomPick.coverImage.large || ''}
                 alt={getMangaDisplayTitle(randomPick)}
-                className="w-24 h-36"
+                className="w-20 h-28"
               />
             </button>
             <div className="min-w-0 flex-1 space-y-1.5">

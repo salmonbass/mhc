@@ -431,6 +431,52 @@ export function isChapterMarkedRead(
   return entry.currentChapter > 0 && ch.chapterNumber <= entry.currentChapter;
 }
 
+const RECENTLY_READ_MANGA_KEY = 'mhc_recently_read_manga_v1';
+const DISMISSED_RECENT_MANGA_KEY = 'mhc_dismissed_recent_manga_v1';
+
+export interface RecentlyReadMangaRecord {
+  chapterNumber: number;
+  page: number;
+  totalPages: number;
+  readAtMs: number;
+}
+
+export function loadRecentlyReadMap(): Record<string, RecentlyReadMangaRecord> {
+  const raw = readJson<Record<string, RecentlyReadMangaRecord>>(RECENTLY_READ_MANGA_KEY, {});
+  return raw && typeof raw === 'object' ? raw : {};
+}
+
+export function recordRecentlyRead(mangaKey: string, chapterNumber: number, page = 0, totalPages = 0): void {
+  if (!mangaKey) return;
+  const map = { ...loadRecentlyReadMap() };
+  map[mangaKey] = {
+    chapterNumber: clampChapterNum(chapterNumber),
+    page: clampInt(page, 0, 2000),
+    totalPages: clampInt(totalPages, 0, 2000),
+    readAtMs: Date.now(),
+  };
+  const keys = Object.keys(map);
+  if (keys.length > 40) {
+    keys
+      .sort((a, b) => (map[a]?.readAtMs || 0) - (map[b]?.readAtMs || 0))
+      .slice(0, keys.length - 40)
+      .forEach((k) => delete map[k]);
+  }
+  writeJson(RECENTLY_READ_MANGA_KEY, map);
+}
+
+export function loadDismissedRecentMangaMap(): Record<string, number> {
+  const raw = readJson<Record<string, number>>(DISMISSED_RECENT_MANGA_KEY, {});
+  return raw && typeof raw === 'object' ? raw : {};
+}
+
+export function dismissFromRecentlyRead(mangaKey: string, recencyMs: number): void {
+  if (!mangaKey) return;
+  const map = { ...loadDismissedRecentMangaMap() };
+  map[mangaKey] = Math.max(Date.now(), recencyMs || Date.now());
+  writeJson(DISMISSED_RECENT_MANGA_KEY, map);
+}
+
 export function loadSavedMangaSession(): { mangaTab: MangaNavTab; session: MangaReaderSession | null } | null {
   const raw = readJson<{ mangaTab?: MangaNavTab; session?: MangaReaderSession | null } | null>(MANGA_SESSION_KEY, null);
   if (!raw) return null;

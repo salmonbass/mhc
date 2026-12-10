@@ -1313,11 +1313,29 @@ export default function App() {
               mangaEntryMap={mangaEntryMap}
               mangaByAnilistMap={mangaByAnilistMap}
               installedSources={installedSources}
+              userName={user?.displayName || ''}
               onUpdateSession={(next) => {
                 if (!next) setMangaOriginTab(null);
                 setMangaSession(next);
               }}
               onOpenEntry={handleOpenMangaEntry}
+              onOpenRelatedAnime={(animeId) => {
+                setMediaMode('anime');
+                const trackedAnime = entryMap.get(animeId);
+                if (trackedAnime) {
+                  handleWatchEntry(trackedAnime, getNextEpisodeForEntry(trackedAnime));
+                } else {
+                  setStreamOriginTab(null);
+                  setTheaterSession({
+                    anilistId: animeId,
+                    episode: 1,
+                    lang: preferences.preferredLang,
+                    autoplay: preferences.autoplay,
+                    startSeconds: 0,
+                  });
+                  setActiveTab('theater');
+                }
+              }}
               onTrackAndBindSource={handleTrackAndBindSourceAndSync}
               onUpdateReadingProgress={handleUpdateReadingProgressAndSync}
               onUpdateEntry={handleUpsertMangaAndSync}

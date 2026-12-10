@@ -17,7 +17,6 @@ import {
   parseAnimeReference,
   resolveAnimeFromReference,
   searchAnime,
-  stripHtmlTags,
 } from '../lib/anilist';
 import { BTN_GOLD, BTN_GREEN, BTN_SILVER, folderTabCls, INPUT_CLS, PANEL_HEADER, TAB_BAR_CLS } from '../lib/ui';
 import type { AniListMedia, WatchlistEntry } from '../types/anime';
@@ -25,7 +24,6 @@ import { AnimePoster } from './AnimePoster';
 import { FilterRandomPanel } from './FilterRandomPanel';
 import { MediaActions } from './MediaActions';
 
-const FALLBACK_HERO_BACKDROP = '/src/assets/images/cinema_screening_backdrop_1796098682619.jpg';
 const AIRING_TIME_FORMATTER = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
 
 interface DiscoverViewProps {
@@ -288,8 +286,7 @@ export function DiscoverView({ mode, entries = [], entryMap, onWatchMedia, onTra
     (filters.era && filters.era !== 'ALL' ? 1 : 0) +
     (filters.episodeLength && filters.episodeLength !== 'ALL' ? 1 : 0);
 
-  const spotlight = mode === 'discover' && !activeQuery && sort !== 'FILTER_RANDOM' && items.length > 0 ? items[0] : null;
-  const gridItems = spotlight ? items.slice(1) : items;
+  const gridItems = items;
 
   return (
     <div className="space-y-5">
@@ -485,69 +482,6 @@ export function DiscoverView({ mode, entries = [], entryMap, onWatchMedia, onTra
             </button>
           )}
         </div>
-      )}
-
-      {spotlight && !loading && (
-        <section className="relative overflow-hidden border border-[#8FA8C2] dark:border-[#34506E] bg-[#132235] min-h-[240px] flex items-end">
-          <img
-            src={spotlight.bannerImage || FALLBACK_HERO_BACKDROP}
-            alt={getDisplayTitle(spotlight)}
-            referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover opacity-60"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#09121E] via-[#09121E]/75 to-black/25" />
-          <div className="relative z-10 w-full p-5 sm:p-6 flex flex-col md:flex-row md:items-end justify-between gap-5">
-            <div className="max-w-2xl space-y-2">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-[#FFE27D] font-bold">
-                <span>{'latestEpisode' in spotlight ? `New Episode ${spotlight.latestEpisode}` : 'Featured Pick'}</span>
-                <span aria-hidden="true">·</span>
-                <span className="text-slate-200">{spotlight.format || 'TV'}</span>
-                {spotlight.seasonYear && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-slate-200 tabular-nums">{spotlight.seasonYear}</span>
-                  </>
-                )}
-                {spotlight.averageScore && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-slate-200 tabular-nums">{spotlight.averageScore}% score</span>
-                  </>
-                )}
-                {spotlight.nextAiringEpisode && spotlight.nextAiringEpisode.airingAt > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-emerald-300 tabular-nums">
-                      Ep {spotlight.nextAiringEpisode.episode} in {formatAiringCountdown(spotlight.nextAiringEpisode.airingAt)}
-                    </span>
-                  </>
-                )}
-              </div>
-              <h2 className="text-2xl font-bold text-white drop-shadow-xs">{getDisplayTitle(spotlight)}</h2>
-              <p className="text-xs text-slate-200 line-clamp-2 leading-relaxed">
-                {stripHtmlTags(spotlight.description) || 'Stream episodes directly through AniEmbed and keep your personal log up to date.'}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {(() => {
-                const tracked = entryMap.get(spotlight.id);
-                const targetEp = resolveTargetEpisode(spotlight, tracked);
-                return (
-                  <MediaActions
-                    media={spotlight}
-                    tracked={tracked}
-                    nextEp={targetEp}
-                    tracking={trackingId === spotlight.id}
-                    size="md"
-                    onWatch={() => onWatchMedia(spotlight, targetEp)}
-                    onTrack={() => void handleTrack(spotlight)}
-                    onEdit={onEditEntry}
-                  />
-                );
-              })()}
-            </div>
-          </div>
-        </section>
       )}
 
       {error && (

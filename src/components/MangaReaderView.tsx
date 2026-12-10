@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDownUp,
   ArrowLeft,
-  BookOpen,
   Check,
   CheckCheck,
   ChevronLeft,
@@ -18,7 +16,10 @@ import {
 } from 'lucide-react';
 import {
   computeTotalChaptersFromDetail,
+  fetchAniListMangaById,
   fetchMangaChapterPages,
+  getConnectedMangaRelations,
+  getMangaDisplayTitle,
   resolveBestMangaSeriesWithChapters,
   resolveMangaChapterCount,
 } from '../lib/mangaApi';
@@ -28,13 +29,15 @@ import {
   isChapterMarkedRead,
   loadMangaReaderPrefs,
   loadReadChaptersMap,
+  makeMangaKey,
   MANGA_STATUS_LABELS,
   markChapterReadLocal,
   markChaptersReadLocal,
+  recordRecentlyRead,
   resolveMangaStatusForChapter,
   saveMangaReaderPrefs,
 } from '../lib/mangaStorage';
-import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS, PANEL_HEADER } from '../lib/ui';
+import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS, SEG_GROUP, segBtn } from '../lib/ui';
 import type {
   AniListMangaMedia,
   InstalledMangaSource,
@@ -48,7 +51,9 @@ import type {
   MangaSearchResult,
   MangaSeriesDetail,
 } from '../types/manga';
-import { AnimePoster } from './AnimePoster';
+import { ContinueReadingView } from './ContinueReadingView';
+import { MangaChapterGuidePanel } from './MangaChapterGuidePanel';
+import { MangaSeriesInfo } from './MangaSeriesInfo';
 
 interface MangaReaderViewProps {
   session: MangaReaderSession | null;
@@ -56,8 +61,10 @@ interface MangaReaderViewProps {
   mangaEntryMap: Map<string, MangaEntry>;
   mangaByAnilistMap: Map<number, MangaEntry>;
   installedSources: InstalledMangaSource[];
+  userName?: string;
   onUpdateSession: (next: MangaReaderSession | null) => void;
   onOpenEntry: (entry: MangaEntry) => void;
+  onOpenRelatedAnime?: (anilistId: number) => void;
   onTrackAndBindSource: (opts: {
     anilistMedia?: AniListMangaMedia;
     entry?: MangaEntry;
@@ -87,14 +94,22 @@ interface MangaReaderViewProps {
 
 const READ_STATUSES: MangaReadStatus[] = ['reading', 'plan_to_read', 'completed', 'on_hold', 'dropped'];
 
+const READING_MODE_OPTIONS: Array<{ value: MangaReadingMode; label: string }> = [
+  { value: 'vertical', label: 'Vertical' },
+  { value: 'rtl', label: 'RTL' },
+  { value: 'ltr', label: 'LTR' },
+];
+
 export function MangaReaderView({
   session,
   entries,
   mangaEntryMap,
   mangaByAnilistMap,
   installedSources,
+  userName,
   onUpdateSession,
   onOpenEntry,
+  onOpenRelatedAnime,
   onTrackAndBindSource,
   onUpdateReadingProgress,
   onUpdateEntry,
@@ -108,15 +123,15 @@ export function MangaReaderView({
   const [prefs, setPrefs] = useState(() => loadMangaReaderPrefs());
   const [readChaptersMap, setReadChaptersMap] = useState<Record<string, string[]>>(() => loadReadChaptersMap());
 
+  // Rich AniList Metadata + Relations
+  const [loadedMedia, setLoadedMedia] = useState<AniListMangaMedia | null>(session?.anilistMedia ?? null);
+  const [loadingMedia, setLoadingMedia] = useState(false);
+
   // Series & Source Resolution State
   const [seriesDetail, setSeriesDetail] = useState<MangaSeriesDetail | null>(null);
   const [seriesLoading, setSeriesLoading] = useState(false);
   const [seriesError, setSeriesError] = useState<string | null>(null);
   const [sourceMatches, setSourceMatches] = useState<MangaSearchResult[]>([]);
-  const [chapterSortDesc, setChapterSortDesc] = useState(true);
-  const [chapterSearch, setChapterSearch] = useState('');
-  const [unreadOnly, setUnreadOnly] = useState(false);
-  const [showChaptersView, setShowChaptersView] = useState(false);
   const [fallbackTotalChapters, setFallbackTotalChapters] = useState(0);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
@@ -126,18 +141,33 @@ export function MangaReaderView({
   const [pagesError, setPagesError] = useState<string | null>(null);
   const [pagesWarning, setPagesWarning] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(0);
+  const [pageJumpInput, setPageJumpInput] = useState('1');
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   const readerContainerRef = useRef<HTMLDivElement | null>(null);
+  const chaptersSectionRef = useRef<HTMLDivElement | null>(null);
   const pageRefs = useRef<Array<HTMLDivElement | null>>([]);
   const initialJumpDoneRef = useRef<string>('');
   const manualSourcePickRef = useRef<string>('');
   const resolvedSeriesKeyRef = useRef<string>('');
+  const autoOpenedSeriesRef = useRef<string>('');
   const syncedSourceBindingRef = useRef<string>('');
   const pageFallbackTriedRef = useRef<Record<string, string[]>>({});
   const preloadedPagesRef = useRef<{ key: string; pages: MangaPageImage[]; warning?: string } | null>(null);
   const syncedTotalKeyRef = useRef<string>('');
   const syncedCompletedKeyRef = useRef<string>('');
+
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const mangaByAnilistMapRef = useRef(mangaByAnilistMap);
+  mangaByAnilistMapRef.current = mangaByAnilistMap;
+  const onOpenEntryRef = useRef(onOpenEntry);
+  onOpenEntryRef.current = onOpenEntry;
+  const onUpdateSessionRef = useRef(onUpdateSession);
+  onUpdateSessionRef.current = onUpdateSession;
+  const onOpenRelatedAnimeRef = useRef(onOpenRelatedAnime);
+  onOpenRelatedAnimeRef.current = onOpenRelatedAnime;
 
   const updatePrefs = useCallback((patch: Partial<typeof prefs>) => {
     setPrefs((prev) => {
@@ -164,13 +194,42 @@ export function MangaReaderView({
     return match?.baseUrl;
   }, [installedSources, session]);
 
-  const sortedChapters = useMemo(() => {
-    const list = [...(seriesDetail?.chapters || [])];
-    list.sort((a, b) =>
-      chapterSortDesc ? b.chapterNumber - a.chapterNumber : a.chapterNumber - b.chapterNumber
-    );
-    return list;
-  }, [chapterSortDesc, seriesDetail?.chapters]);
+  // Fetch AniList detail metadata & relations when opening an AniList-backed manga
+  useEffect(() => {
+    const anilistId = session?.anilistId || currentEntry?.anilistId;
+    if (!session || !anilistId) {
+      setLoadedMedia(null);
+      setLoadingMedia(false);
+      return;
+    }
+    if (session.anilistMedia?.id === anilistId && session.anilistMedia.relations) {
+      setLoadedMedia(session.anilistMedia);
+      setLoadingMedia(false);
+      return;
+    }
+    if (loadedMedia?.id === anilistId && loadedMedia.relations) {
+      return;
+    }
+    if (session.anilistMedia?.id === anilistId) {
+      setLoadedMedia(session.anilistMedia);
+    }
+
+    let cancelled = false;
+    setLoadingMedia(true);
+    fetchAniListMangaById(anilistId)
+      .then((media) => {
+        if (!cancelled) setLoadedMedia(media);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingMedia(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentEntry?.anilistId, loadedMedia?.id, loadedMedia?.relations, session]);
+
+  const connectedRelations = useMemo(() => getConnectedMangaRelations(loadedMedia), [loadedMedia]);
 
   const chaptersAsc = useMemo(() => {
     const list = [...(seriesDetail?.chapters || [])];
@@ -183,20 +242,22 @@ export function MangaReaderView({
     return new Set(readChaptersMap[session.mangaKey] || []);
   }, [readChaptersMap, session]);
 
-  const filteredChapters = useMemo(() => {
-    const q = chapterSearch.trim().toLowerCase();
-    return sortedChapters.filter((ch) => {
-      if (unreadOnly && isChapterMarkedRead(ch, currentEntry, readSet)) return false;
-      if (q && !ch.title.toLowerCase().includes(q) && !String(ch.chapterNumber).includes(q)) return false;
-      return true;
-    });
-  }, [chapterSearch, currentEntry, readSet, sortedChapters, unreadOnly]);
-
   const sourceTotalChapters = useMemo(() => computeTotalChaptersFromDetail(seriesDetail), [seriesDetail]);
   const effectiveTotalChapters = useMemo(
-    () => Math.max(currentEntry?.totalChapters || 0, sourceTotalChapters, fallbackTotalChapters),
-    [currentEntry?.totalChapters, fallbackTotalChapters, sourceTotalChapters]
+    () =>
+      Math.max(
+        currentEntry?.totalChapters || 0,
+        loadedMedia?.chapters || 0,
+        sourceTotalChapters,
+        fallbackTotalChapters
+      ),
+    [currentEntry?.totalChapters, fallbackTotalChapters, loadedMedia?.chapters, sourceTotalChapters]
   );
+
+  // Sync page jump box whenever active page updates
+  useEffect(() => {
+    setPageJumpInput(String(currentPage + 1));
+  }, [currentPage]);
 
   // Resolve cross-source chapter total if active source has none, and sync discovered total to library
   useEffect(() => {
@@ -213,8 +274,8 @@ export function MangaReaderView({
     let cancelled = false;
     void resolveMangaChapterCount({
       title: session.title,
-      titleRomaji: currentEntry?.titleRomaji || '',
-      malId: currentEntry?.malId,
+      titleRomaji: currentEntry?.titleRomaji || loadedMedia?.title.romaji || '',
+      malId: currentEntry?.malId || loadedMedia?.idMal || undefined,
       sourceId: session.sourceId,
       sourceMangaId: session.sourceMangaId,
       sourceUrl: session.sourceUrl || '',
@@ -232,6 +293,8 @@ export function MangaReaderView({
     currentEntry?.malId,
     currentEntry?.titleRomaji,
     effectiveBaseUrl,
+    loadedMedia?.idMal,
+    loadedMedia?.title.romaji,
     seriesLoading,
     session,
     sourceTotalChapters,
@@ -269,15 +332,18 @@ export function MangaReaderView({
           currentEntry?.titleRomaji,
           session.anilistMedia?.title?.english || '',
           session.anilistMedia?.title?.romaji || '',
+          loadedMedia?.title?.english || '',
+          loadedMedia?.title?.romaji || '',
         ]
           .map((t) => (t || '').trim())
           .filter(Boolean)
       )
     );
-  }, [currentEntry?.titleRomaji, session]);
+  }, [currentEntry?.titleRomaji, loadedMedia?.title?.english, loadedMedia?.title?.romaji, session]);
 
   useEffect(() => {
     setFallbackNotice(null);
+    autoOpenedSeriesRef.current = '';
   }, [session?.mangaKey]);
 
   // Resolve source match and automatically fall back across installed/built-in sources if a source has 0 chapters
@@ -395,13 +461,44 @@ export function MangaReaderView({
     return () => {
       cancelled = true;
     };
-    // Only re-run when target series identity or chosen source changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.mangaKey, session?.sourceId, session?.sourceMangaId, session?.sourceUrl]);
 
-  // Open Chapter Pages when session.chapterId changes (with automatic cross-source fallback if pages fail/empty)
+  // Auto-open resume / next unread / first chapter inside stage when session opens without chapterId
   useEffect(() => {
-    if (!session?.chapterId || showChaptersView) {
+    if (!session || session.chapterId || seriesLoading || chaptersAsc.length === 0) return;
+    const autoKey = `${session.mangaKey}:${seriesDetail?.sourceId || session.sourceId}:${seriesDetail?.sourceMangaId || session.sourceMangaId}`;
+    if (autoOpenedSeriesRef.current === autoKey) return;
+    autoOpenedSeriesRef.current = autoKey;
+
+    const resumeCh = currentEntry?.resumeChapterId
+      ? chaptersAsc.find((c) => c.id === currentEntry.resumeChapterId)
+      : undefined;
+    const nextUnread =
+      chaptersAsc.find((c) => !isChapterMarkedRead(c, currentEntry, readSet)) || chaptersAsc[0];
+    const target = resumeCh || nextUnread || chaptersAsc[0];
+    if (!target) return;
+
+    const startPage = resumeCh && resumeCh.id === target.id ? currentEntry?.resumePage || 0 : 0;
+    onUpdateSession({
+      ...session,
+      sourceId: seriesDetail?.sourceId || session.sourceId,
+      sourceMangaId: seriesDetail?.sourceMangaId || session.sourceMangaId,
+      sourceUrl: seriesDetail?.sourceUrl || session.sourceUrl,
+      chapterId: target.id,
+      chapterTitle: target.title,
+      chapterNumber: target.chapterNumber,
+      startPage,
+    });
+  }, [chaptersAsc, currentEntry, onUpdateSession, readSet, seriesDetail, seriesLoading, session]);
+
+  // Open Chapter Pages when session.chapterId or reloadNonce changes
+  useEffect(() => {
+    if (!session?.chapterId) {
+      setPages([]);
+      setPagesLoading(false);
+      setPagesError(null);
+      setPagesWarning(null);
       return;
     }
 
@@ -415,6 +512,7 @@ export function MangaReaderView({
       setPages(pre.pages);
       const startIdx = Math.min(pre.pages.length - 1, Math.max(0, session.startPage || 0));
       setCurrentPage(startIdx);
+      recordRecentlyRead(session.mangaKey, session.chapterNumber ?? 0, startIdx, pre.pages.length);
       return;
     }
 
@@ -449,6 +547,7 @@ export function MangaReaderView({
           setReadChaptersMap(markChapterReadLocal(session.mangaKey, activeChapterId, true));
           const startIdx = Math.min(res.pages.length - 1, Math.max(0, session.startPage || 0));
           setCurrentPage(startIdx);
+          recordRecentlyRead(session.mangaKey, activeChapterNum, startIdx, res.pages.length);
           if (currentEntry) {
             void onUpdateReadingProgress(
               currentEntry.mangaKey,
@@ -468,7 +567,6 @@ export function MangaReaderView({
 
       if (cancelled) return;
 
-      // Automatically fall back to another source that has this chapter when current source returns 0 pages or fails
       if (activeChapterNum > 0) {
         const triedKey = `${session.mangaKey}:${activeChapterNum}`;
         const nextTried = Array.from(new Set([...(pageFallbackTriedRef.current[triedKey] || []), activeSrcId]));
@@ -512,6 +610,7 @@ export function MangaReaderView({
             setReadChaptersMap(markChapterReadLocal(session.mangaKey, matchedCh.id, true));
             const startIdx = Math.min(altRes.pages.length - 1, Math.max(0, session.startPage || 0));
             setCurrentPage(startIdx);
+            recordRecentlyRead(session.mangaKey, matchedCh.chapterNumber, startIdx, altRes.pages.length);
             onUpdateSession({
               ...session,
               sourceId: altDetail.sourceId,
@@ -549,18 +648,11 @@ export function MangaReaderView({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.chapterId, session?.sourceId, showChaptersView]);
+  }, [session?.chapterId, session?.sourceId, reloadNonce]);
 
   // Scroll to startPage once in vertical mode
   useEffect(() => {
-    if (
-      !session?.chapterId ||
-      showChaptersView ||
-      prefs.readingMode !== 'vertical' ||
-      pages.length === 0
-    ) {
-      return;
-    }
+    if (!session?.chapterId || prefs.readingMode !== 'vertical' || pages.length === 0) return;
     const key = `${session.chapterId}:${session.startPage || 0}`;
     if (initialJumpDoneRef.current === key) return;
     initialJumpDoneRef.current = key;
@@ -571,18 +663,11 @@ export function MangaReaderView({
         pageRefs.current[targetIdx]?.scrollIntoView({ behavior: 'auto', block: 'start' });
       }, 120);
     }
-  }, [pages.length, prefs.readingMode, session?.chapterId, session?.startPage, showChaptersView]);
+  }, [pages.length, prefs.readingMode, session?.chapterId, session?.startPage]);
 
   // Track visible page in vertical mode
   useEffect(() => {
-    if (
-      !session?.chapterId ||
-      showChaptersView ||
-      prefs.readingMode !== 'vertical' ||
-      pages.length === 0
-    ) {
-      return;
-    }
+    if (!session?.chapterId || prefs.readingMode !== 'vertical' || pages.length === 0) return;
 
     const observer = new IntersectionObserver(
       (entriesList) => {
@@ -598,6 +683,7 @@ export function MangaReaderView({
         }
         if (bestIdx >= 0) {
           setCurrentPage(bestIdx);
+          recordRecentlyRead(session.mangaKey, session.chapterNumber ?? 0, bestIdx, pages.length);
           if (currentEntry && session.chapterId) {
             const flush = bestIdx >= pages.length - 1;
             void onUpdateReadingProgress(
@@ -625,12 +711,12 @@ export function MangaReaderView({
     prefs.readingMode,
     session?.chapterId,
     session?.chapterNumber,
-    showChaptersView,
+    session?.mangaKey,
   ]);
 
   // Preload next 2 images in paged mode
   useEffect(() => {
-    if (prefs.readingMode === 'vertical' || pages.length === 0 || showChaptersView) return;
+    if (prefs.readingMode === 'vertical' || pages.length === 0) return;
     for (const offset of [1, 2]) {
       const next = pages[currentPage + offset];
       if (next) {
@@ -639,13 +725,13 @@ export function MangaReaderView({
         img.src = next.url;
       }
     }
-  }, [currentPage, pages, prefs.readingMode, showChaptersView]);
+  }, [currentPage, pages, prefs.readingMode]);
 
   const openChapter = useCallback(
     (ch: MangaChapterItem, startPage = 0) => {
       if (!session) return;
-      setShowChaptersView(false);
       setReadChaptersMap(markChapterReadLocal(session.mangaKey, ch.id, true));
+      recordRecentlyRead(session.mangaKey, ch.chapterNumber, startPage, 0);
       onUpdateSession({
         ...session,
         sourceId: seriesDetail?.sourceId || session.sourceId,
@@ -656,10 +742,13 @@ export function MangaReaderView({
         chapterNumber: ch.chapterNumber,
         startPage,
       });
-      readerContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      if (isFullscreen) {
+        readerContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      } else {
+        readerContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     },
-    [onUpdateSession, seriesDetail, session]
+    [isFullscreen, onUpdateSession, seriesDetail, session]
   );
 
   const activeChapterIdx = useMemo(() => {
@@ -672,6 +761,33 @@ export function MangaReaderView({
     activeChapterIdx >= 0 && activeChapterIdx < chaptersAsc.length - 1
       ? chaptersAsc[activeChapterIdx + 1]
       : null;
+
+  const jumpToPageIndex = useCallback(
+    (rawIndex: number) => {
+      if (pages.length === 0) return;
+      const idx = Math.max(0, Math.min(pages.length - 1, Math.floor(rawIndex)));
+      setCurrentPage(idx);
+      if (prefs.readingMode === 'vertical') {
+        pageRefs.current[idx]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else {
+        readerContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      if (session?.chapterId) {
+        recordRecentlyRead(session.mangaKey, session.chapterNumber ?? 0, idx, pages.length);
+        if (currentEntry) {
+          void onUpdateReadingProgress(
+            currentEntry.mangaKey,
+            session.chapterId,
+            session.chapterNumber ?? 0,
+            idx,
+            pages.length,
+            true
+          );
+        }
+      }
+    },
+    [currentEntry, onUpdateReadingProgress, pages.length, prefs.readingMode, session]
+  );
 
   const goPaged = useCallback(
     (delta: 1 | -1) => {
@@ -686,6 +802,7 @@ export function MangaReaderView({
         return;
       }
       setCurrentPage(target);
+      recordRecentlyRead(session.mangaKey, session.chapterNumber ?? 0, target, pages.length);
       if (currentEntry) {
         void onUpdateReadingProgress(
           currentEntry.mangaKey,
@@ -697,7 +814,6 @@ export function MangaReaderView({
         );
       }
       readerContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-      window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     [
       currentEntry,
@@ -733,17 +849,14 @@ export function MangaReaderView({
       try {
         await el.requestFullscreen();
       } catch {
-        // Fixed viewport overlay remains active when native fullscreen is blocked (e.g. iframe restrictions)
+        // Fixed viewport overlay remains active when native fullscreen is blocked
       }
     }
   }, [isFullscreen]);
 
-  // Sync fullscreen state when native fullscreen changes (e.g. Esc key) or chapter closes
   useEffect(() => {
     const onFsChange = () => {
-      if (!document.fullscreenElement) {
-        setIsFullscreen(false);
-      }
+      if (!document.fullscreenElement) setIsFullscreen(false);
     };
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
@@ -759,17 +872,15 @@ export function MangaReaderView({
   }, [isFullscreen]);
 
   useEffect(() => {
-    if ((!session?.chapterId || showChaptersView) && isFullscreen) {
-      if (document.fullscreenElement) {
-        void document.exitFullscreen().catch(() => {});
-      }
+    if (!session?.chapterId && isFullscreen) {
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
       setIsFullscreen(false);
     }
-  }, [isFullscreen, session?.chapterId, showChaptersView]);
+  }, [isFullscreen, session?.chapterId]);
 
-  // Reader keyboard shortcuts: N/B for next/prev chapter, F for fullscreen, Escape to exit, Arrows for paged mode
+  // Reader keyboard shortcuts: N/B for next/prev chapter, F for fullscreen, O for FS overlay, Esc, Arrows for paged mode
   useEffect(() => {
-    if (!session?.chapterId || showChaptersView) return;
+    if (!session?.chapterId) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
@@ -828,7 +939,6 @@ export function MangaReaderView({
     prefs.readingMode,
     prevChapter,
     session?.chapterId,
-    showChaptersView,
     toggleFullscreen,
     updatePrefs,
   ]);
@@ -842,9 +952,9 @@ export function MangaReaderView({
       if (!src) return;
       const sourceId = src.adapterId === 'generic' ? src.sourceId : src.adapterId;
       resolvedSeriesKeyRef.current = '';
+      autoOpenedSeriesRef.current = '';
       manualSourcePickRef.current = allowAutoFallback ? '' : `${session.mangaKey}:${sourceId}`;
       setFallbackNotice(null);
-      setShowChaptersView(true);
       onUpdateSession({
         ...session,
         sourceId,
@@ -863,13 +973,17 @@ export function MangaReaderView({
   const handleAddToLibrary = async () => {
     if (!session) return;
     await onTrackAndBindSource({
-      anilistMedia: session.anilistMedia,
+      anilistMedia: loadedMedia ?? session.anilistMedia,
       entry: currentEntry,
       sourceId: seriesDetail?.sourceId || session.sourceId,
       sourceMangaId: seriesDetail?.sourceMangaId || session.sourceMangaId,
       sourceUrl: seriesDetail?.sourceUrl || session.sourceUrl || '',
-      title: seriesDetail?.title || session.title,
-      coverImage: seriesDetail?.coverImage || session.coverImage,
+      title: seriesDetail?.title || (loadedMedia && getMangaDisplayTitle(loadedMedia)) || session.title,
+      coverImage:
+        seriesDetail?.coverImage ||
+        loadedMedia?.coverImage.extraLarge ||
+        loadedMedia?.coverImage.large ||
+        session.coverImage,
       totalChapters: effectiveTotalChapters || undefined,
     });
   };
@@ -892,7 +1006,8 @@ export function MangaReaderView({
             )
           );
         }
-        const completedChapter = nextTotal > 0 ? Math.max(currentEntry.currentChapter, nextTotal) : currentEntry.currentChapter;
+        const completedChapter =
+          nextTotal > 0 ? Math.max(currentEntry.currentChapter, nextTotal) : currentEntry.currentChapter;
         await onUpdateEntry({
           ...currentEntry,
           readStatus: 'completed',
@@ -922,9 +1037,7 @@ export function MangaReaderView({
           await onStepChapter(currentEntry.mangaKey, ch.chapterNumber);
         }
       } else if (currentEntry.readStatus === 'completed' || ch.chapterNumber <= currentEntry.currentChapter) {
-        const lowerPrev = chaptersAsc
-          .filter((c) => c.chapterNumber < ch.chapterNumber)
-          .pop();
+        const lowerPrev = chaptersAsc.filter((c) => c.chapterNumber < ch.chapterNumber).pop();
         const fallbackPrev = lowerPrev ? lowerPrev.chapterNumber : Math.max(0, Math.floor(ch.chapterNumber) - 1);
         const nextStatus: MangaReadStatus =
           currentEntry.readStatus === 'completed' ? 'reading' : currentEntry.readStatus;
@@ -942,9 +1055,9 @@ export function MangaReaderView({
     async (ch: MangaChapterItem) => {
       if (!session) return;
       const targetIdx = chaptersAsc.findIndex((c) => c.id === ch.id);
-      const ids = (targetIdx >= 0 ? chaptersAsc.slice(0, targetIdx + 1) : chaptersAsc.filter((c) => c.chapterNumber <= ch.chapterNumber)).map(
-        (c) => c.id
-      );
+      const ids = (
+        targetIdx >= 0 ? chaptersAsc.slice(0, targetIdx + 1) : chaptersAsc.filter((c) => c.chapterNumber <= ch.chapterNumber)
+      ).map((c) => c.id);
       setReadChaptersMap(markChaptersReadLocal(session.mangaKey, ids, true));
 
       if (!currentEntry) return;
@@ -987,843 +1100,859 @@ export function MangaReaderView({
     }
   }, [currentEntry, onUpdateEntry, session]);
 
+  const handleOpenRelated = useCallback(async (targetId: number, type: 'MANGA' | 'ANIME') => {
+    if (type === 'ANIME') {
+      onOpenRelatedAnimeRef.current?.(targetId);
+      return;
+    }
+    const trackedRel = mangaByAnilistMapRef.current.get(targetId);
+    if (trackedRel) {
+      onOpenEntryRef.current(trackedRel);
+      return;
+    }
+    try {
+      const relMedia = await fetchAniListMangaById(targetId);
+      onUpdateSessionRef.current({
+        mangaKey: makeMangaKey({ anilistId: relMedia.id }),
+        title: getMangaDisplayTitle(relMedia),
+        coverImage: relMedia.coverImage.extraLarge || relMedia.coverImage.large || relMedia.coverImage.medium || '',
+        anilistId: relMedia.id,
+        sourceId: 'weebcentral',
+        sourceMangaId: '',
+        anilistMedia: relMedia,
+      });
+    } catch {
+      onUpdateSessionRef.current({
+        mangaKey: makeMangaKey({ anilistId: targetId }),
+        title: `Manga #${targetId}`,
+        anilistId: targetId,
+        sourceId: 'weebcentral',
+        sourceMangaId: '',
+      });
+    }
+  }, []);
+
   const activeChapterObj = useMemo(
     () => (session?.chapterId ? chaptersAsc.find((c) => c.id === session.chapterId) : undefined),
     [chaptersAsc, session?.chapterId]
   );
 
-  // --- Continue Reading Hub when no session is open ---
+  // --- Continue Reading Hub when no session is active (mirrors TheaterView -> ContinueWatchingView) ---
   if (!session) {
-    const continueEntries = entries
-      .filter((e) => (e.resumeChapterNum ?? 0) > 0 || e.readStatus === 'reading')
-      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-
     return (
-      <section className="border border-[#9AB0C6] dark:border-[#2E4866] bg-white dark:bg-[#0F1722]">
-        <div className={`${PANEL_HEADER} px-4 py-2.5 flex items-center justify-between gap-2`}>
-          <div className="flex items-center gap-2">
-            <BookOpen className="w-4 h-4 text-[#FFE27D]" />
-            <h1 className="text-sm sm:text-base font-bold">Manga Reader · Continue Reading</h1>
-          </div>
-          <div className="flex items-center gap-2">
-            <button type="button" onClick={onGoLibrary} className={`px-3 py-1 text-xs font-bold ${BTN_SILVER}`}>
-              Library
-            </button>
-            <button type="button" onClick={onGoBrowse} className={`px-3 py-1 text-xs font-bold ${BTN_GOLD}`}>
-              Browse Manga
-            </button>
-          </div>
-        </div>
-
-        {continueEntries.length === 0 ? (
-          <div className="p-10 text-center space-y-3">
-            <p className="text-sm font-bold text-[#1E4770] dark:text-[#E6EEF6]">Ready to read</p>
-            <p className="text-xs text-[#5D738A] dark:text-[#93ADC7] max-w-md mx-auto">
-              Pick any title from your Library or Browse sources (WeebCentral, MangaPill, or Keiyoushi repos) to open chapters right here.
-            </p>
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              <button type="button" onClick={onGoBrowse} className={`px-4 py-2 text-xs font-bold ${BTN_GOLD}`}>
-                Browse Manga
-              </button>
-              <button type="button" onClick={onGoLibrary} className={`px-4 py-2 text-xs font-bold ${BTN_SILVER}`}>
-                Open Library
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            {continueEntries.map((entry) => (
-              <div
-                key={entry.mangaKey}
-                className="bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] p-3 flex gap-3"
-              >
-                <button
-                  type="button"
-                  onClick={() => onOpenEntry(entry)}
-                  className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0"
-                >
-                  <AnimePoster src={entry.coverImage} alt={entry.title} className="w-16 h-24" />
-                </button>
-                <div className="min-w-0 flex-1 flex flex-col justify-between gap-2">
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => onOpenEntry(entry)}
-                      className="text-sm font-bold text-[#004C99] dark:text-[#7CC4FA] hover:underline line-clamp-2 text-left"
-                    >
-                      {entry.title}
-                    </button>
-                    <p className="mt-1 text-xs text-[#4C5F73] dark:text-[#93ADC7] tabular-nums">
-                      Ch {entry.currentChapter}
-                      {entry.totalChapters > 0 ? ` / ${entry.totalChapters}` : ''} · {entry.sourceId}
-                    </p>
-                    {entry.resumeChapterId && (entry.resumeChapterNum ?? 0) > 0 && (
-                      <p className="mt-0.5 text-[11px] font-bold text-[#B45309] dark:text-amber-400 tabular-nums">
-                        Resume Ch {entry.resumeChapterNum}
-                        {entry.resumeTotalPages ? ` · Page ${(entry.resumePage || 0) + 1}/${entry.resumeTotalPages}` : ''}
-                      </p>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onOpenEntry(entry)}
-                    className={`inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-bold ${BTN_GOLD}`}
-                  >
-                    <BookOpen className="w-3.5 h-3.5" />
-                    {entry.resumeChapterId ? `Resume Ch ${entry.resumeChapterNum}` : 'Open Chapters'}
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+      <ContinueReadingView
+        entries={entries}
+        userName={userName}
+        onOpenEntry={onOpenEntry}
+        onGoLibrary={onGoLibrary}
+        onGoBrowse={onGoBrowse}
+      />
     );
   }
 
-  const isReadingChapter = Boolean(session.chapterId) && !showChaptersView;
+  const activeTitle =
+    (loadedMedia && getMangaDisplayTitle(loadedMedia)) ||
+    currentEntry?.title ||
+    seriesDetail?.title ||
+    session.title;
+  const posterUrl =
+    loadedMedia?.coverImage.extraLarge ||
+    loadedMedia?.coverImage.large ||
+    currentEntry?.coverImage ||
+    seriesDetail?.coverImage ||
+    session.coverImage ||
+    '';
+  const anilistId = session.anilistId || currentEntry?.anilistId;
+  const malId = loadedMedia?.idMal || currentEntry?.malId;
+  const activeSourceName =
+    installedSources.find((s) => s.sourceId === session.sourceId || s.adapterId === session.sourceId)?.name ||
+    seriesDetail?.sourceName ||
+    session.sourceId;
+
+  const activeChapterNumber = activeChapterObj?.chapterNumber ?? session.chapterNumber ?? 0;
+  const activeChapterLabel =
+    activeChapterObj?.title ||
+    session.chapterTitle ||
+    (activeChapterNumber > 0 ? `Ch ${clampChapterNum(activeChapterNumber)}` : 'Opening Chapter');
   const activeChapterIsRead = activeChapterObj
     ? isChapterMarkedRead(activeChapterObj, currentEntry, readSet)
     : session.chapterId
       ? readSet.has(session.chapterId)
       : false;
-  const resumeTargetChapter = currentEntry?.resumeChapterId
-    ? chaptersAsc.find((c) => c.id === currentEntry.resumeChapterId)
-    : undefined;
-  const nextUnreadChapter =
-    chaptersAsc.find((c) => !isChapterMarkedRead(c, currentEntry, readSet)) ||
-    chaptersAsc[0];
-  const primaryStartChapter = resumeTargetChapter || nextUnreadChapter;
 
-  const imgFitCls =
-    prefs.fitMode === 'height'
-      ? 'max-h-[88vh] w-auto mx-auto object-contain'
+  const handleMarkReadAndNext = async () => {
+    const targetCh: MangaChapterItem | undefined = activeChapterObj || (
+      session.chapterId
+        ? {
+            id: session.chapterId,
+            title: activeChapterLabel,
+            chapterNumber: activeChapterNumber,
+            url: '',
+          }
+        : undefined
+    );
+    if (targetCh) {
+      await handleMarkPreviousRead(targetCh);
+    }
+    if (nextChapter) {
+      openChapter(nextChapter, 0);
+    } else if (currentEntry && currentEntry.readStatus !== 'completed') {
+      await handleSetReadStatus('completed');
+    }
+  };
+
+  const scrollToChapters = () => {
+    if (isFullscreen) {
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+      setIsFullscreen(false);
+    }
+    window.setTimeout(() => {
+      chaptersSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
+
+  const isFullscreenOverlayHidden = isFullscreen && prefs.hideFullscreenOverlay;
+
+  const imgFitCls = isFullscreenOverlayHidden
+    ? 'h-dvh max-h-dvh w-auto max-w-full mx-auto object-contain'
+    : prefs.fitMode === 'height'
+      ? 'max-h-[86vh] w-auto mx-auto object-contain'
       : prefs.fitMode === 'original'
         ? 'max-w-none mx-auto'
         : 'w-full max-w-[880px] mx-auto h-auto';
 
-  const isFullscreenOverlayHidden = isFullscreen && prefs.hideFullscreenOverlay;
-
   return (
-    <div className="space-y-4">
-      {/* --- Chapter Reader Mode --- */}
-      {isReadingChapter ? (
-        <div
-          ref={readerContainerRef}
-          className={
-            isFullscreen
-              ? 'fixed inset-0 z-50 overflow-y-auto bg-[#0B1017] text-[#E6EEF6]'
-              : 'border border-[#9AB0C6] dark:border-[#2E4866] bg-[#0B1017] text-[#E6EEF6]'
-          }
-        >
-          {isFullscreenOverlayHidden && (
-            <div className="fixed top-2 right-2 z-40 flex items-center gap-1.5 p-2 opacity-0 hover:opacity-100 focus-within:opacity-100 transition-opacity">
+    <div className="space-y-5">
+      {/* 1. Theater-Style Reader Header Controls */}
+      <section className="border-b border-[#C5D5E5] dark:border-[#2A425C] pb-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onUpdateSession(null)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold shadow-xs whitespace-nowrap ${BTN_SILVER}`}
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to Reader Menu
+            </button>
+            {onBack && backLabel && backLabel !== 'Reader Menu' && backLabel !== 'Reader' && (
               <button
                 type="button"
-                onClick={() => updatePrefs({ hideFullscreenOverlay: false })}
-                title="Show reader overlay (O)"
-                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold shadow-lg ${BTN_SILVER}`}
+                onClick={onBack}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] text-[#004C99] dark:text-[#7CC4FA] rounded-xs hover:brightness-105 whitespace-nowrap"
               >
-                <Eye className="w-3.5 h-3.5" />
-                Show Overlay
+                <ArrowLeft className="w-3 h-3" />
+                Back to {backLabel}
               </button>
-              <button
-                type="button"
-                onClick={() => void toggleFullscreen()}
-                title="Exit fullscreen (F / Esc)"
-                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold shadow-lg ${BTN_GOLD}`}
-              >
-                <Minimize2 className="w-3.5 h-3.5" />
-                Exit
-              </button>
-            </div>
-          )}
+            )}
+          </div>
 
-          {!isFullscreenOverlayHidden && (
-          <div className="sticky top-0 z-30 bg-[#121D2C]/95 backdrop-blur-xs border-b border-[#2E4866] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <button
-                type="button"
-                onClick={() => {
-                  if (isFullscreen) {
-                    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-                    setIsFullscreen(false);
-                  }
-                  setShowChaptersView(true);
-                }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold shrink-0 ${BTN_SILVER}`}
-              >
-                <List className="w-3.5 h-3.5" />
-                Chapters
-              </button>
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-white truncate max-w-[200px] sm:max-w-xs">{session.title}</p>
-                <p className="text-[11px] text-[#93ADC7] truncate tabular-nums">
-                  {session.chapterTitle || `Ch ${session.chapterNumber ?? ''}`}
-                  {pages.length > 0 ? ` · Page ${currentPage + 1}/${pages.length}` : ''}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  disabled={!prevChapter}
-                  onClick={() => prevChapter && openChapter(prevChapter, 0)}
-                  aria-label="Previous chapter (B)"
-                  title="Previous chapter (B)"
-                  className={`p-1.5 disabled:opacity-35 ${BTN_SILVER}`}
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#4C5F73] dark:text-[#93ADC7]">
+            <span className="font-bold text-[#1E4770] dark:text-[#7CC4FA]">{activeSourceName}</span>
+            {anilistId ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">AniList #{anilistId}</span>
+              </>
+            ) : null}
+            {malId ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <a
+                  href={`https://myanimelist.net/manga/${malId}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-mono tabular-nums text-[#004C99] dark:text-[#7CC4FA] underline"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-
-                {chaptersAsc.length > 0 && (
-                  <select
-                    value={session.chapterId}
-                    onChange={(e) => {
-                      const target = chaptersAsc.find((c) => c.id === e.target.value);
-                      if (target) openChapter(target, 0);
-                    }}
-                    aria-label="Jump to chapter"
-                    className={`px-2 py-1 text-xs max-w-[145px] ${INPUT_CLS}`}
-                  >
-                    {chaptersAsc.map((ch) => (
-                      <option key={ch.id} value={ch.id}>
-                        {ch.title}
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                <button
-                  type="button"
-                  disabled={!nextChapter}
-                  onClick={() => nextChapter && openChapter(nextChapter, 0)}
-                  aria-label="Next chapter (N)"
-                  title="Next chapter (N)"
-                  className={`p-1.5 disabled:opacity-35 ${BTN_SILVER}`}
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              <select
-                value={prefs.readingMode}
-                onChange={(e) => updatePrefs({ readingMode: e.target.value as MangaReadingMode })}
-                aria-label="Reading direction"
-                className={`px-2 py-1 text-xs font-bold ${INPUT_CLS}`}
-              >
-                <option value="vertical">Vertical Strip</option>
-                <option value="rtl">Paged (RTL)</option>
-                <option value="ltr">Paged (LTR)</option>
-              </select>
-
-              <select
-                value={prefs.fitMode}
-                onChange={(e) => updatePrefs({ fitMode: e.target.value as MangaFitMode })}
-                aria-label="Image fit mode"
-                className={`px-2 py-1 text-xs font-bold ${INPUT_CLS}`}
-              >
-                <option value="width">Fit Width</option>
-                <option value="height">Fit Height</option>
-                <option value="original">Original</option>
-              </select>
-
-              <button
-                type="button"
-                onClick={() => {
-                  const targetCh: MangaChapterItem = activeChapterObj || {
-                    id: session.chapterId || '',
-                    title: session.chapterTitle || `Ch ${session.chapterNumber ?? 0}`,
-                    chapterNumber: session.chapterNumber ?? 0,
-                    url: '',
-                  };
-                  void handleToggleSingleChapterRead(targetCh, !activeChapterIsRead);
-                }}
-                aria-label={activeChapterIsRead ? 'Chapter marked as read (click to unmark)' : 'Mark chapter as read'}
-                title={activeChapterIsRead ? 'Marked as read (click to unmark)' : 'Mark chapter as read'}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${
-                  activeChapterIsRead
-                    ? 'bg-[#E8F3D4] dark:bg-[#1E2E14] text-[#1D3B06] dark:text-[#D9F99D] border border-[#79AC30] dark:border-[#5D8C22]'
-                    : BTN_SILVER
-                }`}
-              >
-                <Check className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{activeChapterIsRead ? 'Read' : 'Mark Read'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => updatePrefs({ hideFullscreenOverlay: !prefs.hideFullscreenOverlay })}
-                aria-label={
-                  prefs.hideFullscreenOverlay ? 'Show overlay in fullscreen (O)' : 'Hide overlay in fullscreen (O)'
-                }
-                title={
-                  prefs.hideFullscreenOverlay
-                    ? 'Overlay hidden in fullscreen (O)'
-                    : 'Remove overlay in fullscreen (O)'
-                }
-                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${
-                  prefs.hideFullscreenOverlay ? BTN_GOLD : BTN_SILVER
-                }`}
-              >
-                {prefs.hideFullscreenOverlay ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                <span className="hidden md:inline">
-                  {prefs.hideFullscreenOverlay ? 'FS Overlay Off' : 'Hide FS Overlay'}
+                  MAL #{malId}
+                </a>
+              </>
+            ) : null}
+            <span aria-hidden="true">·</span>
+            <span className="font-bold tabular-nums text-[#B45309] dark:text-amber-400">
+              {activeChapterNumber > 0 ? `Chapter ${clampChapterNum(activeChapterNumber)}` : 'Chapters'}
+              {effectiveTotalChapters > 0 ? ` / ${effectiveTotalChapters}` : ''}
+            </span>
+            {currentEntry && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-bold text-[#1F6B2E] dark:text-emerald-400">
+                  {MANGA_STATUS_LABELS[currentEntry.readStatus]}
                 </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void toggleFullscreen()}
-                aria-label={isFullscreen ? 'Exit fullscreen (F)' : 'Enter fullscreen (F)'}
-                title={isFullscreen ? 'Exit fullscreen (F / Esc)' : 'Fullscreen (F)'}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${
-                  isFullscreen ? BTN_GOLD : BTN_SILVER
-                }`}
-              >
-                {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                <span className="hidden sm:inline">{isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}</span>
-              </button>
-            </div>
+              </>
+            )}
           </div>
+
+          <h1 className="mt-1 text-xl sm:text-2xl font-bold text-[#111111] dark:text-white truncate">
+            {loadingMedia && !activeTitle ? 'Loading title...' : activeTitle}
+          </h1>
+          <p className="mt-1 text-xs font-medium text-[#24374A] dark:text-[#C7DAEE] truncate max-w-xl tabular-nums">
+            {activeChapterLabel}
+            {pages.length > 0 ? ` · Page ${currentPage + 1} / ${pages.length}` : ''}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <select
+            value={session.sourceId}
+            onChange={(e) => handleSwitchSource(e.target.value)}
+            aria-label="Manga source"
+            className={`px-2 py-1.5 text-xs font-bold max-w-[150px] ${INPUT_CLS}`}
+          >
+            {installedSources.map((src) => {
+              const val = src.adapterId === 'generic' ? src.sourceId : src.adapterId;
+              return (
+                <option key={src.pkg} value={val}>
+                  {src.name}
+                </option>
+              );
+            })}
+          </select>
+
+          <div className={SEG_GROUP} role="group" aria-label="Reading mode">
+            {READING_MODE_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => updatePrefs({ readingMode: opt.value })}
+                className={segBtn(prefs.readingMode === opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <select
+            value={prefs.fitMode}
+            onChange={(e) => updatePrefs({ fitMode: e.target.value as MangaFitMode })}
+            aria-label="Page fit mode"
+            className={`px-2 py-1.5 text-xs font-bold ${INPUT_CLS}`}
+          >
+            <option value="width">Fit Width</option>
+            <option value="height">Fit Height</option>
+            <option value="original">Original</option>
+          </select>
+
+          {prefs.readingMode === 'vertical' && (
+            <button
+              type="button"
+              onClick={() => updatePrefs({ pageGap: !prefs.pageGap })}
+              className={`px-2.5 py-1.5 text-xs font-bold border rounded-xs whitespace-nowrap shrink-0 ${
+                prefs.pageGap
+                  ? 'bg-[#E8F3D4] dark:bg-[#1E2E14] text-[#1D3B06] dark:text-[#D9F99D] border-[#79AC30] dark:border-[#5D8C22]'
+                  : BTN_SILVER
+              }`}
+            >
+              Gap: {prefs.pageGap ? 'On' : 'Off'}
+            </button>
           )}
 
-          <div className={isFullscreenOverlayHidden ? 'min-h-screen flex flex-col items-center' : 'p-2 sm:p-4 min-h-[60vh] flex flex-col items-center'}>
-            {!isFullscreenOverlayHidden && fallbackNotice && !pagesLoading && !pagesError && (
-              <div className="mb-3 px-3 py-1.5 text-[11px] font-bold bg-[#18283B] border border-[#34506E] text-[#FFE27D] rounded-xs">
-                {fallbackNotice}
-              </div>
-            )}
-            {pagesLoading ? (
-              <div className="py-20 text-center text-xs text-[#93ADC7]">Loading chapter pages...</div>
-            ) : pagesWarning || pagesError ? (
-              <div className="my-12 max-w-md bg-[#182332] border border-[#3E5571] p-5 text-center space-y-3">
-                <p className="text-xs text-rose-300">{pagesWarning || pagesError}</p>
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchSource('weebcentral')}
-                    className={`px-3 py-1.5 text-xs font-bold ${BTN_GOLD}`}
-                  >
-                    Try WeebCentral
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchSource('mangapill')}
-                    className={`px-3 py-1.5 text-xs font-bold ${BTN_SILVER}`}
-                  >
-                    Try MangaPill
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchSource('mangadex')}
-                    className={`px-3 py-1.5 text-xs font-bold ${BTN_SILVER}`}
-                  >
-                    Try MangaDex
-                  </button>
-                </div>
-              </div>
-            ) : prefs.readingMode === 'vertical' ? (
-              <div className={`w-full flex flex-col items-center ${prefs.pageGap ? 'gap-2' : 'gap-0'}`}>
-                {pages.map((p, idx) => (
-                  <div
-                    key={`${session.chapterId}:${p.index}`}
-                    ref={(el) => {
-                      pageRefs.current[idx] = el;
-                    }}
-                    data-page-index={idx}
-                    className="w-full flex justify-center"
-                  >
-                    <img
-                      src={p.url}
-                      alt={`Page ${idx + 1}`}
-                      loading={Math.abs(idx - (session.startPage || 0)) <= 4 ? 'eager' : 'lazy'}
-                      decoding="async"
-                      referrerPolicy="no-referrer"
-                      className={`${imgFitCls} bg-[#111822] select-none`}
-                    />
-                  </div>
-                ))}
+          {session.chapterId && (
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              title="Reload chapter pages"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reload
+            </button>
+          )}
 
-                <div className="mt-6 mb-4 w-full max-w-[680px] bg-[#131E2C] border border-[#2E4866] p-4 flex flex-wrap items-center justify-between gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setShowChaptersView(true)}
-                    className={`px-3 py-1.5 text-xs font-bold ${BTN_SILVER}`}
-                  >
-                    Chapter List
-                  </button>
-                  {nextChapter ? (
-                    <button
-                      type="button"
-                      onClick={() => openChapter(nextChapter, 0)}
-                      className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold ${BTN_GOLD}`}
-                    >
-                      Read Next: {nextChapter.title}
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
-                  ) : currentEntry && currentEntry.readStatus !== 'completed' ? (
-                    <button
-                      type="button"
-                      onClick={() => void handleSetReadStatus('completed')}
-                      className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold ${BTN_GREEN}`}
-                    >
-                      <CheckCheck className="w-4 h-4" />
-                      Mark Series Completed
-                    </button>
-                  ) : (
-                    <span className="text-xs font-bold text-[#93ADC7]">End of available chapters</span>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div className="w-full flex flex-col items-center space-y-3">
-                <div className="relative w-full flex justify-center overflow-auto">
-                  {pages[currentPage] && (
-                    <img
-                      src={pages[currentPage].url}
-                      alt={`Page ${currentPage + 1}`}
-                      referrerPolicy="no-referrer"
-                      className={`${imgFitCls} bg-[#111822] select-none`}
-                    />
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => goPaged(prefs.readingMode === 'rtl' ? 1 : -1)}
-                    aria-label="Previous page"
-                    className="absolute inset-y-0 left-0 w-1/3 cursor-pointer opacity-0"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => goPaged(prefs.readingMode === 'rtl' ? -1 : 1)}
-                    aria-label="Next page"
-                    className="absolute inset-y-0 right-0 w-2/3 cursor-pointer opacity-0"
-                  />
-                </div>
+          <button
+            type="button"
+            onClick={() => updatePrefs({ hideFullscreenOverlay: !prefs.hideFullscreenOverlay })}
+            title={
+              prefs.hideFullscreenOverlay
+                ? 'Overlay hidden in fullscreen (O)'
+                : 'Remove overlay in fullscreen (O)'
+            }
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
+              prefs.hideFullscreenOverlay ? BTN_GOLD : BTN_SILVER
+            }`}
+          >
+            {prefs.hideFullscreenOverlay ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            <span className="hidden xl:inline">{prefs.hideFullscreenOverlay ? 'FS Overlay Off' : 'Hide Overlay'}</span>
+          </button>
 
-                {!isFullscreenOverlayHidden && (
-                  <div className="w-full max-w-[680px] bg-[#131E2C] border border-[#2E4866] px-4 py-2.5 flex items-center justify-between gap-3">
-                    <button
-                      type="button"
-                      onClick={() => goPaged(-1)}
-                      disabled={currentPage === 0 && !prevChapter}
-                      className={`px-3 py-1 text-xs font-bold disabled:opacity-40 ${BTN_SILVER}`}
-                    >
-                      Prev Page
-                    </button>
-                    <div className="flex-1 flex items-center gap-2">
-                      <input
-                        type="range"
-                        min={0}
-                        max={Math.max(0, pages.length - 1)}
-                        value={currentPage}
-                        onChange={(e) => setCurrentPage(Number(e.target.value))}
-                        aria-label="Page scrubber"
-                        className="w-full accent-[#F6A623]"
-                      />
-                      <span className="text-xs font-bold tabular-nums whitespace-nowrap">
-                        {currentPage + 1} / {pages.length}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => goPaged(1)}
-                      disabled={currentPage >= pages.length - 1 && !nextChapter}
-                      className={`px-3 py-1 text-xs font-bold disabled:opacity-40 ${BTN_GOLD}`}
-                    >
-                      {currentPage >= pages.length - 1 && nextChapter ? 'Next Ch.' : 'Next Page'}
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen()}
+            title={isFullscreen ? 'Exit fullscreen (F / Esc)' : 'Fullscreen reader (F)'}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
+              isFullscreen ? BTN_GOLD : BTN_SILVER
+            }`}
+          >
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            {isFullscreen ? 'Exit FS' : 'Fullscreen'}
+          </button>
         </div>
-      ) : (
-        /* --- Series & Chapter Hub --- */
-        <section className="border border-[#9AB0C6] dark:border-[#2E4866] bg-white dark:bg-[#0F1722]">
-          <div className={`${PANEL_HEADER} px-4 py-2.5 flex flex-wrap items-center justify-between gap-2`}>
-            <div className="flex items-center gap-2 min-w-0">
-              {onBack ? (
-                <button
-                  type="button"
-                  onClick={onBack}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold shrink-0 ${BTN_SILVER}`}
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  {backLabel || 'Back'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onUpdateSession(null)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold shrink-0 ${BTN_SILVER}`}
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  Continue Hub
-                </button>
-              )}
-              <h1 className="text-sm sm:text-base font-bold truncate">{seriesDetail?.title || session.title}</h1>
-            </div>
+      </section>
 
-            <div className="flex items-center gap-2">
-              <select
-                value={session.sourceId}
-                onChange={(e) => handleSwitchSource(e.target.value)}
-                aria-label="Switch manga source"
-                className={`px-2 py-1 text-xs font-bold ${INPUT_CLS}`}
-              >
-                {installedSources.map((src) => {
-                  const val = src.adapterId === 'generic' ? src.sourceId : src.adapterId;
-                  return (
-                    <option key={src.pkg} value={val}>
-                      Source: {src.name}
-                    </option>
-                  );
-                })}
-              </select>
-              {session.chapterId && (
+      {/* 2. Framed Theater-Style Manga Stage */}
+      <section className="border border-[#6D9BC7] dark:border-[#34506E] bg-[#D6E2EE] dark:bg-[#131E2C] overflow-hidden">
+        <div className="p-2 sm:p-3 bg-[linear-gradient(180deg,#253447_0%,#141E2B_100%)] dark:bg-[linear-gradient(180deg,#15202E_0%,#0A1018_100%)] shadow-[inset_0_1px_0_rgba(255,255,255,0.12),inset_0_-1px_0_rgba(0,0,0,0.45)]">
+          <div
+            ref={readerContainerRef}
+            className={
+              isFullscreen
+                ? 'fixed inset-0 z-50 overflow-y-auto bg-[#0B1017] text-[#E6EEF6]'
+                : 'rounded-xl overflow-hidden bg-[#0B1017] text-[#E6EEF6] ring-1 ring-[#4B6B8F]/75 dark:ring-[#2E4968] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06),0_2px_10px_rgba(0,0,0,0.5)]'
+            }
+          >
+            {isFullscreenOverlayHidden && (
+              <div className="fixed top-2 right-2 z-40 flex items-center gap-1.5 p-2 opacity-0 hover:opacity-100 focus-within:opacity-100 transition-opacity">
                 <button
                   type="button"
-                  onClick={() => setShowChaptersView(false)}
-                  className={`px-3 py-1 text-xs font-bold ${BTN_GOLD}`}
+                  onClick={() => updatePrefs({ hideFullscreenOverlay: false })}
+                  title="Show reader overlay (O)"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold shadow-lg ${BTN_SILVER}`}
                 >
-                  Resume Page
+                  <Eye className="w-3.5 h-3.5" />
+                  Show Overlay
                 </button>
-              )}
-            </div>
-          </div>
-
-          <div className="p-4 space-y-4">
-            <div className="flex flex-col sm:flex-row gap-4">
-              <div className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0 self-start">
-                <AnimePoster
-                  src={seriesDetail?.coverImage || session.coverImage || ''}
-                  alt={seriesDetail?.title || session.title}
-                  className="w-32 h-44"
-                />
+                <button
+                  type="button"
+                  onClick={() => void toggleFullscreen()}
+                  title="Exit fullscreen (F / Esc)"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold shadow-lg ${BTN_GOLD}`}
+                >
+                  <Minimize2 className="w-3.5 h-3.5" />
+                  Exit
+                </button>
               </div>
+            )}
 
-              <div className="min-w-0 flex-1 space-y-2.5">
-                <div>
-                  <h2 className="text-base sm:text-lg font-bold text-[#004C99] dark:text-[#7CC4FA]">
-                    {seriesDetail?.title || session.title}
-                  </h2>
-                  <p className="text-xs text-[#4C5F73] dark:text-[#93ADC7] mt-0.5">
-                    {seriesDetail?.sourceName || session.sourceId}
-                    {seriesDetail?.author ? ` · ${seriesDetail.author}` : ''}
-                    {seriesDetail?.status ? ` · ${seriesDetail.status}` : ''}
-                    {effectiveTotalChapters > 0
-                      ? ` · ${effectiveTotalChapters} chapters`
-                      : chaptersAsc.length > 0
-                        ? ` · ${chaptersAsc.length} chapters`
-                        : ''}
-                  </p>
+            {/* Fullscreen sticky reader toolbar (when overlay isn't hidden) */}
+            {isFullscreen && !isFullscreenOverlayHidden && (
+              <div className="sticky top-0 z-30 bg-[#121D2C]/95 backdrop-blur-xs border-b border-[#2E4866] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    onClick={scrollToChapters}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold shrink-0 ${BTN_SILVER}`}
+                  >
+                    <List className="w-3.5 h-3.5" />
+                    Chapters
+                  </button>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-white truncate max-w-[200px] sm:max-w-xs">{activeTitle}</p>
+                    <p className="text-[11px] text-[#93ADC7] truncate tabular-nums">
+                      {activeChapterLabel}
+                      {pages.length > 0 ? ` · Page ${currentPage + 1}/${pages.length}` : ''}
+                    </p>
+                  </div>
                 </div>
 
-                {(seriesDetail?.description || session.anilistMedia?.description) && (
-                  <p className="text-xs text-[#2D3E50] dark:text-[#C8D7E6] line-clamp-4 leading-relaxed">
-                    {(seriesDetail?.description || session.anilistMedia?.description || '').replace(/<[^>]+>/g, '')}
-                  </p>
-                )}
-
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  {primaryStartChapter && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() =>
-                        openChapter(
-                          primaryStartChapter,
-                          resumeTargetChapter?.id === primaryStartChapter.id ? currentEntry?.resumePage || 0 : 0
-                        )
-                      }
-                      className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold ${BTN_GOLD}`}
+                      disabled={!prevChapter}
+                      onClick={() => prevChapter && openChapter(prevChapter, 0)}
+                      aria-label="Previous chapter (B)"
+                      title="Previous chapter (B)"
+                      className={`p-1.5 disabled:opacity-35 ${BTN_SILVER}`}
                     >
-                      <BookOpen className="w-3.5 h-3.5" />
-                      {resumeTargetChapter
-                        ? `Resume Ch ${resumeTargetChapter.chapterNumber}`
-                        : `Read ${primaryStartChapter.title}`}
+                      <ChevronLeft className="w-3.5 h-3.5" />
                     </button>
-                  )}
 
-                  {currentEntry ? (
-                    <>
+                    {chaptersAsc.length > 0 && (
                       <select
-                        value={currentEntry.readStatus}
-                        onChange={(e) => void handleSetReadStatus(e.target.value as MangaReadStatus)}
-                        aria-label="Library read status"
-                        className={`px-2.5 py-1.5 text-xs font-bold ${INPUT_CLS}`}
+                        value={session.chapterId || ''}
+                        onChange={(e) => {
+                          const target = chaptersAsc.find((c) => c.id === e.target.value);
+                          if (target) openChapter(target, 0);
+                        }}
+                        aria-label="Jump to chapter"
+                        className={`px-2 py-1 text-xs max-w-[145px] ${INPUT_CLS}`}
                       >
-                        {READ_STATUSES.map((s) => (
-                          <option key={s} value={s}>
-                            {MANGA_STATUS_LABELS[s]}
+                        {chaptersAsc.map((ch) => (
+                          <option key={ch.id} value={ch.id}>
+                            {ch.title}
                           </option>
                         ))}
                       </select>
+                    )}
 
-                      {currentEntry.readStatus !== 'completed' && (
-                        <button
-                          type="button"
-                          onClick={() => void handleSetReadStatus('completed')}
-                          title="Mark series Completed and set all chapters read"
-                          className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold ${BTN_GREEN}`}
-                        >
-                          <CheckCheck className="w-3.5 h-3.5" />
-                          Mark Completed
-                        </button>
-                      )}
-
-                      <span className="px-2.5 py-1.5 text-xs font-bold tabular-nums bg-[#EEF4FA] dark:bg-[#19283B] border border-[#B8C9DA] dark:border-[#34506E] text-[#1E4770] dark:text-[#7CC4FA]">
-                        Ch {clampChapterNum(currentEntry.currentChapter)}
-                        {effectiveTotalChapters > 0 ? ` / ${effectiveTotalChapters}` : ''}
-                      </span>
-                    </>
-                  ) : (
                     <button
                       type="button"
-                      onClick={() => void handleAddToLibrary()}
-                      className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold ${BTN_GREEN}`}
+                      disabled={!nextChapter}
+                      onClick={() => nextChapter && openChapter(nextChapter, 0)}
+                      aria-label="Next chapter (N)"
+                      title="Next chapter (N)"
+                      className={`p-1.5 disabled:opacity-35 ${BTN_SILVER}`}
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      Add to Library
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <select
+                    value={prefs.readingMode}
+                    onChange={(e) => updatePrefs({ readingMode: e.target.value as MangaReadingMode })}
+                    aria-label="Reading direction"
+                    className={`px-2 py-1 text-xs font-bold ${INPUT_CLS}`}
+                  >
+                    <option value="vertical">Vertical Strip</option>
+                    <option value="rtl">Paged (RTL)</option>
+                    <option value="ltr">Paged (LTR)</option>
+                  </select>
+
+                  <select
+                    value={prefs.fitMode}
+                    onChange={(e) => updatePrefs({ fitMode: e.target.value as MangaFitMode })}
+                    aria-label="Image fit mode"
+                    className={`px-2 py-1 text-xs font-bold ${INPUT_CLS}`}
+                  >
+                    <option value="width">Fit Width</option>
+                    <option value="height">Fit Height</option>
+                    <option value="original">Original</option>
+                  </select>
+
+                  {session.chapterId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetCh: MangaChapterItem = activeChapterObj || {
+                          id: session.chapterId || '',
+                          title: activeChapterLabel,
+                          chapterNumber: activeChapterNumber,
+                          url: '',
+                        };
+                        void handleToggleSingleChapterRead(targetCh, !activeChapterIsRead);
+                      }}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${
+                        activeChapterIsRead ? BTN_GREEN : BTN_SILVER
+                      }`}
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">{activeChapterIsRead ? 'Read' : 'Mark Read'}</span>
                     </button>
                   )}
-                </div>
 
-                {sourceMatches.length > 1 && (
-                  <div className="pt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <span className="text-[#5D738A] dark:text-[#93ADC7] font-bold">Source matches:</span>
-                    {sourceMatches.slice(0, 5).map((match) => (
-                      <button
-                        key={`${match.sourceId}:${match.sourceMangaId}`}
-                        type="button"
-                        onClick={() =>
-                          onUpdateSession({
-                            ...session,
-                            sourceId: match.sourceId,
-                            sourceMangaId: match.sourceMangaId,
-                            sourceUrl: match.sourceUrl,
-                            baseUrl: match.baseUrl,
-                            chapterId: undefined,
-                          })
-                        }
-                        className={`px-2 py-0.5 border rounded-xs truncate max-w-[180px] ${
-                          match.sourceMangaId === session.sourceMangaId
-                            ? 'bg-[#FFE27D] text-[#2F1D00] border-[#B5720C] font-bold'
-                            : 'bg-[#F6FAFE] dark:bg-[#131E2C] border-[#B8C9DA] dark:border-[#2E4866] text-[#004C99] dark:text-[#7CC4FA]'
-                        }`}
-                      >
-                        {match.title}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
+                  <button
+                    type="button"
+                    onClick={() => updatePrefs({ hideFullscreenOverlay: true })}
+                    title="Hide overlay in fullscreen (O)"
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                  >
+                    <EyeOff className="w-3.5 h-3.5" />
+                    <span className="hidden md:inline">Hide Overlay</span>
+                  </button>
 
-            {fallbackNotice && (
-              <div className="px-3 py-2 text-xs font-bold bg-[#EEF5FD] dark:bg-[#17283D] border border-[#9AB0C6] dark:border-[#34506E] text-[#1E4770] dark:text-[#7CC4FA] flex items-center justify-between gap-2">
-                <span>{fallbackNotice}</span>
-                <button
-                  type="button"
-                  onClick={() => setFallbackNotice(null)}
-                  className="text-[11px] font-bold hover:underline shrink-0"
-                >
-                  Dismiss
-                </button>
-              </div>
-            )}
-
-            {seriesError && (
-              <div className="p-3 text-xs bg-[#FEF2F2] dark:bg-rose-950/30 border border-[#FCA5A5] text-[#991B1B] dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
-                <span>{seriesError}</span>
-                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
-                    onClick={() => handleSwitchSource(session.sourceId || 'weebcentral', true)}
-                    className={`px-2.5 py-1 text-xs font-bold ${BTN_GOLD}`}
+                    onClick={() => void toggleFullscreen()}
+                    title="Exit fullscreen (F / Esc)"
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_GOLD}`}
                   >
-                    Auto-find Source
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchSource('weebcentral')}
-                    className={`px-2.5 py-1 text-xs font-bold ${BTN_SILVER}`}
-                  >
-                    WeebCentral
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchSource('mangapill')}
-                    className={`px-2.5 py-1 text-xs font-bold ${BTN_SILVER}`}
-                  >
-                    MangaPill
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchSource('mangadex')}
-                    className={`px-2.5 py-1 text-xs font-bold ${BTN_SILVER}`}
-                  >
-                    MangaDex
+                    <Minimize2 className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Exit</span>
                   </button>
                 </div>
               </div>
             )}
 
-            <div className="border border-[#9AB0C6] dark:border-[#2E4866]">
-              <div className="px-3 py-2 bg-[#F7FAFC] dark:bg-[#131E2C] border-b border-[#D7E1EC] dark:border-[#213347] flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-bold text-[#1E4770] dark:text-[#D5E6F7]">
-                    Chapters ({filteredChapters.length}
-                    {unreadOnly && sortedChapters.length !== filteredChapters.length
-                      ? ` / ${sortedChapters.length}`
-                      : ''}
-                    )
-                  </span>
-
-                  {sortedChapters.length > 0 && (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => void handleMarkAllChaptersRead()}
-                        title="Mark every chapter as read"
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold ${BTN_GREEN}`}
-                      >
-                        <CheckCheck className="w-3 h-3" />
-                        Mark All Read
-                      </button>
-
-                      {(readSet.size > 0 || (currentEntry?.currentChapter || 0) > 0 || currentEntry?.readStatus === 'completed') && (
-                        <button
-                          type="button"
-                          onClick={() => void handleClearAllChaptersRead()}
-                          title="Reset all chapters to unread"
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold ${BTN_SILVER}`}
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                          Clear Read
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
+            {/* Main Canvas */}
+            <div
+              className={
+                isFullscreenOverlayHidden
+                  ? 'min-h-dvh flex flex-col items-center justify-center'
+                  : 'p-2 sm:p-4 min-h-[420px] flex flex-col items-center justify-center'
+              }
+            >
+              {!isFullscreenOverlayHidden && fallbackNotice && !pagesLoading && !pagesError && (
+                <div className="mb-3 px-3 py-1.5 text-[11px] font-bold bg-[#18283B] border border-[#34506E] text-[#FFE27D] rounded-xs flex items-center gap-2">
+                  <span>{fallbackNotice}</span>
                   <button
                     type="button"
-                    onClick={() => setUnreadOnly((v) => !v)}
-                    className={`px-2.5 py-1 text-xs font-bold ${unreadOnly ? BTN_GOLD : BTN_SILVER}`}
+                    onClick={() => setFallbackNotice(null)}
+                    className="text-white/75 hover:text-white underline"
                   >
-                    {unreadOnly ? 'Unread Only' : 'All'}
-                  </button>
-                  <input
-                    type="search"
-                    value={chapterSearch}
-                    onChange={(e) => setChapterSearch(e.target.value)}
-                    placeholder="Filter chapter..."
-                    className={`px-2.5 py-1 text-xs w-32 sm:w-44 ${INPUT_CLS}`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setChapterSortDesc((d) => !d)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold ${BTN_SILVER}`}
-                  >
-                    <ArrowDownUp className="w-3.5 h-3.5" />
-                    {chapterSortDesc ? 'Newest' : 'Oldest'}
+                    Dismiss
                   </button>
                 </div>
-              </div>
+              )}
 
-              {seriesLoading ? (
-                <div className="p-8 text-center text-xs text-[#5D738A] dark:text-[#93ADC7] inline-flex items-center justify-center gap-2 w-full">
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  Loading chapter list...
+              {seriesLoading && !session.chapterId ? (
+                <div className="py-24 flex flex-col items-center justify-center gap-3 text-center">
+                  <RefreshCw className="w-6 h-6 text-[#7CC4FA] animate-spin" />
+                  <p className="text-xs font-bold text-white/85">Resolving chapters for {activeTitle}...</p>
                 </div>
-              ) : filteredChapters.length === 0 ? (
-                <div className="p-8 text-center text-xs text-[#5D738A] dark:text-[#93ADC7] space-y-2.5">
-                  <p>
-                    {unreadOnly
-                      ? 'All chapters on this source are marked as read.'
-                      : 'No chapters found on this source.'}
+              ) : pagesLoading ? (
+                <div className="py-24 flex flex-col items-center justify-center gap-3 text-center">
+                  <div className="w-7 h-7 border-2 border-[#7CC4FA] border-t-transparent rounded-full animate-spin" />
+                  <p className="text-xs font-bold text-white/85">Loading chapter pages...</p>
+                </div>
+              ) : pagesWarning || pagesError || (!seriesLoading && chaptersAsc.length === 0) ? (
+                <div className="my-10 max-w-md bg-[#182332] border border-[#3E5571] p-5 text-center space-y-3 rounded-xs">
+                  <p className="text-xs text-rose-300 leading-relaxed">
+                    {pagesWarning ||
+                      pagesError ||
+                      seriesError ||
+                      `No chapters found for "${activeTitle}" on ${activeSourceName}.`}
                   </p>
-                  {!unreadOnly && (
+                  <div className="flex flex-wrap items-center justify-center gap-2">
                     <button
                       type="button"
                       onClick={() => handleSwitchSource(session.sourceId || 'weebcentral', true)}
                       className={`px-3 py-1.5 text-xs font-bold ${BTN_GOLD}`}
                     >
-                      Auto-find Working Source
+                      Auto-find Source
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchSource('weebcentral')}
+                      className={`px-3 py-1.5 text-xs font-bold ${BTN_SILVER}`}
+                    >
+                      WeebCentral
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchSource('mangapill')}
+                      className={`px-3 py-1.5 text-xs font-bold ${BTN_SILVER}`}
+                    >
+                      MangaPill
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchSource('mangadex')}
+                      className={`px-3 py-1.5 text-xs font-bold ${BTN_SILVER}`}
+                    >
+                      MangaDex
+                    </button>
+                  </div>
+                </div>
+              ) : !session.chapterId ? (
+                <div className="py-24 text-center text-xs text-[#93ADC7]">
+                  Select any chapter below to open pages in the reader.
+                </div>
+              ) : prefs.readingMode === 'vertical' ? (
+                <div className={`w-full flex flex-col items-center ${prefs.pageGap ? 'gap-2' : 'gap-0'}`}>
+                  {pages.map((p, idx) => (
+                    <div
+                      key={`${session.chapterId}:${p.index}`}
+                      ref={(el) => {
+                        pageRefs.current[idx] = el;
+                      }}
+                      data-page-index={idx}
+                      className="w-full flex justify-center"
+                    >
+                      <img
+                        src={p.url}
+                        alt={`Page ${idx + 1}`}
+                        loading={Math.abs(idx - (session.startPage || 0)) <= 4 ? 'eager' : 'lazy'}
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        className={`${imgFitCls} bg-[#111822] select-none`}
+                      />
+                    </div>
+                  ))}
+
+                  <div className="mt-5 mb-2 w-full max-w-[680px] bg-[#131E2C] border border-[#2E4866] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={scrollToChapters}
+                      className={`px-3 py-1.5 text-xs font-bold ${BTN_SILVER}`}
+                    >
+                      All Chapters
+                    </button>
+                    {nextChapter ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleMarkReadAndNext()}
+                        className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold ${BTN_GOLD}`}
+                      >
+                        Next: {nextChapter.title}
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    ) : currentEntry && currentEntry.readStatus !== 'completed' ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleSetReadStatus('completed')}
+                        className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold ${BTN_GREEN}`}
+                      >
+                        <CheckCheck className="w-4 h-4" />
+                        Mark Series Completed
+                      </button>
+                    ) : (
+                      <span className="text-xs font-bold text-[#93ADC7]">End of available chapters</span>
+                    )}
+                  </div>
                 </div>
               ) : (
-                <div className="divide-y divide-[#D7E1EC] dark:divide-[#213347] max-h-[520px] overflow-y-auto">
-                  {filteredChapters.map((ch) => {
-                    const isRead = isChapterMarkedRead(ch, currentEntry, readSet);
-                    return (
-                      <div
-                        key={ch.id}
-                        className="px-3.5 py-2 flex items-center justify-between gap-2 hover:bg-[#EAF3FC] dark:hover:bg-[#19283B] transition-colors"
+                <div className={`w-full flex flex-col items-center ${isFullscreenOverlayHidden ? '' : 'space-y-3'}`}>
+                  <div className="relative w-full flex justify-center overflow-auto">
+                    {pages[currentPage] && (
+                      <img
+                        src={pages[currentPage].url}
+                        alt={`Page ${currentPage + 1}`}
+                        referrerPolicy="no-referrer"
+                        className={`${imgFitCls} bg-[#111822] select-none`}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => goPaged(prefs.readingMode === 'rtl' ? 1 : -1)}
+                      aria-label="Previous page"
+                      className="absolute inset-y-0 left-0 w-1/3 cursor-pointer opacity-0"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => goPaged(prefs.readingMode === 'rtl' ? -1 : 1)}
+                      aria-label="Next page"
+                      className="absolute inset-y-0 right-0 w-2/3 cursor-pointer opacity-0"
+                    />
+                  </div>
+
+                  {!isFullscreenOverlayHidden && (
+                    <div className="w-full max-w-[680px] bg-[#131E2C] border border-[#2E4866] px-4 py-2.5 flex items-center justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={() => goPaged(-1)}
+                        disabled={currentPage === 0 && !prevChapter}
+                        className={`px-3 py-1 text-xs font-bold disabled:opacity-40 ${BTN_SILVER}`}
                       >
-                        <button
-                          type="button"
-                          onClick={() => openChapter(ch, 0)}
-                          className={`min-w-0 flex-1 flex items-center gap-2 text-left ${isRead ? 'opacity-65' : ''}`}
-                        >
-                          {isRead ? (
-                            <Check className="w-3.5 h-3.5 text-[#1F6B2E] dark:text-emerald-400 shrink-0" />
-                          ) : (
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#F6A623] shrink-0 mx-1" aria-hidden="true" />
-                          )}
-                          <span className="text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] truncate">
-                            {ch.title}
-                          </span>
-                        </button>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {ch.uploadedAt && (
-                            <span className="hidden sm:inline text-[11px] text-[#5D738A] dark:text-[#93ADC7] tabular-nums mr-1">
-                              {ch.uploadedAt}
-                            </span>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleSingleChapterRead(ch, !isRead)}
-                            title={isRead ? 'Mark as unread' : 'Mark as read'}
-                            aria-label={isRead ? `Mark ${ch.title} unread` : `Mark ${ch.title} read`}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap ${
-                              isRead
-                                ? 'bg-[#E8F3D4] dark:bg-[#1E2E14] text-[#1D3B06] dark:text-[#D9F99D] border border-[#79AC30] dark:border-[#5D8C22]'
-                                : BTN_SILVER
-                            }`}
-                          >
-                            <Check className="w-3 h-3" />
-                            <span>{isRead ? 'Read' : 'Mark Read'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => void handleMarkPreviousRead(ch)}
-                            title={`Mark ${ch.title} and all previous chapters as read`}
-                            aria-label={`Mark ${ch.title} and all previous chapters as read`}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap ${BTN_SILVER}`}
-                          >
-                            <CheckCheck className="w-3 h-3" />
-                            <span className="hidden md:inline">Up to here</span>
-                          </button>
-                        </div>
+                        Prev Page
+                      </button>
+                      <div className="flex-1 flex items-center gap-2">
+                        <input
+                          type="range"
+                          min={0}
+                          max={Math.max(0, pages.length - 1)}
+                          value={currentPage}
+                          onChange={(e) => setCurrentPage(Number(e.target.value))}
+                          aria-label="Page scrubber"
+                          className="w-full accent-[#F6A623]"
+                        />
+                        <span className="text-xs font-bold tabular-nums whitespace-nowrap">
+                          {currentPage + 1} / {pages.length}
+                        </span>
                       </div>
-                    );
-                  })}
+                      <button
+                        type="button"
+                        onClick={() => goPaged(1)}
+                        disabled={currentPage >= pages.length - 1 && !nextChapter}
+                        className={`px-3 py-1 text-xs font-bold disabled:opacity-40 ${BTN_GOLD}`}
+                      >
+                        {currentPage >= pages.length - 1 && nextChapter ? 'Next Ch.' : 'Next Page'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           </div>
-        </section>
-      )}
+        </div>
+
+        {/* Reading Progress & Chapter Control Bar (mirrors TheaterView bottom bar) */}
+        <div className="bg-[#EEF4FA] dark:bg-[#131E2C] border-t border-[#9EB6CE] dark:border-[#2E4866] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => prevChapter && openChapter(prevChapter, 0)}
+              disabled={!prevChapter}
+              title="Previous chapter (B)"
+              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold disabled:opacity-35 whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              Prev Ch
+            </button>
+
+            {chaptersAsc.length > 0 ? (
+              <select
+                value={session.chapterId || ''}
+                onChange={(e) => {
+                  const target = chaptersAsc.find((c) => c.id === e.target.value);
+                  if (target) openChapter(target, 0);
+                }}
+                aria-label="Active chapter"
+                className={`px-2 py-1.5 text-xs font-bold max-w-[165px] ${INPUT_CLS}`}
+              >
+                {chaptersAsc.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.title}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="px-2 text-xs font-bold tabular-nums text-[#1A2430] dark:text-[#E6EEF6] whitespace-nowrap">
+                {activeChapterNumber > 0 ? `Ch ${clampChapterNum(activeChapterNumber)}` : 'No Chapters'}
+                {effectiveTotalChapters > 0 ? ` / ${effectiveTotalChapters}` : ''}
+              </span>
+            )}
+
+            <button
+              type="button"
+              onClick={() => nextChapter && openChapter(nextChapter, 0)}
+              disabled={!nextChapter}
+              title="Next chapter (N)"
+              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold disabled:opacity-35 whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+            >
+              Next Ch
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+
+            {session.chapterId && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetCh: MangaChapterItem = activeChapterObj || {
+                      id: session.chapterId || '',
+                      title: activeChapterLabel,
+                      chapterNumber: activeChapterNumber,
+                      url: '',
+                    };
+                    void handleToggleSingleChapterRead(targetCh, !activeChapterIsRead);
+                  }}
+                  title={activeChapterIsRead ? 'Marked as read (click to unmark)' : 'Mark chapter as read'}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
+                    activeChapterIsRead ? BTN_GREEN : BTN_SILVER
+                  }`}
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  {activeChapterIsRead ? 'Ch Read' : 'Mark Read'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetCh: MangaChapterItem = activeChapterObj || {
+                      id: session.chapterId || '',
+                      title: activeChapterLabel,
+                      chapterNumber: activeChapterNumber,
+                      url: '',
+                    };
+                    void handleMarkPreviousRead(targetCh);
+                  }}
+                  title="Mark this chapter and all earlier chapters as read"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                >
+                  <CheckCheck className="w-3.5 h-3.5" />
+                  Up to Ch {clampChapterNum(activeChapterNumber)}
+                </button>
+              </>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {pages.length > 0 && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const targetNum = Math.max(1, Math.min(pages.length, Math.floor(Number(pageJumpInput) || 1)));
+                  jumpToPageIndex(targetNum - 1);
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <label htmlFor="manga-page-jump" className="text-xs font-bold text-[#355A82] dark:text-[#93ADC7] whitespace-nowrap">
+                  Page:
+                </label>
+                <input
+                  id="manga-page-jump"
+                  type="number"
+                  min={1}
+                  max={pages.length}
+                  value={pageJumpInput}
+                  onChange={(e) => setPageJumpInput(e.target.value)}
+                  className={`w-16 px-2 py-1 text-xs font-bold tabular-nums ${INPUT_CLS}`}
+                />
+                <span className="text-[11px] font-bold text-[#4C5F73] dark:text-[#93ADC7] tabular-nums">
+                  / {pages.length}
+                </span>
+                <button type="submit" className={`px-2.5 py-1 text-xs font-bold ${BTN_SILVER}`}>
+                  Go
+                </button>
+              </form>
+            )}
+
+            {currentEntry ? (
+              <select
+                value={currentEntry.readStatus}
+                onChange={(e) => void handleSetReadStatus(e.target.value as MangaReadStatus)}
+                aria-label="Library read status"
+                className={`px-2.5 py-1.5 text-xs font-bold ${INPUT_CLS}`}
+              >
+                {READ_STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {MANGA_STATUS_LABELS[s]}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleAddToLibrary()}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Save to Library
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void handleMarkReadAndNext()}
+              disabled={!session.chapterId && chaptersAsc.length === 0}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 disabled:opacity-40 ${BTN_GOLD}`}
+            >
+              <Check className="w-3.5 h-3.5" />
+              {nextChapter
+                ? `Mark Ch ${clampChapterNum(activeChapterNumber)} Read & Next`
+                : 'Mark Series Completed'}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 3. Chapter Picker / Guide Panel (mirrors EpisodeGuidePanel) */}
+      <div ref={chaptersSectionRef}>
+        <MangaChapterGuidePanel
+          seriesTitle={activeTitle}
+          activeChapterId={session.chapterId}
+          chaptersAsc={chaptersAsc}
+          totalChapters={effectiveTotalChapters}
+          currentEntry={currentEntry}
+          readSet={readSet}
+          loading={seriesLoading}
+          seriesError={seriesError}
+          sourceId={session.sourceId}
+          onSelectChapter={(ch) => openChapter(ch, 0)}
+          onToggleChapterRead={handleToggleSingleChapterRead}
+          onMarkPreviousRead={handleMarkPreviousRead}
+          onMarkAllRead={handleMarkAllChaptersRead}
+          onClearAllRead={handleClearAllChaptersRead}
+          onSwitchSource={handleSwitchSource}
+        />
+      </div>
+
+      {/* 4. Series Info, Connected Works, Source Matches & Notes (mirrors TheaterSeriesInfo) */}
+      <MangaSeriesInfo
+        activeTitle={activeTitle}
+        posterUrl={posterUrl}
+        loadedMedia={loadedMedia}
+        seriesDetail={seriesDetail}
+        tracked={currentEntry}
+        sourceMatches={sourceMatches}
+        activeSourceMangaId={session.sourceMangaId}
+        connectedRelations={connectedRelations}
+        mangaByAnilistMap={mangaByAnilistMap}
+        onSelectSourceMatch={(match) =>
+          onUpdateSession({
+            ...session,
+            sourceId: match.sourceId,
+            sourceMangaId: match.sourceMangaId,
+            sourceUrl: match.sourceUrl,
+            baseUrl: match.baseUrl,
+            chapterId: undefined,
+            chapterTitle: undefined,
+            chapterNumber: undefined,
+          })
+        }
+        onOpenRelated={handleOpenRelated}
+        onUpdateEntry={onUpdateEntry}
+      />
     </div>
   );
 }

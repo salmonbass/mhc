@@ -448,80 +448,11 @@ export function WatchlistView({
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between border-b border-[#C5D5E5] dark:border-[#2A425C] pb-2">
-        <h1 className="text-[20px] font-bold tracking-tight text-[#527EA8] dark:text-[#7CC4FA]">
-          {greeting}
-          {userName ? `, ${userName}` : ''}
-        </h1>
-        <span className="text-xs font-medium text-[#4D6C8C] dark:text-[#93ADC7]">{todayStr}</span>
-      </div>
-
-      <section className="grid grid-cols-2 lg:grid-cols-4 bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9EB6CE] dark:border-[#2E4866] divide-y lg:divide-y-0 lg:divide-x divide-[#BBD0E4] dark:divide-[#2A425C]">
-        {[
-          { label: 'Currently watching', val: stats.watching, accent: false },
-          { label: 'Episodes watched', val: stats.totalEpisodesWatched, accent: false },
-          { label: 'Completed series', val: stats.completed, accent: false },
-          { label: 'Mean personal score', val: stats.meanScore, accent: true },
-        ].map((s) => (
-          <div key={s.label} className="px-4 py-3">
-            <p className="text-[11px] font-bold text-[#4D6C8C] dark:text-[#93ADC7]">{s.label}</p>
-            <p className={`mt-0.5 text-2xl font-bold tabular-nums ${s.accent ? 'text-[#B45309] dark:text-amber-400' : 'text-[#1E4770] dark:text-[#E6EEF6]'}`}>
-              {s.val}
-            </p>
-          </div>
-        ))}
-      </section>
-
       <div className="flex flex-col lg:flex-row lg:items-start gap-4">
         {/* Left Sidebar: Status Filters, Collections & Genres */}
-        <aside aria-label="Watchlist filters" className="w-full lg:w-[232px] shrink-0 lg:sticky lg:top-4 space-y-3">
-          {/* Mobile / Tablet Compact Status Filter Bar */}
-          <div className="lg:hidden border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFD] dark:bg-[#131E2C] p-2 space-y-2">
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-              {FILTER_TABS.map((tab) => {
-                const active = filter === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setFilter(tab.id)}
-                    aria-pressed={active}
-                    className={`px-2.5 py-1.5 text-xs font-bold flex items-center justify-between gap-2 border rounded-xs transition-colors ${
-                      active
-                        ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#FBBF24_0%,#D97706_100%)] text-[#2F1D00] dark:text-[#1C0F00] border-[#B5720C] dark:border-[#92400E]'
-                        : 'bg-white dark:bg-[#0F1722] text-[#1E4770] dark:text-[#C7DAEE] border-[#B8C9DA] dark:border-[#2E4866]'
-                    }`}
-                  >
-                    <span className="truncate">{tab.label}</span>
-                    <span className="font-mono tabular-nums text-[11px] opacity-80">{countsByStatus[tab.id]}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {collectionShelves.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-[#DCE5EE] dark:border-[#213347]">
-                <span className="text-[11px] font-bold text-[#355A82] dark:text-[#93ADC7] mr-0.5">Shelves:</span>
-                {collectionShelves.map(([shelf, count]) => (
-                  <button
-                    key={shelf}
-                    type="button"
-                    onClick={() => handleSelectCollection(shelf)}
-                    className={`px-2 py-0.5 text-[11px] font-bold border rounded-xs ${
-                      collectionFilter === shelf
-                        ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] border-[#B5720C]'
-                        : 'bg-white dark:bg-[#0F1722] text-[#004C99] dark:text-[#7CC4FA] border-[#9FB4C9] dark:border-[#2E4866]'
-                    }`}
-                  >
-                    {shelf} ({count})
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
+        <aside aria-label="Watchlist filters" className="hidden lg:block w-56 shrink-0 lg:sticky lg:top-4 border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C]">
           {/* Desktop Left Sidebar */}
-          <div className="hidden lg:block border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFD] dark:bg-[#131E2C]">
+          <div>
             <div className={`${PANEL_HEADER} px-3 py-2 flex items-center justify-between gap-2`}>
               <span className="text-xs font-bold tracking-wide uppercase">Status</span>
               {hasActiveSidebarFilters && (
@@ -646,6 +577,30 @@ export function WatchlistView({
 
         {/* Right Main Column */}
         <div className="flex-1 min-w-0 space-y-3">
+          <div className="flex items-center justify-between border-b border-[#C5D5E5] dark:border-[#2A425C] pb-2">
+            <h1 className="text-[20px] font-bold tracking-tight text-[#527EA8] dark:text-[#7CC4FA]">
+              {greeting}
+              {userName ? `, ${userName}` : ''}
+            </h1>
+            <span className="text-xs font-medium text-[#4D6C8C] dark:text-[#93ADC7]">{todayStr}</span>
+          </div>
+
+          <section className="grid grid-cols-2 sm:grid-cols-4 bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9EB6CE] dark:border-[#2E4866] divide-y sm:divide-y-0 sm:divide-x divide-[#BBD0E4] dark:divide-[#2A425C]">
+            {[
+              { label: 'Currently watching', val: stats.watching, accent: false },
+              { label: 'Episodes watched', val: stats.totalEpisodesWatched, accent: false },
+              { label: 'Completed series', val: stats.completed, accent: false },
+              { label: 'Mean personal score', val: stats.meanScore, accent: true },
+            ].map((s) => (
+              <div key={s.label} className="px-4 py-2.5">
+                <p className="text-[11px] font-bold text-[#4D6C8C] dark:text-[#93ADC7]">{s.label}</p>
+                <p className={`mt-0.5 text-2xl font-bold tabular-nums ${s.accent ? 'text-[#B45309] dark:text-amber-400' : 'text-[#1E4770] dark:text-[#E6EEF6]'}`}>
+                  {s.val}
+                </p>
+              </div>
+            ))}
+          </section>
+
           {/* Toolbar Strip */}
           <div className="bg-[#F4F8FC] dark:bg-[#131E2C] border border-[#C6D7E8] dark:border-[#2E4866] px-3 py-2.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -958,6 +913,47 @@ export function WatchlistView({
             </section>
           )}
 
+          {/* Mobile / Tablet Flush Status Tabs + Watchlist Section */}
+          <div>
+            <div className="lg:hidden">
+              <div className="flex items-end gap-1 overflow-x-auto">
+                {FILTER_TABS.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setFilter(tab.id)}
+                    aria-pressed={filter === tab.id}
+                    className={`px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 rounded-t-xs border border-b-0 transition-colors ${
+                      filter === tab.id
+                        ? 'bg-[#FFE27D] text-[#2F1D00] border-[#B5720C]'
+                        : 'bg-[#EEF4FA] dark:bg-[#131E2C] text-[#1E4770] dark:text-[#93ADC7] border-[#9AB0C6] dark:border-[#2E4866] hover:bg-white dark:hover:bg-[#19283B]'
+                    }`}
+                  >
+                    {tab.label} ({countsByStatus[tab.id]})
+                  </button>
+                ))}
+              </div>
+              {collectionShelves.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 px-3 py-1.5 border border-b-0 border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C]">
+                  <span className="text-[11px] font-bold text-[#355A82] dark:text-[#93ADC7] mr-0.5">Shelves:</span>
+                  {collectionShelves.map(([shelf, count]) => (
+                    <button
+                      key={shelf}
+                      type="button"
+                      onClick={() => handleSelectCollection(shelf)}
+                      className={`px-2 py-0.5 text-[11px] font-bold border rounded-xs ${
+                        collectionFilter === shelf
+                          ? 'bg-[#FFE27D] text-[#2F1D00] border-[#B5720C]'
+                          : 'bg-white dark:bg-[#0F1722] text-[#004C99] dark:text-[#7CC4FA] border-[#9FB4C9] dark:border-[#2E4866]'
+                      }`}
+                    >
+                      {shelf} ({count})
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
           {loading && entries.length === 0 ? (
             <div className="border border-[#9AB0C6] dark:border-[#2E4866] bg-white dark:bg-[#0F1722] divide-y divide-[#D7E1EC] dark:divide-[#213347]">
               {[1, 2, 3, 4].map((n) => (
@@ -1082,6 +1078,7 @@ export function WatchlistView({
               )}
             </section>
           )}
+          </div>
         </div>
       </div>
     </div>

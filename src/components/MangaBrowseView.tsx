@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
-  Check,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -17,9 +16,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { type AniListTag, fetchAniListTags, stripHtmlTags } from '../lib/anilist';
+import { type AniListTag, fetchAniListTags } from '../lib/anilist';
 import {
-  fetchDiscoverManga,
+  fetchDiscoverMangaPage,
   fetchFilteredManga,
   fetchMangaRepository,
   fetchRandomFilteredManga,
@@ -60,8 +59,6 @@ import { MangaFilterRandomPanel } from './MangaFilterRandomPanel';
 
 export type MangaBrowseSubTab = 'discover' | 'sources' | 'repos';
 type DiscoverTabId = Exclude<MangaDiscoverSort, 'UPDATED_AT_DESC'> | 'FILTER_RANDOM';
-
-const FALLBACK_HERO_BACKDROP = '/src/assets/images/cinema_screening_backdrop_1796098682619.jpg';
 
 interface MangaBrowseViewProps {
   initialSubTab?: MangaBrowseSubTab;
@@ -133,6 +130,9 @@ export function MangaBrowseView({
   const [activeQuery, setActiveQuery] = useState('');
   const [discoverItems, setDiscoverItems] = useState<AniListMangaMedia[]>([]);
   const [discoverLoading, setDiscoverLoading] = useState(true);
+  const [discoverLoadingMore, setDiscoverLoadingMore] = useState(false);
+  const [discoverPage, setDiscoverPage] = useState(1);
+  const [discoverHasNext, setDiscoverHasNext] = useState(false);
   const [discoverError, setDiscoverError] = useState<string | null>(null);
   const [trackingId, setTrackingId] = useState<number | null>(null);
 
@@ -190,16 +190,37 @@ export function MangaBrowseView({
             const media = await resolveMangaFromReference(activeQuery);
             results = media ? [media] : [];
           } else {
-            results = await searchAniListManga(activeQuery, 1, 24);
+            results = await searchAniListManga(activeQuery, 1, 48);
           }
-          if (!cancelled) setFilterHasNext(false);
+          if (!cancelled) {
+            setFilterHasNext(false);
+            setDiscoverHasNext(false);
+            setDiscoverPage(1);
+          }
         } else if (sort === 'FILTER_RANDOM') {
-          const res = await fetchFilteredManga(filters, filterPage, 25);
+          const res = await fetchFilteredManga(filters, filterPage, 48);
           results = res.items;
-          if (!cancelled) setFilterHasNext(res.hasNextPage);
+          if (!cancelled) {
+            setFilterHasNext(res.hasNextPage);
+            setDiscoverHasNext(false);
+            setDiscoverPage(1);
+          }
         } else {
-          results = await fetchDiscoverManga(sort, 1, 24);
-          if (!cancelled) setFilterHasNext(false);
+          const [p1, p2] = await Promise.all([
+            fetchDiscoverMangaPage(sort, 1, 48),
+            fetchDiscoverMangaPage(sort, 2, 48).catch(() => ({ items: [] as AniListMangaMedia[], hasNextPage: false })),
+          ]);
+          const seen = new Set<number>();
+          results = [...p1.items, ...p2.items].filter((item) => {
+            if (seen.has(item.id)) return false;
+            seen.add(item.id);
+            return true;
+          });
+          if (!cancelled) {
+            setFilterHasNext(false);
+            setDiscoverPage(p2.items.length > 0 ? 2 : 1);
+            setDiscoverHasNext(p2.items.length > 0 ? p2.hasNextPage : p1.hasNextPage);
+          }
         }
         if (!cancelled) setDiscoverItems(results);
       } catch (err) {
@@ -213,6 +234,26 @@ export function MangaBrowseView({
       cancelled = true;
     };
   }, [activeQuery, filterPage, filters, sort, subTab]);
+
+  const handleLoadMoreDiscover = async () => {
+    if (discoverLoadingMore || !discoverHasNext || activeQuery.trim() || sort === 'FILTER_RANDOM') return;
+    const nextPage = discoverPage + 1;
+    setDiscoverLoadingMore(true);
+    try {
+      const res = await fetchDiscoverMangaPage(sort, nextPage, 48);
+      setDiscoverItems((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        const additions = res.items.filter((m) => !seen.has(m.id));
+        return [...prev, ...additions];
+      });
+      setDiscoverPage(nextPage);
+      setDiscoverHasNext(res.hasNextPage);
+    } catch (err) {
+      setDiscoverError(err instanceof Error ? err.message : 'Failed to load more manga.');
+    } finally {
+      setDiscoverLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
     if (subTab !== 'sources' || !activeSource) return;
@@ -342,28 +383,24 @@ export function MangaBrowseView({
     }
   };
 
-  const spotlight =
-    subTab === 'discover' && !activeQuery && sort !== 'FILTER_RANDOM' && discoverItems.length > 0
-      ? discoverItems[0]
-      : null;
-  const gridItems = spotlight ? discoverItems.slice(1) : discoverItems;
+  const gridItems = discoverItems;
 
   const isSourceMode = subTab === 'sources';
   const currentSearchInput = isSourceMode ? sourceInput : searchInput;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5">
       {/* Header matching Anime DiscoverView */}
-      <section className="border-b border-[#C5D5E5] dark:border-[#2A425C] pb-4 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+      <section className="border-b border-[#C5D5E5] dark:border-[#2A425C] pb-3 flex flex-col lg:flex-row lg:items-end justify-between gap-3">
         <div>
-          <h1 className="text-[20px] sm:text-2xl font-bold text-[#527EA8] dark:text-[#7CC4FA]">
+          <h1 className="text-lg sm:text-xl font-bold text-[#527EA8] dark:text-[#7CC4FA]">
             {subTab === 'repos'
               ? 'Extension Repositories'
               : isSourceMode
                 ? `Browse ${activeSource?.name || 'Manga Sources'}`
                 : 'Discover Manga Catalog'}
           </h1>
-          <p className="mt-0.5 text-xs text-[#4D6C8C] dark:text-[#93ADC7]">
+          <p className="mt-0.5 text-[11px] text-[#4D6C8C] dark:text-[#93ADC7]">
             {subTab === 'repos'
               ? 'Add Tachimanga or Mihon repositories and manage installed manga reading sources.'
               : isSourceMode
@@ -384,8 +421,8 @@ export function MangaBrowseView({
           }}
           className="flex items-center gap-1.5 bg-[#D6EBAD] dark:bg-[#1E2E14] border border-[#79AC30] dark:border-[#5D8C22] p-1 rounded-xs"
         >
-          <div className="relative w-56 sm:w-64">
-            <Search className="w-3.5 h-3.5 text-[#5E768E] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <div className="relative w-52 sm:w-60">
+            <Search className="w-3.5 h-3.5 text-[#5E768E] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={currentSearchInput}
@@ -394,7 +431,7 @@ export function MangaBrowseView({
                 isSourceMode ? `Search ${activeSource?.name || 'source'}...` : 'Search title, AniList or MAL URL...'
               }
               aria-label={isSourceMode ? 'Search active manga source' : 'Search AniList manga catalog'}
-              className={`w-full pl-8 pr-7 py-1.5 text-xs ${INPUT_CLS}`}
+              className={`w-full pl-7 pr-6 py-1 text-xs ${INPUT_CLS}`}
             />
             {currentSearchInput && (
               <button
@@ -409,13 +446,13 @@ export function MangaBrowseView({
                   }
                 }}
                 aria-label="Clear search"
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#5E768E] hover:text-[#111]"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[#5E768E] hover:text-[#111]"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
-          <button type="submit" className={`px-3.5 py-1.5 text-xs font-bold ${BTN_GREEN} whitespace-nowrap shrink-0`}>
+          <button type="submit" className={`px-3 py-1 text-xs font-bold ${BTN_GREEN} whitespace-nowrap shrink-0`}>
             Search
           </button>
         </form>
@@ -523,114 +560,30 @@ export function MangaBrowseView({
             </div>
           )}
 
-          {spotlight && !discoverLoading && (
-            <section className="relative overflow-hidden border border-[#8FA8C2] dark:border-[#34506E] bg-[#132235] min-h-[240px] flex items-end">
-              <img
-                src={spotlight.bannerImage || spotlight.coverImage.extraLarge || FALLBACK_HERO_BACKDROP}
-                alt={getMangaDisplayTitle(spotlight)}
-                referrerPolicy="no-referrer"
-                className="absolute inset-0 w-full h-full object-cover opacity-60"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#09121E] via-[#09121E]/75 to-black/25" />
-              <div className="relative z-10 w-full p-5 sm:p-6 flex flex-col md:flex-row md:items-end justify-between gap-5">
-                <div className="max-w-2xl space-y-2">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#FFE27D] font-bold">
-                    <span>Featured Pick</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-slate-200">{getMangaFormatLabel(spotlight)}</span>
-                    {spotlight.startDate?.year && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-slate-200 tabular-nums">{spotlight.startDate.year}</span>
-                      </>
-                    )}
-                    {spotlight.chapters && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-slate-200 tabular-nums">{spotlight.chapters} ch</span>
-                      </>
-                    )}
-                    {spotlight.averageScore && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-slate-200 tabular-nums">{spotlight.averageScore}% score</span>
-                      </>
-                    )}
-                  </div>
-                  <h2 className="text-2xl font-bold text-white drop-shadow-xs">{getMangaDisplayTitle(spotlight)}</h2>
-                  <p className="text-xs text-slate-200 line-clamp-2 leading-relaxed">
-                    {stripHtmlTags(spotlight.description) ||
-                      'Read chapters right inside MHC Reader with automatic multi-source fallback and MAL sync.'}
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {(() => {
-                    const tracked = mangaByAnilistMap.get(spotlight.id);
-                    return (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => onOpenAniListManga(spotlight)}
-                          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold ${BTN_GOLD} whitespace-nowrap`}
-                        >
-                          <BookOpen className="w-3.5 h-3.5" />
-                          {tracked && tracked.currentChapter > 0
-                            ? `Read Ch ${tracked.currentChapter + 1}`
-                            : 'Read Manga'}
-                        </button>
-                        {tracked ? (
-                          <button
-                            type="button"
-                            onClick={() => onEditEntry(tracked)}
-                            className={`inline-flex items-center gap-1 px-3.5 py-2 text-xs font-bold ${BTN_SILVER} whitespace-nowrap tabular-nums`}
-                          >
-                            <Check className="w-3.5 h-3.5 text-emerald-700" />
-                            Tracked (Ch {tracked.currentChapter})
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={trackingId === spotlight.id}
-                            onClick={() => void handleTrack(spotlight)}
-                            className={`inline-flex items-center gap-1 px-3.5 py-2 text-xs font-bold ${BTN_SILVER} whitespace-nowrap`}
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            {trackingId === spotlight.id ? '...' : 'Add to Library'}
-                          </button>
-                        )}
-                      </>
-                    );
-                  })()}
-                </div>
-              </div>
-            </section>
-          )}
-
           {discoverError && (
-            <div className="bg-[#FEF2F2] dark:bg-rose-950/40 border border-[#FCA5A5] dark:border-rose-700/60 p-4 text-xs text-[#991B1B] dark:text-rose-300">
+            <div className="bg-[#FEF2F2] dark:bg-rose-950/40 border border-[#FCA5A5] dark:border-rose-700/60 p-3 text-xs text-[#991B1B] dark:text-rose-300">
               {discoverError}
             </div>
           )}
 
           {discoverLoading ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
-              {Array.from({ length: 10 }).map((_, idx) => (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5">
+              {Array.from({ length: 12 }).map((_, idx) => (
                 <div
                   key={idx}
                   className="bg-white dark:bg-[#131E2C] border border-[#C2D2E2] dark:border-[#2E4866] animate-pulse"
                 >
                   <div className="aspect-[3/4] bg-[#E2EAF2] dark:bg-[#1B2A3D]" />
-                  <div className="p-3 space-y-2">
-                    <div className="h-3.5 w-3/4 bg-[#E2EAF2] dark:bg-[#1B2A3D]" />
-                    <div className="h-3 w-1/2 bg-[#EEF4FA] dark:bg-[#152233]" />
+                  <div className="p-2 space-y-1.5">
+                    <div className="h-3 w-3/4 bg-[#E2EAF2] dark:bg-[#1B2A3D]" />
+                    <div className="h-2.5 w-1/2 bg-[#EEF4FA] dark:bg-[#152233]" />
                   </div>
                 </div>
               ))}
             </div>
           ) : gridItems.length === 0 ? (
-            <div className="bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#9AB0C6] dark:border-[#2E4866] p-10 text-center space-y-3">
-              <h3 className="text-base font-bold text-[#1E4770] dark:text-[#E6EEF6]">No manga found</h3>
+            <div className="bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#9AB0C6] dark:border-[#2E4866] p-8 text-center space-y-2.5">
+              <h3 className="text-sm font-bold text-[#1E4770] dark:text-[#E6EEF6]">No manga found</h3>
               <p className="text-xs text-[#4C5F73] dark:text-[#93ADC7]">
                 Try a different title, Romaji spelling, or paste an AniList or MyAnimeList manga URL.
               </p>
@@ -641,14 +594,14 @@ export function MangaBrowseView({
                     setSearchInput('');
                     setActiveQuery('');
                   }}
-                  className={`px-4 py-1.5 text-xs font-bold ${BTN_SILVER}`}
+                  className={`px-3.5 py-1 text-xs font-bold ${BTN_SILVER}`}
                 >
                   Reset search
                 </button>
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5">
               {gridItems.map((media) => {
                 const title = getMangaDisplayTitle(media);
                 const tracked = mangaByAnilistMap.get(media.id);
@@ -669,20 +622,20 @@ export function MangaBrowseView({
                         alt={title}
                         className="w-full h-full transition-transform duration-300 group-hover:scale-[1.03]"
                       />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2.5">
-                        <span className="inline-flex items-center gap-1 text-xs font-bold text-[#FFE27D]">
-                          <BookOpen className="w-3.5 h-3.5" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#FFE27D]">
+                          <BookOpen className="w-3 h-3" />
                           {tracked && tracked.currentChapter > 0 ? `Read Ch ${nextCh}` : 'Read Manga'}
                         </span>
                       </div>
                     </button>
 
-                    <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
+                    <div className="p-2 flex-1 flex flex-col justify-between gap-1.5">
                       <div>
-                        <h3 className="text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] line-clamp-2 leading-snug">
+                        <h3 className="text-[11px] sm:text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] line-clamp-2 leading-tight">
                           {title}
                         </h3>
-                        <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#4C5F73] dark:text-[#93ADC7]">
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[10px] text-[#4C5F73] dark:text-[#93ADC7]">
                           <span>{getMangaFormatLabel(media)}</span>
                           {media.chapters ? (
                             <>
@@ -701,21 +654,21 @@ export function MangaBrowseView({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 pt-1">
+                      <div className="flex items-center gap-1 pt-0.5">
                         <button
                           type="button"
                           onClick={() => onOpenAniListManga(media)}
-                          className={`flex-1 justify-center inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold ${BTN_GOLD} whitespace-nowrap`}
+                          className={`flex-1 justify-center inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] sm:text-[11px] font-bold ${BTN_GOLD} whitespace-nowrap`}
                         >
                           <BookOpen className="w-2.5 h-2.5" />
-                          {tracked && tracked.currentChapter > 0 ? `Read ${nextCh}` : 'Read'}
+                          {tracked && tracked.currentChapter > 0 ? `Ch ${nextCh}` : 'Read'}
                         </button>
                         {tracked ? (
                           <button
                             type="button"
                             onClick={() => onEditEntry(tracked)}
                             title="Edit library entry"
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold ${BTN_TRACKED} whitespace-nowrap shrink-0 tabular-nums`}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] sm:text-[11px] font-bold ${BTN_TRACKED} whitespace-nowrap shrink-0 tabular-nums`}
                           >
                             Ch {tracked.currentChapter}
                           </button>
@@ -725,7 +678,7 @@ export function MangaBrowseView({
                             disabled={trackingId === media.id}
                             onClick={() => void handleTrack(media)}
                             title="Add to library"
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold ${BTN_SILVER} whitespace-nowrap shrink-0`}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] sm:text-[11px] font-bold ${BTN_SILVER} whitespace-nowrap shrink-0`}
                           >
                             {trackingId === media.id ? '...' : '+ Track'}
                           </button>
@@ -735,6 +688,22 @@ export function MangaBrowseView({
                   </article>
                 );
               })}
+            </div>
+          )}
+
+          {!activeQuery && sort !== 'FILTER_RANDOM' && !discoverLoading && discoverHasNext && (
+            <div className="flex items-center justify-between border border-[#B8C9DA] dark:border-[#2E4866] bg-[#F4F8FC] dark:bg-[#131E2C] px-4 py-2 text-xs">
+              <span className="text-[#355A82] dark:text-[#93ADC7] tabular-nums">
+                Showing <strong className="text-[#1E4770] dark:text-[#E6EEF6]">{gridItems.length}</strong> manga
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleLoadMoreDiscover()}
+                disabled={discoverLoadingMore}
+                className={`px-4 py-1 font-bold ${BTN_GOLD} disabled:opacity-50`}
+              >
+                {discoverLoadingMore ? 'Loading more...' : 'Load More Manga'}
+              </button>
             </div>
           )}
 
@@ -804,9 +773,9 @@ export function MangaBrowseView({
             </button>
           </div>
 
-          <div className="p-4">
+          <div className="p-3">
             {sourceError && (
-              <div className="mb-3 p-3 text-xs bg-[#FEF2F2] dark:bg-rose-950/30 border border-[#FCA5A5] text-[#991B1B] dark:text-rose-300 flex items-center justify-between gap-3">
+              <div className="mb-3 p-2.5 text-xs bg-[#FEF2F2] dark:bg-rose-950/30 border border-[#FCA5A5] text-[#991B1B] dark:text-rose-300 flex items-center justify-between gap-3">
                 <span>{sourceError}</span>
                 {activeSource && activeSource.adapterId === 'generic' && (
                   <button
@@ -824,28 +793,28 @@ export function MangaBrowseView({
             )}
 
             {sourceLoading ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
-                {Array.from({ length: 10 }).map((_, idx) => (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5">
+                {Array.from({ length: 12 }).map((_, idx) => (
                   <div
                     key={idx}
                     className="bg-white dark:bg-[#131E2C] border border-[#C2D2E2] dark:border-[#2E4866] animate-pulse"
                   >
                     <div className="aspect-[3/4] bg-[#E2EAF2] dark:bg-[#1B2A3D]" />
-                    <div className="p-3 space-y-2">
-                      <div className="h-3.5 w-3/4 bg-[#E2EAF2] dark:bg-[#1B2A3D]" />
-                      <div className="h-3 w-1/2 bg-[#EEF4FA] dark:bg-[#152233]" />
+                    <div className="p-2 space-y-1.5">
+                      <div className="h-3 w-3/4 bg-[#E2EAF2] dark:bg-[#1B2A3D]" />
+                      <div className="h-2.5 w-1/2 bg-[#EEF4FA] dark:bg-[#152233]" />
                     </div>
                   </div>
                 ))}
               </div>
             ) : sourceItems.length === 0 ? (
-              <div className="py-12 text-center space-y-2">
+              <div className="py-10 text-center space-y-2">
                 <p className="text-xs text-[#5D738A] dark:text-[#93ADC7]">
                   No titles returned from {activeSource?.name || 'this source'}. Try another query or switch source.
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5">
                 {sourceItems.map((item) => {
                   const inLib = trackedUrlSet.has(item.sourceUrl);
                   return (
@@ -863,30 +832,30 @@ export function MangaBrowseView({
                           alt={item.title}
                           className="w-full h-full transition-transform duration-300 group-hover:scale-[1.03]"
                         />
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2.5">
-                          <span className="inline-flex items-center gap-1 text-xs font-bold text-[#FFE27D]">
-                            <BookOpen className="w-3.5 h-3.5" />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#FFE27D]">
+                            <BookOpen className="w-3 h-3" />
                             Read Chapters
                           </span>
                         </div>
                       </button>
 
-                      <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
+                      <div className="p-2 flex-1 flex flex-col justify-between gap-1.5">
                         <div>
-                          <h3 className="text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] line-clamp-2 leading-snug">
+                          <h3 className="text-[11px] sm:text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] line-clamp-2 leading-tight">
                             {item.title}
                           </h3>
-                          <p className="mt-1 text-[11px] text-[#4C5F73] dark:text-[#93ADC7] truncate">
+                          <p className="mt-0.5 text-[10px] text-[#4C5F73] dark:text-[#93ADC7] truncate">
                             {activeSource?.name || item.sourceName}
                             {item.latestChapterLabel ? ` · ${item.latestChapterLabel}` : ''}
                           </p>
                         </div>
 
-                        <div className="flex items-center gap-1.5 pt-1">
+                        <div className="flex items-center gap-1 pt-0.5">
                           <button
                             type="button"
                             onClick={() => activeSource && onOpenSourceManga(item, activeSource)}
-                            className={`flex-1 justify-center inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold ${BTN_GOLD} whitespace-nowrap`}
+                            className={`flex-1 justify-center inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] sm:text-[11px] font-bold ${BTN_GOLD} whitespace-nowrap`}
                           >
                             <BookOpen className="w-2.5 h-2.5" />
                             Read
@@ -894,7 +863,7 @@ export function MangaBrowseView({
                           <button
                             type="button"
                             onClick={() => void onTrackSourceManga(item)}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold shrink-0 ${
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] sm:text-[11px] font-bold shrink-0 ${
                               inLib ? BTN_TRACKED : BTN_SILVER
                             }`}
                             title={inLib ? 'Saved in Library' : 'Add to Library'}

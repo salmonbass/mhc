@@ -123,6 +123,27 @@ export interface MangaPagesResult {
   warning?: string;
 }
 
+export interface MangaRelationEdge {
+  relationType: string;
+  node: {
+    id: number;
+    type: 'ANIME' | 'MANGA';
+    title: {
+      romaji: string;
+      english: string | null;
+      native: string | null;
+    };
+    format: string | null;
+    chapters?: number | null;
+    episodes?: number | null;
+    coverImage: {
+      extraLarge?: string | null;
+      large: string | null;
+      medium?: string | null;
+    };
+  };
+}
+
 export interface AniListMangaMedia {
   id: number;
   idMal?: number | null;
@@ -152,6 +173,9 @@ export interface AniListMangaMedia {
   staff?: {
     nodes: Array<{ name: { full: string } }>;
   };
+  relations?: {
+    edges: MangaRelationEdge[];
+  } | null;
 }
 
 export interface MangaEntry {
