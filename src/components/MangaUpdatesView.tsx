@@ -69,6 +69,14 @@ export function MangaUpdatesView({
     return map;
   }, [installedSources]);
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const checkForUpdates = useCallback(
     async (force = false) => {
       if (targetEntries.length === 0) return;
@@ -79,57 +87,73 @@ export function MangaUpdatesView({
         return;
       }
 
-      const nextResults: Record<string, ResolvedSourceUpdate> = {};
-      for (let i = 0; i < list.length; i += 1) {
-        const entry = list[i];
-        setProgressText(`Checking ${i + 1}/${list.length}: ${entry.title}`);
-        try {
-          const sid = entry.sourceId || 'weebcentral';
-          const resolved = await resolveBestMangaSeriesWithChapters({
-            titles: buildEntryTitles(entry),
-            installedSources,
-            preferredSource: {
-              sourceId: sid,
-              sourceMangaId: entry.sourceMangaId,
-              sourceUrl: entry.sourceUrl,
-              baseUrl: sourceBaseMap.get(sid),
-            },
-            allowFallback: true,
-          });
-          const detail = resolved.detail;
-          if (!detail || !detail.chapters.length) continue;
+      let cursor = 0;
+      let completed = 0;
+      const concurrency = Math.min(3, list.length);
 
-          const sortedChapters = [...detail.chapters].sort((a, b) => b.chapterNumber - a.chapterNumber);
-          const discoveredTotal = computeTotalChaptersFromDetail(detail);
-          if (
-            onSyncTotalChapters &&
-            discoveredTotal > 0 &&
-            (entry.totalChapters === 0 || (entry.releaseStatus !== 'FINISHED' && discoveredTotal > entry.totalChapters))
-          ) {
-            void onSyncTotalChapters(entry.mangaKey, discoveredTotal);
+      const runWorker = async () => {
+        while (mountedRef.current) {
+          const idx = cursor;
+          cursor += 1;
+          if (idx >= list.length) break;
+          const entry = list[idx];
+          if (mountedRef.current) {
+            setProgressText(`Checking ${Math.min(list.length, completed + 1)}/${list.length}: ${entry.title}`);
           }
-          nextResults[entry.mangaKey] = {
-            mangaKey: entry.mangaKey,
-            sourceId: detail.sourceId || sid,
-            sourceMangaId: detail.sourceMangaId || entry.sourceMangaId,
-            sourceUrl: detail.sourceUrl || entry.sourceUrl,
-            totalChapters: discoveredTotal || sortedChapters.length,
-            chapters: sortedChapters.slice(0, 5),
-            warning: detail.warning,
-          };
-        } catch {
-          // Skip failing individual source without aborting batch
-        }
-      }
+          try {
+            const sid = entry.sourceId || 'weebcentral';
+            const resolved = await resolveBestMangaSeriesWithChapters({
+              titles: buildEntryTitles(entry),
+              installedSources,
+              preferredSource: {
+                sourceId: sid,
+                sourceMangaId: entry.sourceMangaId,
+                sourceUrl: entry.sourceUrl,
+                baseUrl: sourceBaseMap.get(sid),
+              },
+              allowFallback: true,
+            });
+            const detail = resolved.detail;
+            if (!detail || !detail.chapters.length) continue;
 
-      if (Object.keys(nextResults).length > 0) {
-        setUpdatesMap((prev) => ({ ...prev, ...nextResults }));
+            const sortedChapters = [...detail.chapters].sort((a, b) => b.chapterNumber - a.chapterNumber);
+            const discoveredTotal = computeTotalChaptersFromDetail(detail);
+            if (
+              onSyncTotalChapters &&
+              discoveredTotal > 0 &&
+              (entry.totalChapters === 0 || (entry.releaseStatus !== 'FINISHED' && discoveredTotal > entry.totalChapters))
+            ) {
+              void onSyncTotalChapters(entry.mangaKey, discoveredTotal);
+            }
+            const updateItem: ResolvedSourceUpdate = {
+              mangaKey: entry.mangaKey,
+              sourceId: detail.sourceId || sid,
+              sourceMangaId: detail.sourceMangaId || entry.sourceMangaId,
+              sourceUrl: detail.sourceUrl || entry.sourceUrl,
+              totalChapters: discoveredTotal || sortedChapters.length,
+              chapters: sortedChapters.slice(0, 5),
+              warning: detail.warning,
+            };
+            if (mountedRef.current) {
+              setUpdatesMap((prev) => ({ ...prev, [entry.mangaKey]: updateItem }));
+            }
+          } catch {
+            // Skip failing individual source without aborting batch
+          } finally {
+            completed += 1;
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+
+      if (mountedRef.current) {
+        setProgressText('');
+        setChecking(false);
+        setReadMap(loadReadChaptersMap());
       }
-      setProgressText('');
-      setChecking(false);
-      setReadMap(loadReadChaptersMap());
     },
-    [onSyncTotalChapters, sourceBaseMap, targetEntries, updatesMap]
+    [installedSources, onSyncTotalChapters, sourceBaseMap, targetEntries, updatesMap]
   );
 
   useEffect(() => {

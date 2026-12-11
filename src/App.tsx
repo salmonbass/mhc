@@ -1,19 +1,37 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { BookOpen, Download, Film, LogOut, Moon, Settings, Sun, Upload } from 'lucide-react';
-import { DiscoverView } from './components/DiscoverView';
-import { EditEntryModal } from './components/EditEntryModal';
-import { EditMangaModal } from './components/EditMangaModal';
-import { MalSyncModal } from './components/MalSyncModal';
-import { MangaBrowseView, type MangaBrowseSubTab } from './components/MangaBrowseView';
-import { MangaLibraryView } from './components/MangaLibraryView';
-import { MangaReaderView } from './components/MangaReaderView';
-import { MangaUpdatesView } from './components/MangaUpdatesView';
+import type { MangaBrowseSubTab } from './components/MangaBrowseView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
-import { TheaterView } from './components/TheaterView';
-import { WatchlistView } from './components/WatchlistView';
 import { useMalSync } from './hooks/useMalSync';
 import { useMangaLibrary } from './hooks/useMangaLibrary';
 import { useWatchlist } from './hooks/useWatchlist';
+
+const DiscoverView = lazy(() => import('./components/DiscoverView').then((m) => ({ default: m.DiscoverView })));
+const EditEntryModal = lazy(() => import('./components/EditEntryModal').then((m) => ({ default: m.EditEntryModal })));
+const EditMangaModal = lazy(() => import('./components/EditMangaModal').then((m) => ({ default: m.EditMangaModal })));
+const MalSyncModal = lazy(() => import('./components/MalSyncModal').then((m) => ({ default: m.MalSyncModal })));
+const MangaBrowseView = lazy(() =>
+  import('./components/MangaBrowseView').then((m) => ({ default: m.MangaBrowseView }))
+);
+const MangaLibraryView = lazy(() =>
+  import('./components/MangaLibraryView').then((m) => ({ default: m.MangaLibraryView }))
+);
+const MangaReaderView = lazy(() =>
+  import('./components/MangaReaderView').then((m) => ({ default: m.MangaReaderView }))
+);
+const MangaUpdatesView = lazy(() =>
+  import('./components/MangaUpdatesView').then((m) => ({ default: m.MangaUpdatesView }))
+);
+const TheaterView = lazy(() => import('./components/TheaterView').then((m) => ({ default: m.TheaterView })));
+const WatchlistView = lazy(() => import('./components/WatchlistView').then((m) => ({ default: m.WatchlistView })));
+
+function ViewLoadingFallback() {
+  return (
+    <div className="min-h-[260px] border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C] p-6 flex items-center justify-center text-xs font-bold text-[#355A82] dark:text-[#93ADC7]">
+      Loading view...
+    </div>
+  );
+}
 import { fetchAnimeById, resolveAnimeFromReference } from './lib/anilist';
 import { getMangaDisplayTitle, resolveMangaChapterCount } from './lib/mangaApi';
 import {
@@ -1172,7 +1190,8 @@ export default function App() {
             </div>
           )}
 
-          {mediaMode === 'anime' && activeTab === 'watchlist' && (
+          <Suspense fallback={<ViewLoadingFallback />}>
+            {mediaMode === 'anime' && activeTab === 'watchlist' && (
             <WatchlistView
               entries={entries}
               loading={loadingCloud}
@@ -1358,6 +1377,7 @@ export default function App() {
               }
             />
           )}
+          </Suspense>
         </main>
 
         <footer className="border-t border-[#C5D5E5] dark:border-[#2A425C] bg-[#F4F8FC] dark:bg-[#131E2C] px-4 sm:px-5 py-3.5">
@@ -1404,47 +1424,55 @@ export default function App() {
         </footer>
       </div>
 
-      <EditEntryModal
-        entry={editingEntry}
-        onClose={() => setEditingEntry(null)}
-        onSave={handleUpsertAndSync}
-        onDelete={handleRemoveAndSync}
-        onWatch={handleWatchEntry}
-        onWatchRelation={(id) => void handleWatchRelation(id)}
-      />
+      <Suspense fallback={null}>
+        {editingEntry && (
+          <EditEntryModal
+            entry={editingEntry}
+            onClose={() => setEditingEntry(null)}
+            onSave={handleUpsertAndSync}
+            onDelete={handleRemoveAndSync}
+            onWatch={handleWatchEntry}
+            onWatchRelation={(id) => void handleWatchRelation(id)}
+          />
+        )}
 
-      <EditMangaModal
-        entry={editingManga}
-        onClose={() => setEditingManga(null)}
-        onSave={handleUpsertMangaAndSync}
-        onDelete={handleRemoveMangaAndSync}
-        onRead={handleOpenMangaEntry}
-      />
+        {editingManga && (
+          <EditMangaModal
+            entry={editingManga}
+            onClose={() => setEditingManga(null)}
+            onSave={handleUpsertMangaAndSync}
+            onDelete={handleRemoveMangaAndSync}
+            onRead={handleOpenMangaEntry}
+          />
+        )}
 
-      <MalSyncModal
-        open={malModalOpen}
-        linkedUsername={mal.malStatus.username || preferences.malUsername || ''}
-        malStatus={mal.malStatus}
-        malBackendUnavailable={mal.malBackendUnavailable}
-        malRedirectUriMismatch={mal.malRedirectUriMismatch}
-        malConnecting={mal.malConnecting}
-        malPendingAuthUrl={mal.malPendingAuthUrl}
-        malSyncing={mal.malSyncing}
-        lastSyncedAt={mal.lastSyncedAt}
-        malSyncError={mal.malSyncError}
-        onClose={() => setMalModalOpen(false)}
-        onRefreshStatus={mal.refreshStatus}
-        onCancelConnect={mal.cancelConnecting}
-        onConnectOAuth={mal.connectWithOAuth}
-        onGenerateManualAuthLink={mal.generateManualAuthLink}
-        onCompleteManualOAuth={mal.completeManualOAuth}
-        onConnectWithAccessToken={mal.connectWithAccessToken}
-        onDisconnectOAuth={mal.disconnectOAuth}
-        onReconcileNow={() => mal.reconcileWithMal(false)}
-        onImportEntries={importEntries}
-        onImportMangaEntries={importMangaEntries}
-        onSaveUsername={handleSaveMalUsername}
-      />
+        {malModalOpen && (
+          <MalSyncModal
+            open={malModalOpen}
+            linkedUsername={mal.malStatus.username || preferences.malUsername || ''}
+            malStatus={mal.malStatus}
+            malBackendUnavailable={mal.malBackendUnavailable}
+            malRedirectUriMismatch={mal.malRedirectUriMismatch}
+            malConnecting={mal.malConnecting}
+            malPendingAuthUrl={mal.malPendingAuthUrl}
+            malSyncing={mal.malSyncing}
+            lastSyncedAt={mal.lastSyncedAt}
+            malSyncError={mal.malSyncError}
+            onClose={() => setMalModalOpen(false)}
+            onRefreshStatus={mal.refreshStatus}
+            onCancelConnect={mal.cancelConnecting}
+            onConnectOAuth={mal.connectWithOAuth}
+            onGenerateManualAuthLink={mal.generateManualAuthLink}
+            onCompleteManualOAuth={mal.completeManualOAuth}
+            onConnectWithAccessToken={mal.connectWithAccessToken}
+            onDisconnectOAuth={mal.disconnectOAuth}
+            onReconcileNow={() => mal.reconcileWithMal(false)}
+            onImportEntries={importEntries}
+            onImportMangaEntries={importMangaEntries}
+            onSaveUsername={handleSaveMalUsername}
+          />
+        )}
+      </Suspense>
 
       <OfflineIndicator />
     </div>

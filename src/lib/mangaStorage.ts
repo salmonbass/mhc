@@ -274,9 +274,27 @@ export function clearLocalMangaLibrary(): void {
   }
 }
 
+let cachedMangaRepos: MangaRepoRecord[] | null = null;
+let cachedReadChaptersMap: Record<string, string[]> | null = null;
+let cachedRecentlyReadMap: Record<string, RecentlyReadMangaRecord> | null = null;
+let cachedDismissedRecentMangaMap: Record<string, number> | null = null;
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === MANGA_REPOS_KEY) cachedMangaRepos = null;
+    else if (e.key === MANGA_READ_CHAPTERS_KEY) cachedReadChaptersMap = null;
+    else if (e.key === RECENTLY_READ_MANGA_KEY) cachedRecentlyReadMap = null;
+    else if (e.key === DISMISSED_RECENT_MANGA_KEY) cachedDismissedRecentMangaMap = null;
+  });
+}
+
 export function loadMangaRepos(): MangaRepoRecord[] {
+  if (cachedMangaRepos) return cachedMangaRepos;
   const parsed = readJson<MangaRepoRecord[]>(MANGA_REPOS_KEY, []);
-  if (!Array.isArray(parsed)) return [];
+  if (!Array.isArray(parsed)) {
+    cachedMangaRepos = [];
+    return cachedMangaRepos;
+  }
   let migrated = false;
   const next = parsed.map((repo) => {
     if (
@@ -293,6 +311,7 @@ export function loadMangaRepos(): MangaRepoRecord[] {
     return repo;
   });
   if (migrated) saveMangaRepos(next);
+  else cachedMangaRepos = next;
   return next;
 }
 
@@ -302,6 +321,7 @@ export function saveMangaRepos(repos: MangaRepoRecord[]): void {
     ...repo,
     extensions: repo.extensions.map(({ apk: _apk, ...rest }) => rest),
   }));
+  cachedMangaRepos = compact;
   writeJson(MANGA_REPOS_KEY, compact);
 }
 
@@ -321,6 +341,17 @@ export function buildRepoRecord(res: MangaRepoResponse, existingId?: string): Ma
   };
 }
 
+export function getInstalledSourceKey(
+  src: Pick<InstalledMangaSource, 'pkg' | 'sourceId' | 'lang'>
+): string {
+  return `${src.pkg}::${src.sourceId}::${src.lang || ''}`;
+}
+
+function sourceLangRank(lang: string): number {
+  const lower = (lang || '').toLowerCase();
+  return lower === 'en' ? 0 : lower === 'all' ? 1 : 2;
+}
+
 export function loadInstalledMangaSources(): InstalledMangaSource[] {
   const custom = readJson<InstalledMangaSource[]>(INSTALLED_SOURCES_KEY, []);
   const repos = loadMangaRepos();
@@ -331,23 +362,38 @@ export function loadInstalledMangaSources(): InstalledMangaSource[] {
     }
   }
 
-  const byPkg = new Map<string, InstalledMangaSource>();
-  for (const b of BUILTIN_MANGA_SOURCES) byPkg.set(b.pkg, b);
+  const byKey = new Map<string, InstalledMangaSource>();
+  for (const b of BUILTIN_MANGA_SOURCES) byKey.set(getInstalledSourceKey(b), b);
+
   let changed = false;
   if (Array.isArray(custom)) {
-    for (const item of custom) {
-      if (item && item.sourceId && item.pkg) {
-        const repoNsfw = nsfwByPkg.get(item.pkg);
-        if (repoNsfw !== undefined && repoNsfw !== item.nsfw) {
-          changed = true;
-          byPkg.set(item.pkg, { ...item, nsfw: repoNsfw });
-        } else {
-          byPkg.set(item.pkg, item);
-        }
+    const sortedCustom = [...custom].sort(
+      (a, b) => sourceLangRank(a?.lang || '') - sourceLangRank(b?.lang || '')
+    );
+    if (sortedCustom.length !== custom.length) changed = true;
+    const seenSiteKey = new Set<string>();
+    for (const item of sortedCustom) {
+      if (!item || !item.sourceId || !item.pkg) {
+        changed = true;
+        continue;
       }
+      const siteKey = `${item.pkg}::${(item.baseUrl || '').toLowerCase()}::${(item.name || '').toLowerCase()}`;
+      if (seenSiteKey.has(siteKey)) {
+        changed = true;
+        continue;
+      }
+      seenSiteKey.add(siteKey);
+
+      const repoNsfw = nsfwByPkg.get(item.pkg);
+      const nextItem =
+        repoNsfw !== undefined && repoNsfw !== item.nsfw
+          ? ((changed = true), { ...item, nsfw: repoNsfw })
+          : item;
+      byKey.set(getInstalledSourceKey(nextItem), nextItem);
     }
   }
-  const list = Array.from(byPkg.values());
+
+  const list = Array.from(byKey.values());
   if (changed) saveInstalledMangaSources(list);
   return list;
 }
@@ -361,23 +407,33 @@ export function saveInstalledMangaSources(sources: InstalledMangaSource[]): void
 
 export function extensionToInstalledSources(ext: MangaRepoExtension, repoUrl: string): InstalledMangaSource[] {
   const now = Date.now();
-  const sorted = [...(ext.sources || [])].sort((a, b) => {
-    const rank = (lang: string) => (lang === 'en' ? 0 : lang === 'all' ? 1 : 2);
-    return rank((a.lang || '').toLowerCase()) - rank((b.lang || '').toLowerCase());
-  });
-  return sorted.map((src, idx) => ({
-    sourceId: src.id || `${ext.pkg}:${idx}`,
-    adapterId: inferClientAdapterId(src.name || ext.name, src.baseUrl),
-    pkg: ext.pkg,
-    name: src.name || ext.name,
-    lang: src.lang || ext.lang || 'en',
-    baseUrl: src.baseUrl || '',
-    icon: ext.icon,
-    version: ext.version,
-    nsfw: ext.nsfw > 0,
-    repoUrl,
-    installedAtMs: now,
-  }));
+  const sorted = [...(ext.sources || [])].sort(
+    (a, b) => sourceLangRank(a.lang || '') - sourceLangRank(b.lang || '')
+  );
+  const seenSite = new Set<string>();
+  const out: InstalledMangaSource[] = [];
+  for (let idx = 0; idx < sorted.length; idx += 1) {
+    const src = sorted[idx];
+    const name = src.name || ext.name;
+    const baseUrl = src.baseUrl || '';
+    const siteKey = `${baseUrl.toLowerCase()}::${name.toLowerCase()}`;
+    if (seenSite.has(siteKey)) continue;
+    seenSite.add(siteKey);
+    out.push({
+      sourceId: src.id || `${ext.pkg}:${idx}`,
+      adapterId: inferClientAdapterId(name, baseUrl),
+      pkg: ext.pkg,
+      name,
+      lang: src.lang || ext.lang || 'en',
+      baseUrl,
+      icon: ext.icon,
+      version: ext.version,
+      nsfw: ext.nsfw > 0,
+      repoUrl,
+      installedAtMs: now,
+    });
+  }
+  return out;
 }
 
 function inferClientAdapterId(name: string, baseUrl: string): string {
@@ -427,12 +483,17 @@ export function saveMangaReaderPrefs(prefs: MangaReaderPrefs): void {
 }
 
 export function loadReadChaptersMap(): Record<string, string[]> {
+  if (cachedReadChaptersMap) return cachedReadChaptersMap;
   const raw = readJson<Record<string, unknown>>(MANGA_READ_CHAPTERS_KEY, {});
-  if (!raw || typeof raw !== 'object') return {};
+  if (!raw || typeof raw !== 'object') {
+    cachedReadChaptersMap = {};
+    return cachedReadChaptersMap;
+  }
   const clean: Record<string, string[]> = {};
   for (const [k, v] of Object.entries(raw)) {
     if (Array.isArray(v)) clean[k] = v.filter((x): x is string => typeof x === 'string').slice(-2500);
   }
+  cachedReadChaptersMap = clean;
   return clean;
 }
 
@@ -445,6 +506,7 @@ export function markChaptersReadLocal(mangaKey: string, chapterIds: string[], re
     else list.delete(id);
   }
   map[mangaKey] = Array.from(list).slice(-2500);
+  cachedReadChaptersMap = map;
   writeJson(MANGA_READ_CHAPTERS_KEY, map);
   return map;
 }
@@ -456,6 +518,7 @@ export function markChapterReadLocal(mangaKey: string, chapterId: string, read =
 export function clearReadChaptersLocal(mangaKey: string): Record<string, string[]> {
   const map = { ...loadReadChaptersMap() };
   delete map[mangaKey];
+  cachedReadChaptersMap = map;
   writeJson(MANGA_READ_CHAPTERS_KEY, map);
   return map;
 }
@@ -482,8 +545,10 @@ export interface RecentlyReadMangaRecord {
 }
 
 export function loadRecentlyReadMap(): Record<string, RecentlyReadMangaRecord> {
+  if (cachedRecentlyReadMap) return cachedRecentlyReadMap;
   const raw = readJson<Record<string, RecentlyReadMangaRecord>>(RECENTLY_READ_MANGA_KEY, {});
-  return raw && typeof raw === 'object' ? raw : {};
+  cachedRecentlyReadMap = raw && typeof raw === 'object' ? raw : {};
+  return cachedRecentlyReadMap;
 }
 
 export function recordRecentlyRead(mangaKey: string, chapterNumber: number, page = 0, totalPages = 0): void {
@@ -502,18 +567,22 @@ export function recordRecentlyRead(mangaKey: string, chapterNumber: number, page
       .slice(0, keys.length - 40)
       .forEach((k) => delete map[k]);
   }
+  cachedRecentlyReadMap = map;
   writeJson(RECENTLY_READ_MANGA_KEY, map);
 }
 
 export function loadDismissedRecentMangaMap(): Record<string, number> {
+  if (cachedDismissedRecentMangaMap) return cachedDismissedRecentMangaMap;
   const raw = readJson<Record<string, number>>(DISMISSED_RECENT_MANGA_KEY, {});
-  return raw && typeof raw === 'object' ? raw : {};
+  cachedDismissedRecentMangaMap = raw && typeof raw === 'object' ? raw : {};
+  return cachedDismissedRecentMangaMap;
 }
 
 export function dismissFromRecentlyRead(mangaKey: string, recencyMs: number): void {
   if (!mangaKey) return;
   const map = { ...loadDismissedRecentMangaMap() };
   map[mangaKey] = Math.max(Date.now(), recencyMs || Date.now());
+  cachedDismissedRecentMangaMap = map;
   writeJson(DISMISSED_RECENT_MANGA_KEY, map);
 }
 

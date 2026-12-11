@@ -27,6 +27,7 @@ import {
 import {
   clampChapterNum,
   clearReadChaptersLocal,
+  getInstalledSourceKey,
   isChapterMarkedRead,
   loadMangaReaderPrefs,
   loadReadChaptersMap,
@@ -1322,10 +1323,14 @@ export function MangaReaderView({
   const imgFitCls = isFullscreenOverlayHidden
     ? 'h-dvh max-h-dvh w-auto max-w-full mx-auto object-contain'
     : prefs.fitMode === 'height'
-      ? 'max-h-[86vh] w-auto mx-auto object-contain'
+      ? isFullscreen
+        ? 'h-[calc(100dvh-4.5rem)] max-h-[calc(100dvh-4.5rem)] w-auto max-w-full mx-auto object-contain'
+        : 'h-[86dvh] max-h-[86dvh] w-auto max-w-full mx-auto object-contain'
       : prefs.fitMode === 'original'
         ? 'max-w-none mx-auto'
-        : 'w-full max-w-[880px] mx-auto h-auto';
+        : isFullscreen
+          ? 'w-full max-w-[1200px] mx-auto h-auto'
+          : 'w-full max-w-full mx-auto h-auto';
 
   return (
     <div className="space-y-5">
@@ -1408,7 +1413,7 @@ export function MangaReaderView({
             {installedSources.map((src) => {
               const val = src.adapterId === 'generic' ? src.sourceId : src.adapterId;
               return (
-                <option key={src.pkg} value={val}>
+                <option key={getInstalledSourceKey(src)} value={val}>
                   {src.name}
                 </option>
               );
@@ -1497,7 +1502,7 @@ export function MangaReaderView({
 
       {/* 2. Framed Theater-Style Manga Stage */}
       <section className="border border-[#6D9BC7] dark:border-[#34506E] bg-[#D6E2EE] dark:bg-[#131E2C] overflow-hidden">
-        <div className="p-2 sm:p-3 bg-[linear-gradient(180deg,#253447_0%,#141E2B_100%)] dark:bg-[linear-gradient(180deg,#15202E_0%,#0A1018_100%)] shadow-[inset_0_1px_0_rgba(255,255,255,0.12),inset_0_-1px_0_rgba(0,0,0,0.45)]">
+        <div className="p-1.5 sm:p-2 bg-[linear-gradient(180deg,#253447_0%,#141E2B_100%)] dark:bg-[linear-gradient(180deg,#15202E_0%,#0A1018_100%)] shadow-[inset_0_1px_0_rgba(255,255,255,0.12),inset_0_-1px_0_rgba(0,0,0,0.45)]">
           <div
             ref={readerContainerRef}
             className={
@@ -1664,7 +1669,9 @@ export function MangaReaderView({
               className={
                 isFullscreenOverlayHidden
                   ? 'min-h-dvh flex flex-col items-center justify-center'
-                  : 'p-2 sm:p-4 min-h-[420px] flex flex-col items-center justify-center'
+                  : isFullscreen
+                    ? 'p-2 sm:p-4 min-h-[420px] flex flex-col items-center justify-center'
+                    : 'p-1 sm:p-2 min-h-[420px] flex flex-col items-center justify-center'
               }
             >
               {!isFullscreenOverlayHidden && fallbackNotice && !pagesLoading && !pagesError && (

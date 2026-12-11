@@ -35,6 +35,7 @@ import {
   buildRepoRecord,
   DEFAULT_KEIYOUSHI_REPO_URL,
   extensionToInstalledSources,
+  getInstalledSourceKey,
 } from '../lib/mangaStorage';
 import {
   BTN_GOLD,
@@ -145,10 +146,12 @@ export function MangaBrowseView({
   const [randomEmpty, setRandomEmpty] = useState(false);
 
   // --- Sources Tab ---
-  const [activeSourcePkg, setActiveSourcePkg] = useState<string>(() => installedSources[0]?.pkg || '');
+  const [activeSourceKey, setActiveSourceKey] = useState<string>(() =>
+    installedSources[0] ? getInstalledSourceKey(installedSources[0]) : ''
+  );
   const activeSource = useMemo(
-    () => installedSources.find((s) => s.pkg === activeSourcePkg) || installedSources[0],
-    [activeSourcePkg, installedSources]
+    () => installedSources.find((s) => getInstalledSourceKey(s) === activeSourceKey) || installedSources[0],
+    [activeSourceKey, installedSources]
   );
   const [sourceInput, setSourceInput] = useState('');
   const [sourceQuery, setSourceQuery] = useState('');
@@ -738,12 +741,13 @@ export function MangaBrowseView({
         <section className="border border-[#9AB0C6] dark:border-[#2E4866] bg-white dark:bg-[#0F1722]">
           <div className={`${PANEL_HEADER} px-4 py-2.5 flex items-center gap-2 overflow-x-auto`}>
             {installedSources.map((src) => {
-              const active = activeSource?.pkg === src.pkg;
+              const srcKey = getInstalledSourceKey(src);
+              const active = activeSource ? getInstalledSourceKey(activeSource) === srcKey : false;
               return (
                 <button
-                  key={src.pkg}
+                  key={srcKey}
                   type="button"
-                  onClick={() => setActiveSourcePkg(src.pkg)}
+                  onClick={() => setActiveSourceKey(srcKey)}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-xs border whitespace-nowrap shrink-0 transition-colors ${
                     active
                       ? 'bg-[#FFE27D] text-[#2F1D00] border-[#B5720C]'
@@ -782,7 +786,7 @@ export function MangaBrowseView({
                     type="button"
                     onClick={() => {
                       const wc = installedSources.find((s) => s.adapterId === 'weebcentral');
-                      if (wc) setActiveSourcePkg(wc.pkg);
+                      if (wc) setActiveSourceKey(getInstalledSourceKey(wc));
                     }}
                     className={`px-2.5 py-1 text-xs font-bold shrink-0 ${BTN_SILVER}`}
                   >
@@ -1120,7 +1124,7 @@ export function MangaBrowseView({
                               onClick={() => {
                                 const installed = extensionToInstalledSources(ext, repoUrl)[0];
                                 if (installed) {
-                                  setActiveSourcePkg(installed.pkg);
+                                  setActiveSourceKey(getInstalledSourceKey(installed));
                                   switchSubTab('sources');
                                 }
                               }}

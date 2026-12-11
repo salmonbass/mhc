@@ -311,6 +311,10 @@ export function useWatchlist() {
       const nextStatus = resolveStatusForEpisode(existing.watchStatus, maxKnown, existing.totalEpisodes);
 
       const clearResume = Boolean(existing.resumeEpisode && existing.resumeEpisode <= maxKnown);
+      if (maxKnown === existing.currentEpisode && nextStatus === existing.watchStatus && !clearResume) {
+        return;
+      }
+
       if (clearResume) {
         clearEpisodeProgressLocal(anilistId, existing.resumeEpisode!);
       }

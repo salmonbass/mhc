@@ -239,16 +239,35 @@ function createTtlCache<T>(maxSize = 250) {
         store.delete(key);
         return undefined;
       }
+      // Refresh LRU position on cache hit
+      store.delete(key);
+      store.set(key, hit);
       return hit.value;
     },
     set(key: string, value: T, ttlMs: number): void {
-      if (store.size >= maxSize) {
+      if (store.has(key)) store.delete(key);
+      else if (store.size >= maxSize) {
         const oldest = store.keys().next().value;
         if (oldest !== undefined) store.delete(oldest);
       }
       store.set(key, { value, expiresAt: Date.now() + ttlMs });
     },
   };
+}
+
+const serverInFlight = new Map<string, Promise<unknown>>();
+async function dedupeInFlight<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const existing = serverInFlight.get(key);
+  if (existing) return existing as Promise<T>;
+  const promise = fn();
+  serverInFlight.set(key, promise);
+  try {
+    return await promise;
+  } finally {
+    if (serverInFlight.get(key) === promise) {
+      serverInFlight.delete(key);
+    }
+  }
 }
 
 const malAniListCache = createTtlCache<AniListResolvedMedia>(1500);
@@ -763,6 +782,32 @@ function renderOAuthCallbackHtml(
 const app = express();
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '2mb' }));
+app.use('/api', (req, res, next) => {
+  const acceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+  if (!acceptsGzip) {
+    next();
+    return;
+  }
+  const origJson = res.json.bind(res);
+  res.json = ((body: unknown) => {
+    if (res.headersSent) return res;
+    const raw = JSON.stringify(body);
+    if (typeof raw !== 'string' || raw.length < 2048) return origJson(body);
+    zlib.gzip(Buffer.from(raw, 'utf8'), (err, gz) => {
+      if (res.headersSent) return;
+      if (err) {
+        origJson(body);
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.send(gz);
+    });
+    return res;
+  }) as typeof res.json;
+  next();
+});
 
 // --- MyAnimeList OAuth 2.0 (PKCE) & Two-Way Sync Routes ---
 
@@ -2124,6 +2169,7 @@ const mangaSearchCache = createTtlCache<Record<string, unknown>>(200);
 const mangaSeriesCache = createTtlCache<Record<string, unknown>>(200);
 const mangaPagesCache = createTtlCache<Record<string, unknown>>(300);
 const mangaChapterCountCache = createTtlCache<Record<string, unknown>>(300);
+const mangaCoverCache = createTtlCache<{ ct: string; buf: Buffer }>(120);
 
 function decodeHtmlEntities(raw: string): string {
   return String(raw || '')
@@ -2620,33 +2666,44 @@ app.get('/api/manga/cover', async (req, res) => {
     safeRef = 'https://mangapill.com/';
   }
 
-  try {
-    const upstream = await fetch(safeUrl, {
-      signal: AbortSignal.timeout(10000),
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-        Accept: 'image/avif,image/webp,image/*,*/*;q=0.8',
-        ...(safeRef ? { Referer: safeRef } : {}),
-      },
-    });
-    if (!upstream.ok) {
-      res.status(502).send('Upstream cover unavailable.');
-      return;
-    }
-    const ct = (upstream.headers.get('content-type') || '').toLowerCase();
-    if (!ct.startsWith('image/')) {
-      res.status(415).send('Non-image cover rejected.');
-      return;
-    }
-    const buf = Buffer.from(await upstream.arrayBuffer());
-    if (buf.length > 8 * 1024 * 1024) {
-      res.status(413).send('Cover too large.');
-      return;
-    }
-    res.setHeader('Content-Type', ct);
+  const coverKey = `${safeUrl}|${safeRef}`;
+  const cached = mangaCoverCache.get(coverKey);
+  if (cached) {
+    res.setHeader('Content-Type', cached.ct);
     res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.send(buf);
+    res.send(cached.buf);
+    return;
+  }
+
+  try {
+    const fetched = await dedupeInFlight(`cover:${coverKey}`, async () => {
+      const upstream = await fetch(safeUrl, {
+        signal: AbortSignal.timeout(10000),
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'image/avif,image/webp,image/*,*/*;q=0.8',
+          ...(safeRef ? { Referer: safeRef } : {}),
+        },
+      });
+      if (!upstream.ok) return { status: 502 as const, msg: 'Upstream cover unavailable.' };
+      const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+      if (!ct.startsWith('image/')) return { status: 415 as const, msg: 'Non-image cover rejected.' };
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      if (buf.length > 8 * 1024 * 1024) return { status: 413 as const, msg: 'Cover too large.' };
+      if (buf.length <= 250 * 1024) {
+        mangaCoverCache.set(coverKey, { ct, buf }, 2 * 60 * 60 * 1000);
+      }
+      return { status: 200 as const, ct, buf };
+    });
+
+    if (fetched.status !== 200) {
+      res.status(fetched.status).send(fetched.msg);
+      return;
+    }
+    res.setHeader('Content-Type', fetched.ct);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(fetched.buf);
   } catch {
     res.status(502).send('Cover fetch timed out.');
   }
@@ -3332,14 +3389,17 @@ app.get('/api/manga/search', async (req, res) => {
   }
 
   try {
-    let results: Array<Record<string, unknown>> = [];
-    if (adapter === 'weebcentral') results = await searchWeebCentral(queryText);
-    else if (adapter === 'mangapill') results = await searchMangaPill(queryText);
-    else if (adapter === 'mangadex') results = await searchMangaDex(queryText);
-    else results = await searchGenericSource(sourceId, baseUrl, queryText);
+    const payload = await dedupeInFlight(`msearch:${cacheKey}`, async () => {
+      let results: Array<Record<string, unknown>> = [];
+      if (adapter === 'weebcentral') results = await searchWeebCentral(queryText);
+      else if (adapter === 'mangapill') results = await searchMangaPill(queryText);
+      else if (adapter === 'mangadex') results = await searchMangaDex(queryText);
+      else results = await searchGenericSource(sourceId, baseUrl, queryText);
 
-    const payload = { sourceId, adapter, query: queryText, results };
-    mangaSearchCache.set(cacheKey, payload, 2 * 60 * 1000);
+      const nextPayload = { sourceId, adapter, query: queryText, results };
+      mangaSearchCache.set(cacheKey, nextPayload, 2 * 60 * 1000);
+      return nextPayload;
+    });
     res.json(payload);
   } catch (err) {
     res.status(502).json({
@@ -3370,13 +3430,16 @@ app.get('/api/manga/series', async (req, res) => {
   }
 
   try {
-    let detail;
-    if (adapter === 'weebcentral') detail = await fetchWeebCentralSeries(id, sourceUrl);
-    else if (adapter === 'mangapill') detail = await fetchMangaPillSeries(id || sourceUrl);
-    else if (adapter === 'mangadex') detail = await fetchMangaDexSeries(id || sourceUrl, sourceUrl);
-    else detail = await fetchGenericSeries(sourceId, sourceUrl || id);
+    const detail = await dedupeInFlight(`mseries:${cacheKey}`, async () => {
+      let fetched;
+      if (adapter === 'weebcentral') fetched = await fetchWeebCentralSeries(id, sourceUrl);
+      else if (adapter === 'mangapill') fetched = await fetchMangaPillSeries(id || sourceUrl);
+      else if (adapter === 'mangadex') fetched = await fetchMangaDexSeries(id || sourceUrl, sourceUrl);
+      else fetched = await fetchGenericSeries(sourceId, sourceUrl || id);
 
-    mangaSeriesCache.set(cacheKey, detail, 3 * 60 * 1000);
+      mangaSeriesCache.set(cacheKey, fetched, 3 * 60 * 1000);
+      return fetched;
+    });
     res.json(detail);
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Could not load series chapters.' });
@@ -3402,13 +3465,16 @@ app.get('/api/manga/pages', async (req, res) => {
   }
 
   try {
-    let result;
-    if (adapter === 'weebcentral') result = await fetchWeebCentralPages(chapterId || chapterUrl);
-    else if (adapter === 'mangapill') result = await fetchMangaPillPages(chapterId || chapterUrl);
-    else if (adapter === 'mangadex') result = await fetchMangaDexPages(chapterId || chapterUrl);
-    else result = await fetchGenericPages(sourceId, chapterUrl || chapterId);
+    const result = await dedupeInFlight(`mpages:${cacheKey}`, async () => {
+      let fetched;
+      if (adapter === 'weebcentral') fetched = await fetchWeebCentralPages(chapterId || chapterUrl);
+      else if (adapter === 'mangapill') fetched = await fetchMangaPillPages(chapterId || chapterUrl);
+      else if (adapter === 'mangadex') fetched = await fetchMangaDexPages(chapterId || chapterUrl);
+      else fetched = await fetchGenericPages(sourceId, chapterUrl || chapterId);
 
-    mangaPagesCache.set(cacheKey, result, 10 * 60 * 1000);
+      mangaPagesCache.set(cacheKey, fetched, 10 * 60 * 1000);
+      return fetched;
+    });
     res.json(result);
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Could not load chapter pages.' });
@@ -3644,7 +3710,17 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        maxAge: '1y',
+        immutable: true,
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (req, res) => {
       if (req.path.startsWith('/api/') || req.path.startsWith('/auth/')) {
         res.status(404).json({ error: `Route not found: ${req.path}` });

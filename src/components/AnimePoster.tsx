@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { Film } from 'lucide-react';
 
 interface AnimePosterProps {
@@ -7,7 +7,7 @@ interface AnimePosterProps {
   className?: string;
 }
 
-export function AnimePoster({ src, alt, className = '' }: AnimePosterProps) {
+export const AnimePoster = memo(function AnimePoster({ src, alt, className = '' }: AnimePosterProps) {
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -37,4 +37,4 @@ export function AnimePoster({ src, alt, className = '' }: AnimePosterProps) {
       className={`object-cover bg-[#121620] ${className}`}
     />
   );
-}
+});

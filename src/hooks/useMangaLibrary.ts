@@ -262,11 +262,16 @@ export function useMangaLibrary(user: User | null, authReady: boolean) {
 
   const trackSourceManga = useCallback(
     async (item: MangaSearchResult, options?: { readStatus?: MangaReadStatus; currentChapter?: number }) => {
-      const existing = Array.from(mangaEntryMapRef.current.values()).find(
-        (e) =>
+      let existing: MangaEntry | undefined;
+      for (const e of mangaEntryMapRef.current.values()) {
+        if (
           (e.sourceId === item.sourceId && e.sourceMangaId === item.sourceMangaId) ||
           (item.sourceUrl && e.sourceUrl === item.sourceUrl)
-      );
+        ) {
+          existing = e;
+          break;
+        }
+      }
       const entry = existing
         ? {
             ...existing,
@@ -288,6 +293,10 @@ export function useMangaLibrary(user: User | null, authReady: boolean) {
       const clampedCh = clampChapterNum(nextChapter);
       const maxKnown = existing.totalChapters > 0 ? Math.min(clampedCh, existing.totalChapters) : clampedCh;
       const nextStatus = resolveMangaStatusForChapter(existing.readStatus, maxKnown, existing.totalChapters);
+
+      if (maxKnown === existing.currentChapter && nextStatus === existing.readStatus) {
+        return;
+      }
 
       if (!user) {
         commitLocalManga((prev) =>

@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { BookOpen, LayoutGrid, LayoutList, Plus, RefreshCw, Rows3, SlidersHorizontal, X } from 'lucide-react';
 import { clampChapterNum, MANGA_STATUS_LABELS } from '../lib/mangaStorage';
 import { BTN_GOLD, BTN_SILVER, INPUT_CLS, PANEL_HEADER } from '../lib/ui';
@@ -233,6 +233,8 @@ export function MangaLibraryView({
   const [sortBy, setSortBy] = useState<SortOption>('updated');
   const [layout, setLayout] = useState<ListLayout>('standard');
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+
+  const handleSelectCollection = useCallback((col: string) => setCollectionFilter(col), []);
 
   const todayStr = useMemo(() => TODAY_FORMATTER.format(new Date()), []);
   const greeting = useMemo(() => {
@@ -629,7 +631,7 @@ export function MangaLibraryView({
                   onRead={onReadEntry}
                   onStepChapter={onStepChapter}
                   onEdit={onEdit}
-                  onSelectCollection={(col) => setCollectionFilter(col)}
+                  onSelectCollection={handleSelectCollection}
                 />
               ))}
             </div>

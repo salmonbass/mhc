@@ -15,18 +15,46 @@ const MANGA_FIELDS = `id idMal title{romaji english native}coverImage{extraLarge
 const MANGA_DETAIL_FIELDS = `${MANGA_FIELDS} relations{edges{relationType(version:2) node{id type title{romaji english native} format chapters episodes coverImage{extraLarge large medium}}}}`;
 
 const memoryCache = new Map<string, { data: unknown; expiresAt: number }>();
+const inFlightRequests = new Map<string, Promise<unknown>>();
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
-async function cachedRun<T>(key: string, ttlMs: number, fn: () => Promise<T>): Promise<T> {
+async function cachedRun<T>(
+  key: string,
+  ttlMs: number,
+  fn: () => Promise<T>,
+  shouldCache: (val: T) => boolean = () => true
+): Promise<T> {
   const hit = memoryCache.get(key);
-  if (hit && hit.expiresAt > Date.now()) return hit.data as T;
-  const val = await fn();
-  if (memoryCache.size >= 180) {
-    const oldest = memoryCache.keys().next().value;
-    if (oldest !== undefined) memoryCache.delete(oldest);
+  if (hit && hit.expiresAt > Date.now()) {
+    memoryCache.delete(key);
+    memoryCache.set(key, hit);
+    return hit.data as T;
   }
-  memoryCache.set(key, { data: val, expiresAt: Date.now() + ttlMs });
-  return val;
+  if (hit) memoryCache.delete(key);
+
+  const pending = inFlightRequests.get(key);
+  if (pending) return pending as Promise<T>;
+
+  const req = (async () => {
+    const val = await fn();
+    if (shouldCache(val)) {
+      if (memoryCache.size >= 200) {
+        const oldest = memoryCache.keys().next().value;
+        if (oldest !== undefined) memoryCache.delete(oldest);
+      }
+      memoryCache.set(key, { data: val, expiresAt: Date.now() + ttlMs });
+    }
+    return val;
+  })();
+
+  inFlightRequests.set(key, req);
+  try {
+    return await req;
+  } finally {
+    if (inFlightRequests.get(key) === req) {
+      inFlightRequests.delete(key);
+    }
+  }
 }
 
 async function queryAniListManga<T>(query: string, variables: Record<string, unknown>, key: string): Promise<T> {
@@ -416,12 +444,21 @@ export async function searchMangaSource(
   query: string,
   baseUrl?: string
 ): Promise<{ results: MangaSearchResult[]; error?: string }> {
-  const params = new URLSearchParams({ source: sourceId, q: query.trim() });
-  if (baseUrl) params.set('baseUrl', baseUrl);
-  const res = await fetch(`/api/manga/search?${params.toString()}`);
-  const data = (await res.json()) as { results?: MangaSearchResult[]; error?: string };
-  if (!res.ok && !data.results?.length) throw new Error(data.error || `Source search failed (${res.status})`);
-  return { results: data.results || [], error: data.error };
+  const cleanQuery = query.trim();
+  const key = `manga:srcsearch:${sourceId}|${baseUrl || ''}|${cleanQuery.toLowerCase()}`;
+  return cachedRun(
+    key,
+    2 * 60 * 1000,
+    async () => {
+      const params = new URLSearchParams({ source: sourceId, q: cleanQuery });
+      if (baseUrl) params.set('baseUrl', baseUrl);
+      const res = await fetch(`/api/manga/search?${params.toString()}`);
+      const data = (await res.json()) as { results?: MangaSearchResult[]; error?: string };
+      if (!res.ok && !data.results?.length) throw new Error(data.error || `Source search failed (${res.status})`);
+      return { results: data.results || [], error: data.error };
+    },
+    (res) => !res.error && res.results.length > 0
+  );
 }
 
 export async function fetchMangaSeriesDetail(
@@ -430,13 +467,21 @@ export async function fetchMangaSeriesDetail(
   url?: string,
   baseUrl?: string
 ): Promise<MangaSeriesDetail> {
-  const params = new URLSearchParams({ source: sourceId, id });
-  if (url) params.set('url', url);
-  if (baseUrl) params.set('baseUrl', baseUrl);
-  const res = await fetch(`/api/manga/series?${params.toString()}`);
-  const data = (await res.json()) as MangaSeriesDetail & { error?: string };
-  if (!res.ok) throw new Error(data.error || `Could not load chapters (${res.status})`);
-  return data;
+  const key = `manga:srcseries:${sourceId}|${id}|${url || ''}|${baseUrl || ''}`;
+  return cachedRun(
+    key,
+    3 * 60 * 1000,
+    async () => {
+      const params = new URLSearchParams({ source: sourceId, id });
+      if (url) params.set('url', url);
+      if (baseUrl) params.set('baseUrl', baseUrl);
+      const res = await fetch(`/api/manga/series?${params.toString()}`);
+      const data = (await res.json()) as MangaSeriesDetail & { error?: string };
+      if (!res.ok) throw new Error(data.error || `Could not load chapters (${res.status})`);
+      return data;
+    },
+    (res) => !res.sourceBlocked && Array.isArray(res.chapters) && res.chapters.length > 0
+  );
 }
 
 export function computeTotalChaptersFromDetail(detail?: MangaSeriesDetail | null): number {
