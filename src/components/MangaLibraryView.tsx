@@ -62,7 +62,7 @@ const MangaLibraryRow = memo(function MangaLibraryRow({
   const stepBtnCls =
     'py-0.5 text-center font-bold bg-[linear-gradient(180deg,#FFFFFF_0%,#DCE5EF_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] disabled:opacity-35';
   const resumeLabel =
-    item.resumeChapterId && (item.resumeChapterNum ?? 0) > 0
+    item.readStatus !== 'completed' && item.resumeChapterId && (item.resumeChapterNum ?? 0) > 0
       ? `Ch ${item.resumeChapterNum}${item.resumePage && item.resumeTotalPages ? ` · p.${item.resumePage + 1}/${item.resumeTotalPages}` : ''}`
       : '';
 

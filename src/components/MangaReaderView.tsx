@@ -487,33 +487,7 @@ export function MangaReaderView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.mangaKey, session?.sourceId, session?.sourceMangaId, session?.sourceUrl]);
 
-  // Auto-open resume / next unread / first chapter inside stage when session opens without chapterId
-  useEffect(() => {
-    if (!session || session.chapterId || seriesLoading || chaptersAsc.length === 0) return;
-    const autoKey = `${session.mangaKey}:${seriesDetail?.sourceId || session.sourceId}:${seriesDetail?.sourceMangaId || session.sourceMangaId}`;
-    if (autoOpenedSeriesRef.current === autoKey) return;
-    autoOpenedSeriesRef.current = autoKey;
-
-    const resumeCh = currentEntry?.resumeChapterId
-      ? chaptersAsc.find((c) => c.id === currentEntry.resumeChapterId)
-      : undefined;
-    const nextUnread =
-      chaptersAsc.find((c) => !isChapterMarkedRead(c, currentEntry, readSet)) || chaptersAsc[0];
-    const target = resumeCh || nextUnread || chaptersAsc[0];
-    if (!target) return;
-
-    const startPage = resumeCh && resumeCh.id === target.id ? currentEntry?.resumePage || 0 : 0;
-    onUpdateSession({
-      ...session,
-      sourceId: seriesDetail?.sourceId || session.sourceId,
-      sourceMangaId: seriesDetail?.sourceMangaId || session.sourceMangaId,
-      sourceUrl: seriesDetail?.sourceUrl || session.sourceUrl,
-      chapterId: target.id,
-      chapterTitle: target.title,
-      chapterNumber: target.chapterNumber,
-      startPage,
-    });
-  }, [chaptersAsc, currentEntry, onUpdateSession, readSet, seriesDetail, seriesLoading, session]);
+  // Clear auto-open ref only if needed; chapters are opened explicitly by user selection (no auto-opening Ch 1)
 
   // Open Chapter Pages when session.chapterId or reloadNonce changes
   useEffect(() => {
@@ -768,18 +742,27 @@ export function MangaReaderView({
     session?.mangaKey,
   ]);
 
-  // Preload next 2 images in paged mode
+  // Preload all pages of the active chapter at once (prioritizing startPage outward)
   useEffect(() => {
-    if (prefs.readingMode === 'vertical' || pages.length === 0) return;
-    for (const offset of [1, 2]) {
-      const next = pages[currentPage + offset];
-      if (next) {
-        const img = new Image();
-        img.referrerPolicy = 'no-referrer';
-        img.src = next.url;
+    if (!session?.chapterId || pages.length === 0) return;
+    const anchor = Math.max(0, Math.min(pages.length - 1, sessionRef.current?.startPage || 0));
+    const ordered = [
+      ...pages.slice(anchor),
+      ...pages.slice(0, anchor).reverse(),
+    ];
+    const imgs: HTMLImageElement[] = ordered.map((p) => {
+      const img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      img.decoding = 'async';
+      img.src = p.url;
+      return img;
+    });
+    return () => {
+      for (const img of imgs) {
+        img.src = '';
       }
-    }
-  }, [currentPage, pages, prefs.readingMode]);
+    };
+  }, [pages, session?.chapterId]);
 
   const activeChapterIdx = useMemo(() => {
     if (!session?.chapterId) return -1;
@@ -826,7 +809,7 @@ export function MangaReaderView({
 
     async function runPreload() {
       // Wait briefly so active chapter images get first priority
-      await new Promise((r) => window.setTimeout(r, 450));
+      await new Promise((r) => window.setTimeout(r, 300));
       for (let i = 0; i < upcoming.length; i += 1) {
         if (cancelled) return;
         const ch = upcoming[i];
@@ -835,11 +818,10 @@ export function MangaReaderView({
           const res = await fetchMangaChapterPages(activeSrcId, ch.id, chUrl, effectiveBaseUrl);
           if (cancelled || res.sourceBlocked || !res.pages?.length) continue;
 
-          const imageLimit = i === 0 ? 16 : 6;
-          const urls = res.pages.slice(0, imageLimit).map((p) => p.url);
-          for (let offset = 0; offset < urls.length; offset += 3) {
+          const urls = res.pages.map((p) => p.url);
+          for (let offset = 0; offset < urls.length; offset += 8) {
             if (cancelled) return;
-            await warmImageBatch(urls.slice(offset, offset + 3));
+            await warmImageBatch(urls.slice(offset, offset + 8));
           }
         } catch {
           // Background preload errors are non-fatal
@@ -1262,6 +1244,22 @@ export function MangaReaderView({
   const activeChapterObj = useMemo(
     () => (session?.chapterId ? chaptersAsc.find((c) => c.id === session.chapterId) : undefined),
     [chaptersAsc, session?.chapterId]
+  );
+
+  const resumeChapterTarget = useMemo(
+    () =>
+      currentEntry?.readStatus !== 'completed' && currentEntry?.resumeChapterId
+        ? chaptersAsc.find((c) => c.id === currentEntry.resumeChapterId)
+        : undefined,
+    [chaptersAsc, currentEntry?.readStatus, currentEntry?.resumeChapterId]
+  );
+
+  const nextUnreadTarget = useMemo(
+    () =>
+      currentEntry?.readStatus !== 'completed'
+        ? chaptersAsc.find((c) => !isChapterMarkedRead(c, currentEntry, readSet)) || chaptersAsc[0]
+        : undefined,
+    [chaptersAsc, currentEntry, readSet]
   );
 
   // --- Continue Reading Hub when no session is active (mirrors TheaterView -> ContinueWatchingView) ---
@@ -1788,8 +1786,39 @@ export function MangaReaderView({
                   </div>
                 </div>
               ) : !session.chapterId ? (
-                <div className="py-24 text-center text-xs text-[#93ADC7]">
-                  Select any chapter below to open pages in the reader.
+                <div className="py-16 px-4 text-center space-y-3 max-w-md mx-auto">
+                  <p className="text-sm font-bold text-white">{activeTitle}</p>
+                  <p className="text-xs text-[#93ADC7] leading-relaxed">
+                    {currentEntry?.readStatus === 'completed'
+                      ? `Marked Completed (${chaptersAsc.length} chapters on ${activeSourceName}). Select any chapter below to read.`
+                      : `${chaptersAsc.length} chapters loaded on ${activeSourceName}. Select a chapter below or jump right in.`}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    {resumeChapterTarget ? (
+                      <button
+                        type="button"
+                        onClick={() => openChapter(resumeChapterTarget, currentEntry?.resumePage || 0)}
+                        className={`px-3.5 py-1.5 text-xs font-bold ${BTN_GOLD}`}
+                      >
+                        Resume {resumeChapterTarget.title}
+                      </button>
+                    ) : nextUnreadTarget ? (
+                      <button
+                        type="button"
+                        onClick={() => openChapter(nextUnreadTarget, 0)}
+                        className={`px-3.5 py-1.5 text-xs font-bold ${BTN_GOLD}`}
+                      >
+                        Open {nextUnreadTarget.title}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={scrollToChapters}
+                      className={`px-3.5 py-1.5 text-xs font-bold ${BTN_SILVER}`}
+                    >
+                      Browse Chapters Below
+                    </button>
+                  </div>
                 </div>
               ) : prefs.readingMode === 'vertical' ? (
                 <div className={`w-full flex flex-col items-center ${prefs.pageGap ? 'gap-2' : 'gap-0'}`}>
@@ -1805,7 +1834,7 @@ export function MangaReaderView({
                       <img
                         src={p.url}
                         alt={`Page ${idx + 1}`}
-                        loading={Math.abs(idx - (session.startPage || 0)) <= 4 ? 'eager' : 'lazy'}
+                        loading="eager"
                         decoding="async"
                         referrerPolicy="no-referrer"
                         className={`${imgFitCls} bg-[#111822] select-none`}

@@ -544,9 +544,6 @@ export default function App() {
       sourceId: entry.sourceId || 'weebcentral',
       sourceMangaId: entry.sourceMangaId || '',
       sourceUrl: entry.sourceUrl || '',
-      chapterId: entry.resumeChapterId || undefined,
-      chapterNumber: entry.resumeChapterNum || undefined,
-      startPage: entry.resumePage || 0,
     });
     setMangaTab('reader');
   }, []);

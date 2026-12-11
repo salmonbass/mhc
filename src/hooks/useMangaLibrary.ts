@@ -368,7 +368,7 @@ export function useMangaLibrary(user: User | null, authReady: boolean) {
       flushNow = false
     ) => {
       const existing = mangaEntryMapRef.current.get(mangaKey);
-      if (!existing) return;
+      if (!existing || existing.readStatus === 'completed') return;
 
       const cleanPage = clampInt(page, 0, 2000);
       const cleanTotal = clampInt(totalPages, 0, 2000);
