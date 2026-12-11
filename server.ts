@@ -3710,14 +3710,18 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
+    const hashedAssetsDir = path.join(distDir, 'assets');
     app.use(
-      express.static(distDir, {
+      '/assets',
+      express.static(hashedAssetsDir, {
         maxAge: '1y',
         immutable: true,
-        setHeaders: (res, filePath) => {
-          if (filePath.endsWith('.html')) {
-            res.setHeader('Cache-Control', 'no-cache');
-          }
+      })
+    );
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res) => {
+          res.setHeader('Cache-Control', 'no-cache');
         },
       })
     );
@@ -3727,8 +3731,12 @@ async function startServer() {
         return;
       }
       const indexHtml = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexHtml)) res.sendFile(indexHtml);
-      else res.status(404).send('Build not found. Run npm run build first.');
+      if (fs.existsSync(indexHtml)) {
+        res.setHeader('Cache-Control', 'no-cache');
+        res.sendFile(indexHtml);
+      } else {
+        res.status(404).send('Build not found. Run npm run build first.');
+      }
     });
   }
 

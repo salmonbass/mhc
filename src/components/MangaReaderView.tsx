@@ -31,8 +31,10 @@ import {
   isChapterMarkedRead,
   loadMangaReaderPrefs,
   loadReadChaptersMap,
-  makeMangaKey,
   MANGA_STATUS_LABELS,
+  MANGA_ZOOM_PRESETS,
+  type MangaZoomPreset,
+  makeMangaKey,
   markChapterReadLocal,
   markChaptersReadLocal,
   recordRecentlyRead,
@@ -101,6 +103,24 @@ const READING_MODE_OPTIONS: Array<{ value: MangaReadingMode; label: string }> = 
   { value: 'rtl', label: 'RTL' },
   { value: 'ltr', label: 'LTR' },
 ];
+
+const WIDTH_ZOOM_CLS: Record<MangaZoomPreset, string> = {
+  75: 'w-[75%] max-w-full mx-auto h-auto',
+  90: 'w-[90%] max-w-full mx-auto h-auto',
+  100: 'w-full max-w-full mx-auto h-auto',
+  115: 'w-[115%] max-w-none mx-auto h-auto',
+  130: 'w-[130%] max-w-none mx-auto h-auto',
+  150: 'w-[150%] max-w-none mx-auto h-auto',
+};
+
+const HEIGHT_ZOOM_CLS: Record<MangaZoomPreset, string> = {
+  75: 'h-[66dvh] max-h-[66dvh] w-auto max-w-full mx-auto object-contain',
+  90: 'h-[79dvh] max-h-[79dvh] w-auto max-w-full mx-auto object-contain',
+  100: 'h-[88dvh] max-h-[88dvh] w-auto max-w-full mx-auto object-contain',
+  115: 'h-[100dvh] max-h-[100dvh] w-auto max-w-full mx-auto object-contain',
+  130: 'h-[114dvh] max-h-[114dvh] w-auto max-w-none mx-auto object-contain',
+  150: 'h-[132dvh] max-h-[132dvh] w-auto max-w-none mx-auto object-contain',
+};
 
 export function MangaReaderView({
   session,
@@ -1319,18 +1339,19 @@ export function MangaReaderView({
   };
 
   const isFullscreenOverlayHidden = isFullscreen && prefs.hideFullscreenOverlay;
+  const zoomPreset = prefs.zoomPercent || 100;
 
   const imgFitCls = isFullscreenOverlayHidden
     ? 'h-dvh max-h-dvh w-auto max-w-full mx-auto object-contain'
     : prefs.fitMode === 'height'
       ? isFullscreen
         ? 'h-[calc(100dvh-4.5rem)] max-h-[calc(100dvh-4.5rem)] w-auto max-w-full mx-auto object-contain'
-        : 'h-[86dvh] max-h-[86dvh] w-auto max-w-full mx-auto object-contain'
+        : HEIGHT_ZOOM_CLS[zoomPreset]
       : prefs.fitMode === 'original'
         ? 'max-w-none mx-auto'
-        : isFullscreen
-          ? 'w-full max-w-[1200px] mx-auto h-auto'
-          : 'w-full max-w-full mx-auto h-auto';
+        : isFullscreen && zoomPreset === 100
+          ? 'w-full max-w-[1400px] mx-auto h-auto'
+          : WIDTH_ZOOM_CLS[zoomPreset];
 
   return (
     <div className="space-y-5">
@@ -1443,6 +1464,21 @@ export function MangaReaderView({
             <option value="height">Fit Height</option>
             <option value="original">Original</option>
           </select>
+
+          {prefs.fitMode !== 'original' && (
+            <select
+              value={zoomPreset}
+              onChange={(e) => updatePrefs({ zoomPercent: Number(e.target.value) as MangaZoomPreset })}
+              aria-label="Page zoom"
+              className={`px-2 py-1.5 text-xs font-bold tabular-nums ${INPUT_CLS}`}
+            >
+              {MANGA_ZOOM_PRESETS.map((z) => (
+                <option key={z} value={z}>
+                  {z}%
+                </option>
+              ))}
+            </select>
+          )}
 
           {prefs.readingMode === 'vertical' && (
             <button
@@ -1620,6 +1656,21 @@ export function MangaReaderView({
                     <option value="original">Original</option>
                   </select>
 
+                  {prefs.fitMode !== 'original' && (
+                    <select
+                      value={zoomPreset}
+                      onChange={(e) => updatePrefs({ zoomPercent: Number(e.target.value) as MangaZoomPreset })}
+                      aria-label="Fullscreen page zoom"
+                      className={`px-1.5 py-1 text-xs font-bold tabular-nums ${INPUT_CLS}`}
+                    >
+                      {MANGA_ZOOM_PRESETS.map((z) => (
+                        <option key={z} value={z}>
+                          {z}%
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
                   {session.chapterId && (
                     <button
                       type="button"
@@ -1749,7 +1800,7 @@ export function MangaReaderView({
                         pageRefs.current[idx] = el;
                       }}
                       data-page-index={idx}
-                      className="w-full flex justify-center"
+                      className="w-full flex justify-center overflow-x-auto"
                     >
                       <img
                         src={p.url}

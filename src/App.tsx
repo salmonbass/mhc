@@ -851,10 +851,15 @@ export default function App() {
   const malLabel = mal.malStatus.connected
     ? `MAL Synced (@${mal.malStatus.username || preferences.malUsername})`
     : 'Link MyAnimeList';
+  const isActiveMangaReader = mediaMode === 'manga' && mangaTab === 'reader' && Boolean(mangaSession);
 
   return (
     <div className="min-h-screen bg-[#E9EFF5] dark:bg-[#080D14] text-[#1A2430] dark:text-[#E6EEF6] pb-10">
-      <div className="max-w-[1360px] mx-auto bg-white dark:bg-[#0F1722] border-x border-b border-[#98B2CD] dark:border-[#2A4365] shadow-sm min-h-screen flex flex-col">
+      <div
+        className={`${
+          isActiveMangaReader ? 'max-w-[1760px]' : 'max-w-[1360px]'
+        } mx-auto bg-white dark:bg-[#0F1722] border-x border-b border-[#98B2CD] dark:border-[#2A4365] shadow-sm min-h-screen flex flex-col`}
+      >
         <header className="bg-[linear-gradient(180deg,#A8CEE9_0%,#72A8D8_48%,#5892CA_100%)] dark:bg-[linear-gradient(180deg,#2C5582_0%,#1A3657_50%,#122742_100%)] border-b border-[#3F73A6] dark:border-[#2A496B]">
           <div className="px-4 sm:px-5 pt-3 pb-2.5 flex flex-col md:flex-row md:items-center gap-3">
             <button
@@ -1163,7 +1168,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-5">
+        <main className={`flex-1 ${isActiveMangaReader ? 'p-2.5 sm:p-3.5' : 'p-4 sm:p-5'}`}>
           {toastError && (
             <div className="mb-4 bg-[#FEF2F2] dark:bg-rose-950/40 border border-[#FCA5A5] dark:border-rose-700/60 px-4 py-2.5 flex items-center justify-between gap-4">
               <p className="text-xs text-[#991B1B] dark:text-rose-300">{toastError}</p>

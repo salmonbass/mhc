@@ -445,9 +445,13 @@ function inferClientAdapterId(name: string, baseUrl: string): string {
   return 'generic';
 }
 
+export const MANGA_ZOOM_PRESETS = [75, 90, 100, 115, 130, 150] as const;
+export type MangaZoomPreset = (typeof MANGA_ZOOM_PRESETS)[number];
+
 export interface MangaReaderPrefs {
   readingMode: MangaReadingMode;
   fitMode: MangaFitMode;
+  zoomPercent: MangaZoomPreset;
   pageGap: boolean;
   showPageNumber: boolean;
   hideFullscreenOverlay: boolean;
@@ -456,6 +460,7 @@ export interface MangaReaderPrefs {
 const DEFAULT_READER_PREFS: MangaReaderPrefs = {
   readingMode: 'vertical',
   fitMode: 'width',
+  zoomPercent: 100,
   pageGap: true,
   showPageNumber: true,
   hideFullscreenOverlay: false,
@@ -463,6 +468,10 @@ const DEFAULT_READER_PREFS: MangaReaderPrefs = {
 
 export function loadMangaReaderPrefs(): MangaReaderPrefs {
   const raw = readJson<Partial<MangaReaderPrefs>>(MANGA_READER_PREFS_KEY, {});
+  const rawZoom = Number(raw.zoomPercent);
+  const zoomPercent = MANGA_ZOOM_PRESETS.includes(rawZoom as MangaZoomPreset)
+    ? (rawZoom as MangaZoomPreset)
+    : DEFAULT_READER_PREFS.zoomPercent;
   return {
     readingMode:
       raw.readingMode === 'ltr' || raw.readingMode === 'rtl' || raw.readingMode === 'vertical'
@@ -472,6 +481,7 @@ export function loadMangaReaderPrefs(): MangaReaderPrefs {
       raw.fitMode === 'height' || raw.fitMode === 'original' || raw.fitMode === 'width'
         ? raw.fitMode
         : DEFAULT_READER_PREFS.fitMode,
+    zoomPercent,
     pageGap: typeof raw.pageGap === 'boolean' ? raw.pageGap : true,
     showPageNumber: typeof raw.showPageNumber === 'boolean' ? raw.showPageNumber : true,
     hideFullscreenOverlay: Boolean(raw.hideFullscreenOverlay),
