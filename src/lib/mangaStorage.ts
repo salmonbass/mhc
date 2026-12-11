@@ -276,7 +276,24 @@ export function clearLocalMangaLibrary(): void {
 
 export function loadMangaRepos(): MangaRepoRecord[] {
   const parsed = readJson<MangaRepoRecord[]>(MANGA_REPOS_KEY, []);
-  return Array.isArray(parsed) ? parsed : [];
+  if (!Array.isArray(parsed)) return [];
+  let migrated = false;
+  const next = parsed.map((repo) => {
+    if (
+      Array.isArray(repo?.extensions) &&
+      repo.extensions.length > 0 &&
+      repo.extensions.every((e) => e.nsfw >= 1 && e.nsfw <= 3)
+    ) {
+      migrated = true;
+      return {
+        ...repo,
+        extensions: repo.extensions.map((e) => ({ ...e, nsfw: e.nsfw >= 3 ? 1 : 0 })),
+      };
+    }
+    return repo;
+  });
+  if (migrated) saveMangaRepos(next);
+  return next;
 }
 
 export function saveMangaRepos(repos: MangaRepoRecord[]): void {
@@ -306,14 +323,33 @@ export function buildRepoRecord(res: MangaRepoResponse, existingId?: string): Ma
 
 export function loadInstalledMangaSources(): InstalledMangaSource[] {
   const custom = readJson<InstalledMangaSource[]>(INSTALLED_SOURCES_KEY, []);
-  const byPkg = new Map<string, InstalledMangaSource>();
-  for (const b of BUILTIN_MANGA_SOURCES) byPkg.set(b.pkg, b);
-  if (Array.isArray(custom)) {
-    for (const item of custom) {
-      if (item && item.sourceId && item.pkg) byPkg.set(item.pkg, item);
+  const repos = loadMangaRepos();
+  const nsfwByPkg = new Map<string, boolean>();
+  for (const repo of repos) {
+    for (const ext of repo.extensions || []) {
+      nsfwByPkg.set(ext.pkg, ext.nsfw > 0);
     }
   }
-  return Array.from(byPkg.values());
+
+  const byPkg = new Map<string, InstalledMangaSource>();
+  for (const b of BUILTIN_MANGA_SOURCES) byPkg.set(b.pkg, b);
+  let changed = false;
+  if (Array.isArray(custom)) {
+    for (const item of custom) {
+      if (item && item.sourceId && item.pkg) {
+        const repoNsfw = nsfwByPkg.get(item.pkg);
+        if (repoNsfw !== undefined && repoNsfw !== item.nsfw) {
+          changed = true;
+          byPkg.set(item.pkg, { ...item, nsfw: repoNsfw });
+        } else {
+          byPkg.set(item.pkg, item);
+        }
+      }
+    }
+  }
+  const list = Array.from(byPkg.values());
+  if (changed) saveInstalledMangaSources(list);
+  return list;
 }
 
 export function saveInstalledMangaSources(sources: InstalledMangaSource[]): void {
@@ -325,7 +361,11 @@ export function saveInstalledMangaSources(sources: InstalledMangaSource[]): void
 
 export function extensionToInstalledSources(ext: MangaRepoExtension, repoUrl: string): InstalledMangaSource[] {
   const now = Date.now();
-  return (ext.sources || []).map((src, idx) => ({
+  const sorted = [...(ext.sources || [])].sort((a, b) => {
+    const rank = (lang: string) => (lang === 'en' ? 0 : lang === 'all' ? 1 : 2);
+    return rank((a.lang || '').toLowerCase()) - rank((b.lang || '').toLowerCase());
+  });
+  return sorted.map((src, idx) => ({
     sourceId: src.id || `${ext.pkg}:${idx}`,
     adapterId: inferClientAdapterId(src.name || ext.name, src.baseUrl),
     pkg: ext.pkg,

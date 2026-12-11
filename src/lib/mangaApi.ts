@@ -487,19 +487,68 @@ export async function resolveMangaChapterCount(
   };
 }
 
-export async function fetchMangaChapterPages(
+const chapterPagesCache = new Map<string, { data: MangaPagesResult; expiresAt: number }>();
+const inFlightChapterPages = new Map<string, Promise<MangaPagesResult>>();
+const CHAPTER_CACHE_TTL_MS = 15 * 60 * 1000;
+
+function makeChapterPagesCacheKey(sourceId: string, chapterId: string, url?: string, baseUrl?: string): string {
+  return `${sourceId}|${chapterId}|${url || ''}|${baseUrl || ''}`;
+}
+
+export function getCachedMangaChapterPages(
   sourceId: string,
   chapterId: string,
   url?: string,
   baseUrl?: string
+): MangaPagesResult | null {
+  const key = makeChapterPagesCacheKey(sourceId, chapterId, url, baseUrl);
+  const hit = chapterPagesCache.get(key);
+  if (hit && hit.expiresAt > Date.now()) return hit.data;
+  if (hit) chapterPagesCache.delete(key);
+  return null;
+}
+
+export async function fetchMangaChapterPages(
+  sourceId: string,
+  chapterId: string,
+  url?: string,
+  baseUrl?: string,
+  bypassCache = false
 ): Promise<MangaPagesResult> {
-  const params = new URLSearchParams({ source: sourceId, chapterId });
-  if (url) params.set('url', url);
-  if (baseUrl) params.set('baseUrl', baseUrl);
-  const res = await fetch(`/api/manga/pages?${params.toString()}`);
-  const data = (await res.json()) as MangaPagesResult & { error?: string };
-  if (!res.ok) throw new Error(data.error || `Could not load pages (${res.status})`);
-  return data;
+  const key = makeChapterPagesCacheKey(sourceId, chapterId, url, baseUrl);
+  if (!bypassCache) {
+    const cached = getCachedMangaChapterPages(sourceId, chapterId, url, baseUrl);
+    if (cached) return cached;
+
+    const pending = inFlightChapterPages.get(key);
+    if (pending) return pending;
+  }
+
+  const req = (async () => {
+    const params = new URLSearchParams({ source: sourceId, chapterId });
+    if (url) params.set('url', url);
+    if (baseUrl) params.set('baseUrl', baseUrl);
+    const res = await fetch(`/api/manga/pages?${params.toString()}`);
+    const data = (await res.json()) as MangaPagesResult & { error?: string };
+    if (!res.ok) throw new Error(data.error || `Could not load pages (${res.status})`);
+    if (data.pages?.length > 0 && !data.sourceBlocked) {
+      if (chapterPagesCache.size >= 80) {
+        const oldest = chapterPagesCache.keys().next().value;
+        if (oldest !== undefined) chapterPagesCache.delete(oldest);
+      }
+      chapterPagesCache.set(key, { data, expiresAt: Date.now() + CHAPTER_CACHE_TTL_MS });
+    }
+    return data;
+  })();
+
+  inFlightChapterPages.set(key, req);
+  try {
+    return await req;
+  } finally {
+    if (inFlightChapterPages.get(key) === req) {
+      inFlightChapterPages.delete(key);
+    }
+  }
 }
 
 export function scoreMangaTitleMatch(queries: string[], candidate: string): number {

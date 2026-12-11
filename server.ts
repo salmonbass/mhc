@@ -2231,7 +2231,9 @@ function decodeKeiyoushiPbRepo(rawBuf: Buffer): {
 
     const code = Number(fields.find((f) => f.field === 5 && f.val !== undefined)?.val ?? 0);
     const version = fields.find((f) => f.field === 6 && f.buf)?.buf?.toString('utf8').trim() || '1.0.0';
-    const nsfw = Number(fields.find((f) => f.field === 7 && f.val !== undefined)?.val ?? 0);
+    // Mihon index.pb field 7 is ContentRating enum: 1 = SAFE, 2 = MODERATE (standard manga sites), 3 = NSFW (18+)
+    const contentRating = Number(fields.find((f) => f.field === 7 && f.val !== undefined)?.val ?? 0);
+    const nsfw = contentRating >= 3 ? 1 : 0;
 
     const sources: ParsedRepoSource[] = [];
     for (const sf of fields.filter((f) => f.field === 8 && f.buf)) {
@@ -2246,6 +2248,11 @@ function decodeKeiyoushiPbRepo(rawBuf: Buffer): {
         sources.push({ id: sid || `${pkg}:${sources.length}`, name: sname, lang: slang, baseUrl });
       }
     }
+
+    sources.sort((a, b) => {
+      const rank = (lang: string) => (lang === 'en' ? 0 : lang === 'all' ? 1 : 2);
+      return rank(a.lang.toLowerCase()) - rank(b.lang.toLowerCase());
+    });
 
     const pkgLangMatch = pkg.match(/extension\.([a-zA-Z-]+)\./);
     const inferredLang =

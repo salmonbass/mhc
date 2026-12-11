@@ -1060,6 +1060,22 @@ export function MangaBrowseView({
                   extensions.
                 </p>
               </div>
+            ) : filteredExtensions.length === 0 ? (
+              <div className="p-8 text-center space-y-2.5">
+                <p className="text-xs text-[#5D738A] dark:text-[#93ADC7]">
+                  No extensions matched the current filter.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExtSearch('');
+                    setExtLang('ALL_LANGS');
+                  }}
+                  className={`px-3 py-1 text-xs font-bold ${BTN_SILVER}`}
+                >
+                  Clear Extension Filters
+                </button>
+              </div>
             ) : (
               <div className="divide-y divide-[#D7E1EC] dark:divide-[#213347]">
                 {filteredExtensions.slice(0, extLimit).map(({ ext, repoUrl }) => {

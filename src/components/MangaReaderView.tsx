@@ -18,6 +18,7 @@ import {
   computeTotalChaptersFromDetail,
   fetchAniListMangaById,
   fetchMangaChapterPages,
+  getCachedMangaChapterPages,
   getConnectedMangaRelations,
   getMangaDisplayTitle,
   resolveBestMangaSeriesWithChapters,
@@ -155,6 +156,7 @@ export function MangaReaderView({
   const syncedSourceBindingRef = useRef<string>('');
   const pageFallbackTriedRef = useRef<Record<string, string[]>>({});
   const preloadedPagesRef = useRef<{ key: string; pages: MangaPageImage[]; warning?: string } | null>(null);
+  const lastReloadNonceRef = useRef<number>(0);
   const syncedTotalKeyRef = useRef<string>('');
   const syncedCompletedKeyRef = useRef<string>('');
 
@@ -516,6 +518,40 @@ export function MangaReaderView({
       return;
     }
 
+    const forceBypass = reloadNonce !== lastReloadNonceRef.current;
+    lastReloadNonceRef.current = reloadNonce;
+
+    const activeSrcId = session.sourceId || 'weebcentral';
+    const activeChapterId = session.chapterId;
+    const activeChapterNum = session.chapterNumber ?? 0;
+    const activeChapterUrl = activeChapterId.startsWith('http') ? activeChapterId : undefined;
+
+    if (!forceBypass) {
+      const cached = getCachedMangaChapterPages(activeSrcId, activeChapterId, activeChapterUrl, effectiveBaseUrl);
+      if (cached && cached.pages?.length > 0 && !cached.sourceBlocked) {
+        setPagesLoading(false);
+        setPagesError(null);
+        setPagesWarning(cached.warning || null);
+        setPages(cached.pages);
+        setReadChaptersMap(markChapterReadLocal(session.mangaKey, activeChapterId, true));
+        const startIdx = Math.min(cached.pages.length - 1, Math.max(0, session.startPage || 0));
+        setCurrentPage(startIdx);
+        initialJumpDoneRef.current = '';
+        recordRecentlyRead(session.mangaKey, activeChapterNum, startIdx, cached.pages.length);
+        if (currentEntry) {
+          void onUpdateReadingProgress(
+            currentEntry.mangaKey,
+            activeChapterId,
+            activeChapterNum,
+            startIdx,
+            cached.pages.length,
+            true
+          );
+        }
+        return;
+      }
+    }
+
     let cancelled = false;
     setPagesLoading(true);
     setPagesError(null);
@@ -523,10 +559,6 @@ export function MangaReaderView({
     setPages([]);
     setCurrentPage(session.startPage || 0);
     initialJumpDoneRef.current = '';
-
-    const activeSrcId = session.sourceId || 'weebcentral';
-    const activeChapterId = session.chapterId;
-    const activeChapterNum = session.chapterNumber ?? 0;
 
     async function loadPagesWithFallback() {
       if (!session) return;
@@ -537,8 +569,9 @@ export function MangaReaderView({
         const res = await fetchMangaChapterPages(
           activeSrcId,
           activeChapterId,
-          activeChapterId.startsWith('http') ? activeChapterId : undefined,
-          effectiveBaseUrl
+          activeChapterUrl,
+          effectiveBaseUrl,
+          forceBypass
         );
         if (cancelled) return;
         if (res.pages?.length > 0 && !res.sourceBlocked) {
@@ -727,6 +760,90 @@ export function MangaReaderView({
     }
   }, [currentPage, pages, prefs.readingMode]);
 
+  const activeChapterIdx = useMemo(() => {
+    if (!session?.chapterId) return -1;
+    return chaptersAsc.findIndex((c) => c.id === session.chapterId);
+  }, [chaptersAsc, session?.chapterId]);
+
+  const prevChapter = activeChapterIdx > 0 ? chaptersAsc[activeChapterIdx - 1] : null;
+  const nextChapter =
+    activeChapterIdx >= 0 && activeChapterIdx < chaptersAsc.length - 1
+      ? chaptersAsc[activeChapterIdx + 1]
+      : null;
+
+  // Preload the next 2 chapters' page lists + images in the background once the active chapter loads
+  useEffect(() => {
+    if (!session?.chapterId || pagesLoading || pages.length === 0 || activeChapterIdx < 0) return;
+    const upcoming = chaptersAsc.slice(activeChapterIdx + 1, activeChapterIdx + 3);
+    if (upcoming.length === 0) return;
+
+    const activeSrcId = session.sourceId || 'weebcentral';
+    let cancelled = false;
+    const preloadImgs: HTMLImageElement[] = [];
+
+    const warmImageBatch = (urls: string[]) =>
+      new Promise<void>((resolve) => {
+        if (urls.length === 0 || cancelled) {
+          resolve();
+          return;
+        }
+        let remaining = urls.length;
+        const done = () => {
+          remaining -= 1;
+          if (remaining <= 0) resolve();
+        };
+        for (const u of urls) {
+          const img = new Image();
+          img.referrerPolicy = 'no-referrer';
+          img.onload = done;
+          img.onerror = done;
+          img.src = u;
+          preloadImgs.push(img);
+        }
+        window.setTimeout(resolve, 4000);
+      });
+
+    async function runPreload() {
+      // Wait briefly so active chapter images get first priority
+      await new Promise((r) => window.setTimeout(r, 450));
+      for (let i = 0; i < upcoming.length; i += 1) {
+        if (cancelled) return;
+        const ch = upcoming[i];
+        const chUrl = ch.id.startsWith('http') ? ch.id : undefined;
+        try {
+          const res = await fetchMangaChapterPages(activeSrcId, ch.id, chUrl, effectiveBaseUrl);
+          if (cancelled || res.sourceBlocked || !res.pages?.length) continue;
+
+          const imageLimit = i === 0 ? 16 : 6;
+          const urls = res.pages.slice(0, imageLimit).map((p) => p.url);
+          for (let offset = 0; offset < urls.length; offset += 3) {
+            if (cancelled) return;
+            await warmImageBatch(urls.slice(offset, offset + 3));
+          }
+        } catch {
+          // Background preload errors are non-fatal
+        }
+      }
+    }
+
+    void runPreload();
+    return () => {
+      cancelled = true;
+      for (const img of preloadImgs) {
+        img.onload = null;
+        img.onerror = null;
+      }
+    };
+  }, [
+    activeChapterIdx,
+    chaptersAsc,
+    effectiveBaseUrl,
+    pages.length,
+    pagesLoading,
+    session?.chapterId,
+    session?.sourceId,
+  ]);
+
   const openChapter = useCallback(
     (ch: MangaChapterItem, startPage = 0) => {
       if (!session) return;
@@ -750,17 +867,6 @@ export function MangaReaderView({
     },
     [isFullscreen, onUpdateSession, seriesDetail, session]
   );
-
-  const activeChapterIdx = useMemo(() => {
-    if (!session?.chapterId) return -1;
-    return chaptersAsc.findIndex((c) => c.id === session.chapterId);
-  }, [chaptersAsc, session?.chapterId]);
-
-  const prevChapter = activeChapterIdx > 0 ? chaptersAsc[activeChapterIdx - 1] : null;
-  const nextChapter =
-    activeChapterIdx >= 0 && activeChapterIdx < chaptersAsc.length - 1
-      ? chaptersAsc[activeChapterIdx + 1]
-      : null;
 
   const jumpToPageIndex = useCallback(
     (rawIndex: number) => {
