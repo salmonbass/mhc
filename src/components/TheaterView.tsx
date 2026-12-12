@@ -49,6 +49,7 @@ import {
   recordRecentlyWatched,
   WATCH_STATUS_LABELS,
 } from '../lib/storage';
+import { type PlaybackSpeedOption, useAppearanceSettings } from '../lib/appearance';
 import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS, SEG_GROUP, segBtn } from '../lib/ui';
 import type {
   AniEmbedCheckResult,
@@ -124,10 +125,15 @@ export function TheaterView({
   backLabel,
 }: TheaterViewProps) {
   const isOnline = useOnlineStatus();
+  const { settings: appearance, updateSettings: updateAppearance } = useAppearanceSettings();
   const { episodes: offlineEpisodes, tasks: downloadTasks, queue: downloadQueue, downloadError } = useOfflineLibrary();
   const preferredQuality: VideoQuality = preferences?.preferredQuality || 'auto';
   const autoSkipIntro = Boolean(preferences?.autoSkipIntro);
   const autoPreloadNext = Boolean(preferences?.autoPreloadNext);
+  const upNextCountdownRef = useRef(appearance.upNextCountdownSec);
+  upNextCountdownRef.current = appearance.upNextCountdownSec;
+  const playbackRateRef = useRef(appearance.playbackRate);
+  playbackRateRef.current = appearance.playbackRate;
 
   const [loadedMedia, setLoadedMedia] = useState<AniListMedia | null>(session?.media ?? null);
   const [loadingMedia, setLoadingMedia] = useState(false);
@@ -264,6 +270,12 @@ export function TheaterView({
       return;
     }
     postBridgeCommand('seek', requestId, { time: clamped });
+  };
+
+  const clearLivePlayback = (anilistId: number, ep: number, duration = 0) => {
+    livePlaybackRef.current = null;
+    setAutoSavedSeconds(0);
+    void onSaveProgressRef.current?.(anilistId, ep, 0, duration, true);
   };
 
   // Load metadata & embed availability when session/episode changes
@@ -550,6 +562,12 @@ export function TheaterView({
   }, [usingOfflinePlayer, activeOfflineMeta?.key]);
 
   useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.playbackRate = appearance.playbackRate;
+    }
+  }, [appearance.playbackRate, usingDirectPlayer, usingOfflinePlayer, directStream?.hlsUrl, offlineVideoUrl]);
+
+  useEffect(() => {
     if (!session) return;
     setStartAtInput(String(session.startSeconds || 0));
     if (session.startSeconds >= 5) {
@@ -585,24 +603,7 @@ export function TheaterView({
     const timer = window.setTimeout(() => {
       if (!isWifiFriendlyForPreload()) return;
       preloadedKeysRef.current.add(preloadKey);
-      const title =
-        (loadedMedia && getDisplayTitle(loadedMedia)) ||
-        tracked?.title ||
-        activeOfflineMeta?.title ||
-        `Anime #${session.anilistId}`;
-      void enqueueBatchOfflineDownloads([
-        {
-          anilistId: session.anilistId,
-          episode: nextEp,
-          lang: session.lang,
-          server: session.server,
-          quality: preferredQuality,
-          title,
-          coverImage: loadedMedia?.coverImage.extraLarge || loadedMedia?.coverImage.large || tracked?.coverImage || '',
-          bannerImage: loadedMedia?.bannerImage || tracked?.bannerImage || '',
-          totalEpisodes: totalEps,
-        },
-      ]);
+      void enqueueBatchOfflineDownloads([buildOfflinePayload(nextEp)]);
     }, 35_000);
 
     return () => window.clearTimeout(timer);
@@ -668,7 +669,12 @@ export function TheaterView({
           hasNextEpisodeRef.current &&
           upNextCancelledForEpRef.current !== active.episode
         ) {
-          setUpNextSeconds((prev) => (prev !== null && prev > 0 && prev <= 5 ? prev : 5));
+          const targetSec = upNextCountdownRef.current;
+          if (targetSec <= 0) {
+            void handleMarkWatchedAndNextRef.current();
+          } else {
+            setUpNextSeconds((prev) => (prev !== null && prev > 0 && prev <= targetSec ? prev : targetSec));
+          }
         }
         return;
       }
@@ -755,6 +761,19 @@ export function TheaterView({
     '';
   const totalEpisodes = loadedMedia?.episodes ?? tracked?.totalEpisodes ?? activeOfflineMeta?.totalEpisodes ?? 0;
   totalEpisodesRef.current = totalEpisodes;
+
+  const buildOfflinePayload = (ep: number) => ({
+    anilistId: session!.anilistId,
+    episode: ep,
+    lang: session!.lang,
+    server: session!.server,
+    quality: preferredQuality,
+    title: activeTitle,
+    coverImage: loadedMedia?.coverImage.extraLarge || loadedMedia?.coverImage.large || tracked?.coverImage || '',
+    bannerImage: loadedMedia?.bannerImage || tracked?.bannerImage || '',
+    totalEpisodes,
+  });
+
   const hasNextEpisode = Boolean(session && (totalEpisodes === 0 || session.episode < totalEpisodes));
   hasNextEpisodeRef.current = hasNextEpisode;
   const maxAiredEpisode = loadedMedia?.nextAiringEpisode
@@ -870,17 +889,7 @@ export function TheaterView({
     setLocalDlError(null);
     setBatchNotice(null);
     try {
-      await startOfflineEpisodeDownload({
-        anilistId: session.anilistId,
-        episode: session.episode,
-        lang: session.lang,
-        server: session.server,
-        quality: preferredQuality,
-        title: activeTitle,
-        coverImage: loadedMedia?.coverImage.extraLarge || loadedMedia?.coverImage.large || tracked?.coverImage || '',
-        bannerImage: loadedMedia?.bannerImage || tracked?.bannerImage || '',
-        totalEpisodes,
-      });
+      await startOfflineEpisodeDownload(buildOfflinePayload(session.episode));
     } catch (err) {
       if (!(err instanceof DOMException && err.name === 'AbortError')) {
         setLocalDlError(err instanceof Error ? err.message : 'Download failed. Please try again.');
@@ -896,20 +905,7 @@ export function TheaterView({
     setLocalDlError(null);
     const startEp = session.episode;
     const upperBound = totalEpisodes > 0 ? Math.min(totalEpisodes, startEp + count - 1) : startEp + count - 1;
-    const batchItems = [];
-    for (let ep = startEp; ep <= upperBound; ep += 1) {
-      batchItems.push({
-        anilistId: session.anilistId,
-        episode: ep,
-        lang: session.lang,
-        server: session.server,
-        quality: preferredQuality,
-        title: activeTitle,
-        coverImage: loadedMedia?.coverImage.extraLarge || loadedMedia?.coverImage.large || tracked?.coverImage || '',
-        bannerImage: loadedMedia?.bannerImage || tracked?.bannerImage || '',
-        totalEpisodes,
-      });
-    }
+    const batchItems = Array.from({ length: upperBound - startEp + 1 }, (_, i) => buildOfflinePayload(startEp + i));
     const added = await enqueueBatchOfflineDownloads(batchItems);
     setBatchNotice(
       added > 0
@@ -927,24 +923,24 @@ export function TheaterView({
     }
     const dur = Number.isFinite(vid.duration) ? Math.max(0, Math.floor(vid.duration)) : 0;
 
+    const targetSec = appearance.upNextCountdownSec;
     if (
       session.autoplay &&
       hasNextEpisode &&
       upNextCancelledForEp !== session.episode &&
       dur > 60 &&
       dur - rawSec > 0 &&
-      dur - rawSec <= 10
+      dur - rawSec <= Math.max(10, targetSec)
     ) {
-      const remaining = Math.max(1, Math.min(10, Math.ceil(dur - rawSec)));
+      const windowLimit = targetSec <= 0 ? 10 : Math.min(10, targetSec);
+      const remaining = Math.max(1, Math.min(windowLimit, Math.ceil(dur - rawSec)));
       setUpNextSeconds((prev) => (prev === null ? remaining : Math.min(prev, remaining)));
     } else if (dur > 60 && dur - rawSec > 12 && upNextSeconds !== null) {
       setUpNextSeconds(null);
     }
 
     if (dur > 60 && rawSec >= dur - 10) {
-      livePlaybackRef.current = null;
-      setAutoSavedSeconds(0);
-      void onSaveProgressRef.current?.(session.anilistId, session.episode, 0, dur, true);
+      clearLivePlayback(session.anilistId, session.episode, dur);
       return;
     }
     if (rawSec >= 5) {
@@ -960,9 +956,7 @@ export function TheaterView({
         void onSaveProgressRef.current?.(session.anilistId, session.episode, rawSec, dur, flushNow);
       }
     } else if (flushNow) {
-      livePlaybackRef.current = null;
-      setAutoSavedSeconds(0);
-      void onSaveProgressRef.current?.(session.anilistId, session.episode, 0, dur, true);
+      clearLivePlayback(session.anilistId, session.episode, dur);
     }
   };
 
@@ -1055,15 +1049,18 @@ export function TheaterView({
   );
 
   const handleVideoEnded = () => {
-    livePlaybackRef.current = null;
-    setAutoSavedSeconds(0);
     const dur =
       videoRef.current && Number.isFinite(videoRef.current.duration)
         ? Math.floor(videoRef.current.duration)
         : 0;
-    void onSaveProgressRef.current?.(session.anilistId, session.episode, 0, dur, true);
+    clearLivePlayback(session.anilistId, session.episode, dur);
     if (session.autoplay && hasNextEpisode && upNextCancelledForEp !== session.episode) {
-      setUpNextSeconds((prev) => (prev !== null && prev > 0 && prev <= 5 ? prev : 5));
+      const targetSec = appearance.upNextCountdownSec;
+      if (targetSec <= 0) {
+        void handleMarkWatchedAndNext();
+      } else {
+        setUpNextSeconds((prev) => (prev !== null && prev > 0 && prev <= targetSec ? prev : targetSec));
+      }
     }
   };
 
@@ -1177,6 +1174,24 @@ export function TheaterView({
                 </button>
               )}
             </div>
+          )}
+
+          {(usingOfflinePlayer || usingDirectPlayer) && (
+            <select
+              value={appearance.playbackRate}
+              onChange={(e) =>
+                updateAppearance({ playbackRate: Number(e.target.value) as PlaybackSpeedOption })
+              }
+              aria-label="Playback speed"
+              title="Video playback speed"
+              className={`px-2 py-1.5 text-xs font-bold tabular-nums ${INPUT_CLS}`}
+            >
+              {[0.75, 1, 1.25, 1.5, 2].map((rate) => (
+                <option key={rate} value={rate}>
+                  {rate}x
+                </option>
+              ))}
+            </select>
           )}
 
           {!usingOfflinePlayer && isOnline && (
@@ -1296,6 +1311,9 @@ export function TheaterView({
                     playsInline
                     autoPlay={session.autoplay}
                     onLoadedMetadata={() => {
+                      if (videoRef.current) {
+                        videoRef.current.playbackRate = playbackRateRef.current;
+                      }
                       if (!didInitialSeekRef.current && (session.startSeconds || 0) >= 5 && videoRef.current) {
                         didInitialSeekRef.current = true;
                         videoRef.current.currentTime = Math.floor(session.startSeconds);
@@ -1377,6 +1395,11 @@ export function TheaterView({
                     key={`${streamIdentity}:${directStream.provider}`}
                     controls
                     playsInline
+                    onLoadedMetadata={() => {
+                      if (videoRef.current) {
+                        videoRef.current.playbackRate = playbackRateRef.current;
+                      }
+                    }}
                     onTimeUpdate={() => handleVideoTimeUpdate(false)}
                     onPause={() => handleVideoTimeUpdate(true)}
                     onSeeked={() => handleVideoTimeUpdate(true)}
@@ -1590,24 +1613,19 @@ export function TheaterView({
 
             {isOnline && remainingCount > 1 && (
               <div className="inline-flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => void handleBatchDownload(3)}
-                  title="Queue current and next 2 episodes for offline download"
-                  className={`px-2 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
-                >
-                  + Next 3
-                </button>
-                {remainingCount >= 5 && (
-                  <button
-                    type="button"
-                    onClick={() => void handleBatchDownload(5)}
-                    title="Queue current and next 4 episodes for offline download"
-                    className={`px-2 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
-                  >
-                    + Next 5
-                  </button>
-                )}
+                {[3, 5]
+                  .filter((count) => count === 3 || remainingCount >= 5)
+                  .map((count) => (
+                    <button
+                      key={count}
+                      type="button"
+                      onClick={() => void handleBatchDownload(count)}
+                      title={`Queue current and next ${count - 1} episodes for offline download`}
+                      className={`px-2 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                    >
+                      + Next {count}
+                    </button>
+                  ))}
               </div>
             )}
 
@@ -1709,16 +1727,18 @@ export function TheaterView({
       />
 
       {/* Series Info, Franchise Navigator & Notes */}
-      <TheaterSeriesInfo
-        activeTitle={activeTitle}
-        posterUrl={posterUrl}
-        loadedMedia={loadedMedia}
-        tracked={tracked}
-        connectedRelations={connectedRelations}
-        entryMap={entryMap}
-        onOpenRelated={handleOpenRelated}
-        onUpdateEntry={onUpdateEntry}
-      />
+      {appearance.showTheaterSeriesInfo && (
+        <TheaterSeriesInfo
+          activeTitle={activeTitle}
+          posterUrl={posterUrl}
+          loadedMedia={loadedMedia}
+          tracked={tracked}
+          connectedRelations={connectedRelations}
+          entryMap={entryMap}
+          onOpenRelated={handleOpenRelated}
+          onUpdateEntry={onUpdateEntry}
+        />
+      )}
     </div>
   );
 }

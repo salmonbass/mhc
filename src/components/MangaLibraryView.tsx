@@ -1,9 +1,11 @@
-import { memo, useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { BookOpen, LayoutGrid, LayoutList, Plus, RefreshCw, Rows3, SlidersHorizontal, X } from 'lucide-react';
+import { getCatalogGridClass, useAppearanceSettings } from '../lib/appearance';
 import { clampChapterNum, MANGA_STATUS_LABELS } from '../lib/mangaStorage';
 import { BTN_GOLD, BTN_SILVER, INPUT_CLS, PANEL_HEADER } from '../lib/ui';
 import type { MangaEntry, MangaReadStatus } from '../types/manga';
 import { AnimePoster } from './AnimePoster';
+import { LibraryStatsGrid, LibraryStatusTabs } from './shared/LibraryShared';
 
 interface MangaLibraryViewProps {
   entries: MangaEntry[];
@@ -39,6 +41,9 @@ const MangaLibraryRow = memo(function MangaLibraryRow({
   item,
   idx,
   condensed,
+  showAltTitles,
+  showProgressBars,
+  showNotesAndShelves,
   onRead,
   onStepChapter,
   onEdit,
@@ -47,6 +52,9 @@ const MangaLibraryRow = memo(function MangaLibraryRow({
   item: MangaEntry;
   idx: number;
   condensed: boolean;
+  showAltTitles: boolean;
+  showProgressBars: boolean;
+  showNotesAndShelves: boolean;
   onRead: (entry: MangaEntry) => void;
   onStepChapter: (mangaKey: string, nextChapter: number) => Promise<void>;
   onEdit: (entry: MangaEntry) => void;
@@ -106,7 +114,7 @@ const MangaLibraryRow = memo(function MangaLibraryRow({
               >
                 {item.title}
               </button>
-              {item.titleRomaji && item.titleRomaji !== item.title && (
+              {showAltTitles && item.titleRomaji && item.titleRomaji !== item.title && (
                 <span className="text-[11px] text-[#5D738A] dark:text-[#829BB5] truncate max-w-xs hidden sm:inline">
                   {item.titleRomaji}
                 </span>
@@ -138,7 +146,7 @@ const MangaLibraryRow = memo(function MangaLibraryRow({
                 </>
               )}
             </div>
-            {(item.notes || (item.collections && item.collections.length > 0)) && (
+            {showNotesAndShelves && (item.notes || (item.collections && item.collections.length > 0)) && (
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
                 {item.collections?.map((col) => (
                   <button
@@ -158,7 +166,7 @@ const MangaLibraryRow = memo(function MangaLibraryRow({
       </div>
 
       <div className={`flex flex-wrap sm:flex-nowrap items-center justify-end ${condensed ? 'gap-2 ml-auto' : 'gap-2.5'} shrink-0`}>
-        {!condensed && (
+        {!condensed && showProgressBars && (
           <div className="w-20 hidden xl:block bg-white dark:bg-[#090E14] border border-[#9FB4C9] dark:border-[#34506E] h-2.5 p-[1px] shrink-0">
             <div
               className="h-full bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[#F6A623]"
@@ -227,12 +235,22 @@ export function MangaLibraryView({
   onGoBrowse,
   onGoRepos,
 }: MangaLibraryViewProps) {
+  const { settings: appearance, updateSettings } = useAppearanceSettings();
   const [statusFilter, setStatusFilter] = useState<FilterTab>('all');
   const [genreFilter, setGenreFilter] = useState('ALL');
   const [collectionFilter, setCollectionFilter] = useState('ALL');
-  const [sortBy, setSortBy] = useState<SortOption>('updated');
-  const [layout, setLayout] = useState<ListLayout>('standard');
+  const [sortBy, setSortBy] = useState<SortOption>(() => appearance.defaultListSort);
+  const [layout, setLayout] = useState<ListLayout>(() => appearance.defaultMangaLayout);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+
+  useEffect(() => {
+    setLayout(appearance.defaultMangaLayout);
+  }, [appearance.defaultMangaLayout]);
+
+  const handleSelectLayout = (next: ListLayout) => {
+    setLayout(next);
+    updateSettings({ defaultMangaLayout: next });
+  };
 
   const handleSelectCollection = useCallback((col: string) => setCollectionFilter(col), []);
 
@@ -313,6 +331,7 @@ export function MangaLibraryView({
   return (
     <div className="space-y-4">
       <div className="flex flex-col lg:flex-row lg:items-start gap-4">
+        {appearance.showLibrarySidebar && (
         <aside className="hidden lg:block w-56 shrink-0 border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#121C2A] sticky top-4">
           <div className={`${PANEL_HEADER} px-3 py-2 flex items-center justify-between gap-2`}>
             <h2 className="text-xs font-bold">Manga Shelves</h2>
@@ -402,51 +421,33 @@ export function MangaLibraryView({
             </div>
           </div>
         </aside>
+        )}
 
         <div className="flex-1 min-w-0 space-y-3">
-          <div className="flex items-center justify-between border-b border-[#C5D5E5] dark:border-[#2A425C] pb-2">
-            <h1 className="text-[20px] font-bold tracking-tight text-[#527EA8] dark:text-[#7CC4FA]">
-              {greeting}
-              {userName ? `, ${userName}` : ''}
-            </h1>
-            <span className="text-xs font-medium text-[#4D6C8C] dark:text-[#93ADC7]">{todayStr}</span>
-          </div>
+          {appearance.showGreeting && (
+            <div className="flex items-center justify-between border-b border-[#C5D5E5] dark:border-[#2A425C] pb-2">
+              <h1 className="text-[20px] font-bold tracking-tight text-[#527EA8] dark:text-[#7CC4FA]">
+                {greeting}
+                {userName ? `, ${userName}` : ''}
+              </h1>
+              <span className="text-xs font-medium text-[#4D6C8C] dark:text-[#93ADC7]">{todayStr}</span>
+            </div>
+          )}
 
-          <section className="grid grid-cols-2 sm:grid-cols-4 bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9EB6CE] dark:border-[#2E4866] divide-y sm:divide-y-0 sm:divide-x divide-[#BBD0E4] dark:divide-[#2A425C]">
-            {[
-              { label: 'Currently reading', val: stats.reading, accent: false },
-              { label: 'Chapters read', val: stats.totalChaptersRead, accent: false },
-              { label: 'Completed series', val: stats.completed, accent: false },
-              { label: 'Mean personal score', val: stats.meanScore, accent: true },
-            ].map((s) => (
-              <div key={s.label} className="px-4 py-2.5">
-                <p className="text-[11px] font-bold text-[#4D6C8C] dark:text-[#93ADC7]">{s.label}</p>
-                <p className={`mt-0.5 text-2xl font-bold tabular-nums ${s.accent ? 'text-[#B45309] dark:text-amber-400' : 'text-[#1E4770] dark:text-[#E6EEF6]'}`}>
-                  {s.val}
-                </p>
-              </div>
-            ))}
-          </section>
+          {appearance.showStatsGrid && (
+            <LibraryStatsGrid
+              items={[
+                { label: 'Currently reading', val: stats.reading },
+                { label: 'Chapters read', val: stats.totalChaptersRead },
+                { label: 'Completed series', val: stats.completed },
+                { label: 'Mean personal score', val: stats.meanScore, accent: true },
+              ]}
+            />
+          )}
 
           <div>
             <div>
-              <div className="flex items-end gap-1 overflow-x-auto">
-                {FILTER_TABS.map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setStatusFilter(tab.id)}
-                    aria-pressed={statusFilter === tab.id}
-                    className={`px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 rounded-t-xs border border-b-0 transition-colors ${
-                      statusFilter === tab.id
-                        ? 'bg-[#FFE27D] text-[#2F1D00] border-[#B5720C]'
-                        : 'bg-[#EEF4FA] dark:bg-[#131E2C] text-[#1E4770] dark:text-[#93ADC7] border-[#9AB0C6] dark:border-[#2E4866] hover:bg-white dark:hover:bg-[#19283B]'
-                    }`}
-                  >
-                    {tab.label} ({counts[tab.id]})
-                  </button>
-                ))}
-              </div>
+              <LibraryStatusTabs tabs={FILTER_TABS} counts={counts} activeTab={statusFilter} onSelect={setStatusFilter} />
             </div>
 
             <section className="border border-[#9AB0C6] dark:border-[#2E4866] bg-white dark:bg-[#0F1722]">
@@ -507,7 +508,7 @@ export function MangaLibraryView({
                   <button
                     key={id}
                     type="button"
-                    onClick={() => setLayout(id)}
+                    onClick={() => handleSelectLayout(id)}
                     aria-label={`${label} view`}
                     title={`${label} view`}
                     className={`p-1.5 transition-colors ${
@@ -583,7 +584,7 @@ export function MangaLibraryView({
               </div>
             </div>
           ) : layout === 'boxes' ? (
-            <div className="p-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3.5">
+            <div className={`p-4 ${getCatalogGridClass(appearance.gridDensity, 'boxes')}`}>
               {filteredEntries.map((item) => (
                 <div
                   key={item.mangaKey}
@@ -609,13 +610,20 @@ export function MangaLibraryView({
                   </button>
                   <div className="p-2 flex items-center justify-between gap-1.5 border-t border-[#D7E1EC] dark:border-[#213347]">
                     <span className="text-[11px] text-[#4C5F73] dark:text-[#93ADC7] truncate">{item.sourceId}</span>
-                    <button
-                      type="button"
-                      onClick={() => onEdit(item)}
-                      className={`px-2 py-0.5 text-[11px] font-bold shrink-0 ${BTN_SILVER}`}
-                    >
-                      Edit
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {appearance.showScoreBadges && item.rating > 0 && (
+                        <span className="text-[11px] font-bold text-[#B45309] dark:text-amber-400 tabular-nums">
+                          {item.rating}/10
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onEdit(item)}
+                        className={`px-2 py-0.5 text-[11px] font-bold shrink-0 ${BTN_SILVER}`}
+                      >
+                        Edit
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))}
@@ -628,6 +636,9 @@ export function MangaLibraryView({
                   item={item}
                   idx={idx}
                   condensed={layout === 'condensed'}
+                  showAltTitles={appearance.showAltTitles}
+                  showProgressBars={appearance.showProgressBars}
+                  showNotesAndShelves={appearance.showNotesAndShelves}
                   onRead={onReadEntry}
                   onStepChapter={onStepChapter}
                   onEdit={onEdit}

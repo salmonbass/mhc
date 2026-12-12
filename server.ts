@@ -85,6 +85,10 @@ interface AniListResolvedMedia {
   format: string | null;
   status: string | null;
   episodes: number | null;
+  duration?: number | null;
+  season?: string | null;
+  seasonYear?: number | null;
+  averageScore?: number | null;
   genres: string[];
   nextAiringEpisode: { episode: number; airingAt: number } | null;
 }
@@ -272,6 +276,7 @@ async function dedupeInFlight<T>(key: string, fn: () => Promise<T>): Promise<T> 
 
 const malAniListCache = createTtlCache<AniListResolvedMedia>(1500);
 const malMangaAniListCache = createTtlCache<AniListResolvedManga>(1500);
+const malSuggestionsCache = createTtlCache<{ items: unknown[] }>(100);
 const aniembedCheckCache = createTtlCache<Record<string, unknown>>(250);
 const aniembedReleasesCache = createTtlCache<Record<string, unknown>>(30);
 const malRedirectCheckCache = createTtlCache<boolean | null>(20);
@@ -565,19 +570,59 @@ function parseSvelteKitNodeData(json: DevaluePayload, nodeIndex: number): Record
   return resolved && typeof resolved === 'object' && !Array.isArray(resolved) ? (resolved as Record<string, unknown>) : null;
 }
 
-const MAL_CODE_TO_STATUS: Record<number, string> = {
-  1: 'watching',
-  2: 'completed',
-  3: 'on_hold',
-  4: 'dropped',
-  6: 'plan_to_watch',
-};
+async function resolveViaAniListBatch<T extends { idMal: number | null }>(
+  malIds: number[],
+  mediaType: 'ANIME' | 'MANGA',
+  selectionFields: string,
+  cache: ReturnType<typeof createTtlCache<T>>,
+  errorLabel: string
+): Promise<Map<number, T>> {
+  const map = new Map<number, T>();
+  const missing: number[] = [];
+  for (const malId of new Set(malIds.filter((id) => Number.isInteger(id) && id > 0))) {
+    const cached = cache.get(String(malId));
+    if (cached) map.set(malId, cached);
+    else missing.push(malId);
+  }
+  if (missing.length === 0) return map;
 
-function mapMalStringStatus(status: string | undefined): string {
-  return status === 'watching' || status === 'completed' || status === 'on_hold' || status === 'dropped' || status === 'plan_to_watch'
-    ? status
-    : 'plan_to_watch';
+  const query = `query($ids:[Int]){Page(page:1,perPage:50){media(idMal_in:$ids,type:${mediaType}){${selectionFields}}}}`;
+  const postBatch = (chunk: number[]) =>
+    fetch('https://graphql.anilist.co', {
+      method: 'POST',
+      signal: AbortSignal.timeout(8000),
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ query, variables: { ids: chunk } }),
+    });
+
+  for (let i = 0; i < missing.length; i += 50) {
+    const chunk = missing.slice(i, i + 50);
+    let res = await postBatch(chunk);
+    if (res.status === 429) {
+      await new Promise((r) => setTimeout(r, Math.min(5, Math.max(1, Number(res.headers.get('retry-after') || 2))) * 1000));
+      res = await postBatch(chunk);
+    }
+    if (!res.ok) throw new Error(`${errorLabel} (${res.status})`);
+    const json = (await res.json()) as { data?: { Page?: { media?: T[] } } };
+    for (const m of json?.data?.Page?.media || []) {
+      if (typeof m.idMal === 'number') {
+        map.set(m.idMal, m);
+        cache.set(String(m.idMal), m, 30 * 60 * 1000);
+      }
+    }
+    if (i + 50 < missing.length) await new Promise((r) => setTimeout(r, 250));
+  }
+  return map;
 }
+
+const MAL_CODE_TO_STATUS: Record<number, string> = { 1: 'watching', 2: 'completed', 3: 'on_hold', 4: 'dropped', 6: 'plan_to_watch' };
+const MAL_MANGA_CODE_TO_STATUS: Record<number, string> = { 1: 'reading', 2: 'completed', 3: 'on_hold', 4: 'dropped', 6: 'plan_to_read' };
+
+const mapMalStringStatus = (s: string | undefined) =>
+  s === 'watching' || s === 'completed' || s === 'on_hold' || s === 'dropped' || s === 'plan_to_watch' ? s : 'plan_to_watch';
+
+const mapMalMangaStringStatus = (s: string | undefined) =>
+  s === 'reading' || s === 'completed' || s === 'on_hold' || s === 'dropped' || s === 'plan_to_read' ? s : 'plan_to_read';
 
 function mapResolvedEntry(opts: {
   al: AniListResolvedMedia;
@@ -617,66 +662,21 @@ function mapResolvedEntry(opts: {
   };
 }
 
-async function resolveMalIdsViaAniList(malIds: number[]): Promise<Map<number, AniListResolvedMedia>> {
-  const map = new Map<number, AniListResolvedMedia>();
-  const missing: number[] = [];
-  for (const malId of new Set(malIds.filter((id) => Number.isInteger(id) && id > 0))) {
-    const cached = malAniListCache.get(String(malId));
-    if (cached) map.set(malId, cached);
-    else missing.push(malId);
-  }
-  if (missing.length === 0) return map;
-
-  const query = `query($ids:[Int]){Page(page:1,perPage:50){media(idMal_in:$ids,type:ANIME){id idMal isAdult title{romaji english native}coverImage{extraLarge large medium}bannerImage format status episodes genres nextAiringEpisode{episode airingAt}}}}`;
-  const postBatch = (chunk: number[]) =>
-    fetch('https://graphql.anilist.co', {
-      method: 'POST',
-      signal: AbortSignal.timeout(8000),
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ query, variables: { ids: chunk } }),
-    });
-
-  for (let i = 0; i < missing.length; i += 50) {
-    const chunk = missing.slice(i, i + 50);
-    let res = await postBatch(chunk);
-    if (res.status === 429) {
-      await new Promise((r) => setTimeout(r, Math.min(5, Math.max(1, Number(res.headers.get('retry-after') || 2))) * 1000));
-      res = await postBatch(chunk);
-    }
-    if (!res.ok) throw new Error(`AniList batch mapping failed (${res.status})`);
-    const json = (await res.json()) as { data?: { Page?: { media?: AniListResolvedMedia[] } } };
-    for (const m of json?.data?.Page?.media || []) {
-      if (typeof m.idMal === 'number') {
-        map.set(m.idMal, m);
-        malAniListCache.set(String(m.idMal), m, 30 * 60 * 1000);
-      }
-    }
-    if (i + 50 < missing.length) await new Promise((r) => setTimeout(r, 250));
-  }
-  return map;
-}
-
-const MAL_MANGA_CODE_TO_STATUS: Record<number, string> = {
-  1: 'reading',
-  2: 'completed',
-  3: 'on_hold',
-  4: 'dropped',
-  6: 'plan_to_read',
-};
-
-function mapMalMangaStringStatus(status: string | undefined): string {
-  return status === 'reading' || status === 'completed' || status === 'on_hold' || status === 'dropped' || status === 'plan_to_read'
-    ? status
-    : 'plan_to_read';
-}
+const resolveMalIdsViaAniList = (malIds: number[]) =>
+  resolveViaAniListBatch(
+    malIds,
+    'ANIME',
+    'id idMal isAdult title{romaji english native}coverImage{extraLarge large medium}bannerImage format status episodes duration season seasonYear averageScore genres nextAiringEpisode{episode airingAt}',
+    malAniListCache,
+    'AniList batch mapping failed'
+  );
 
 function resolveMalMangaFormatLabel(al: AniListResolvedManga | undefined, fallbackMediaType?: string): string {
   if (al?.countryOfOrigin === 'KR') return 'MANHWA';
   if (al?.countryOfOrigin === 'CN') return 'MANHUA';
   if (al?.format === 'ONE_SHOT') return 'ONE-SHOT';
   if (al?.format === 'NOVEL') return 'LIGHT NOVEL';
-  if (fallbackMediaType) return fallbackMediaType.toUpperCase();
-  return 'MANGA';
+  return fallbackMediaType ? fallbackMediaType.toUpperCase() : 'MANGA';
 }
 
 function mapResolvedMangaEntry(opts: {
@@ -694,7 +694,6 @@ function mapResolvedMangaEntry(opts: {
   const { al } = opts;
   const totalChapters = Math.max(0, Math.min(10000, Number(al?.chapters ?? opts.totalChaptersFallback ?? 0)));
   const rawChapter = Math.max(0, Math.min(10000, Number(opts.currentChapter || 0)));
-  const currentChapter = opts.readStatus === 'completed' && totalChapters > 0 ? totalChapters : rawChapter;
   const anilistId = al?.id || 0;
   return {
     mangaKey: anilistId > 0 ? `al_${anilistId}` : `mal_${opts.malId}`,
@@ -705,17 +704,12 @@ function mapResolvedMangaEntry(opts: {
     sourceUrl: '',
     title: al?.title.english || al?.title.romaji || opts.fallbackTitle || `Manga #${opts.malId}`,
     titleRomaji: al?.title.romaji || opts.fallbackTitle || '',
-    coverImage:
-      al?.coverImage.extraLarge ||
-      al?.coverImage.large ||
-      al?.coverImage.medium ||
-      opts.fallbackCover ||
-      '',
+    coverImage: al?.coverImage.extraLarge || al?.coverImage.large || al?.coverImage.medium || opts.fallbackCover || '',
     bannerImage: al?.bannerImage || '',
     format: resolveMalMangaFormatLabel(al, opts.fallbackFormat),
     releaseStatus: al?.status || 'FINISHED',
     readStatus: opts.readStatus,
-    currentChapter,
+    currentChapter: opts.readStatus === 'completed' && totalChapters > 0 ? totalChapters : rawChapter,
     totalChapters,
     rating: Math.max(0, Math.min(10, Math.floor(Number(opts.rating || 0)))),
     notes: String(opts.notes || '').slice(0, 1000),
@@ -723,44 +717,14 @@ function mapResolvedMangaEntry(opts: {
   };
 }
 
-async function resolveMalMangaIdsViaAniList(malIds: number[]): Promise<Map<number, AniListResolvedManga>> {
-  const map = new Map<number, AniListResolvedManga>();
-  const missing: number[] = [];
-  for (const malId of new Set(malIds.filter((id) => Number.isInteger(id) && id > 0))) {
-    const cached = malMangaAniListCache.get(String(malId));
-    if (cached) map.set(malId, cached);
-    else missing.push(malId);
-  }
-  if (missing.length === 0) return map;
-
-  const query = `query($ids:[Int]){Page(page:1,perPage:50){media(idMal_in:$ids,type:MANGA){id idMal isAdult title{romaji english native}coverImage{extraLarge large medium}bannerImage format status chapters countryOfOrigin genres}}}`;
-  const postBatch = (chunk: number[]) =>
-    fetch('https://graphql.anilist.co', {
-      method: 'POST',
-      signal: AbortSignal.timeout(8000),
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ query, variables: { ids: chunk } }),
-    });
-
-  for (let i = 0; i < missing.length; i += 50) {
-    const chunk = missing.slice(i, i + 50);
-    let res = await postBatch(chunk);
-    if (res.status === 429) {
-      await new Promise((r) => setTimeout(r, Math.min(5, Math.max(1, Number(res.headers.get('retry-after') || 2))) * 1000));
-      res = await postBatch(chunk);
-    }
-    if (!res.ok) throw new Error(`AniList manga batch mapping failed (${res.status})`);
-    const json = (await res.json()) as { data?: { Page?: { media?: AniListResolvedManga[] } } };
-    for (const m of json?.data?.Page?.media || []) {
-      if (typeof m.idMal === 'number') {
-        map.set(m.idMal, m);
-        malMangaAniListCache.set(String(m.idMal), m, 30 * 60 * 1000);
-      }
-    }
-    if (i + 50 < missing.length) await new Promise((r) => setTimeout(r, 250));
-  }
-  return map;
-}
+const resolveMalMangaIdsViaAniList = (malIds: number[]) =>
+  resolveViaAniListBatch(
+    malIds,
+    'MANGA',
+    'id idMal isAdult title{romaji english native}coverImage{extraLarge large medium}bannerImage format status chapters countryOfOrigin genres',
+    malMangaAniListCache,
+    'AniList manga batch mapping failed'
+  );
 
 function renderOAuthCallbackHtml(
   payload: { type: 'MAL_OAUTH_SUCCESS' | 'MAL_OAUTH_ERROR'; username?: string; sessionToken?: string; error?: string },
@@ -1063,31 +1027,46 @@ app.post('/api/mal/oauth/disconnect', (req, res) => {
   res.json({ disconnected: true });
 });
 
+async function fetchMalUserListPages<T>(
+  req: express.Request,
+  res: express.Response,
+  initialUrl: string,
+  apiLabel: string
+): Promise<{ rawItems: T[]; tokenState?: { session: MalTokenSession; refreshedToken?: string } } | null> {
+  const rawItems: T[] = [];
+  let nextUrl: string | null = initialUrl;
+  let tokenState: { session: MalTokenSession; refreshedToken?: string } | undefined;
+
+  for (let page = 0; page < 6 && nextUrl; page += 1) {
+    const fetched = await malApiFetch(req, res, nextUrl, {}, tokenState);
+    if (!fetched) return null;
+    tokenState = fetched.state;
+    if (!fetched.response.ok) {
+      const errBody = await fetched.response.text().catch(() => '');
+      res.status(502).json({
+        error: `${apiLabel} responded with ${fetched.response.status}${errBody ? `: ${errBody.slice(0, 120)}` : '.'}`,
+      });
+      return null;
+    }
+    const json = (await fetched.response.json()) as { data?: T[]; paging?: { next?: string } };
+    if (Array.isArray(json.data)) rawItems.push(...json.data);
+    nextUrl = json.paging?.next || null;
+  }
+  return { rawItems, tokenState };
+}
+
 app.get('/api/mal/me/list', async (req, res) => {
   try {
-    const rawItems: MalApiListNode[] = [];
-    let nextUrl: string | null =
-      'https://api.myanimelist.net/v2/users/@me/animelist?fields=list_status{status,score,num_episodes_watched,updated_at,comments},num_episodes,media_type,status,genres&limit=500&nsfw=true';
-    let tokenState: { session: MalTokenSession; refreshedToken?: string } | undefined;
+    const paged = await fetchMalUserListPages<MalApiListNode>(
+      req,
+      res,
+      'https://api.myanimelist.net/v2/users/@me/animelist?fields=list_status{status,score,num_episodes_watched,updated_at,comments},num_episodes,media_type,status,genres&limit=500&nsfw=true',
+      'MyAnimeList API'
+    );
+    if (!paged) return;
 
-    for (let page = 0; page < 6 && nextUrl; page += 1) {
-      const fetched = await malApiFetch(req, res, nextUrl, {}, tokenState);
-      if (!fetched) return;
-      tokenState = fetched.state;
-      if (!fetched.response.ok) {
-        const errBody = await fetched.response.text().catch(() => '');
-        res.status(502).json({
-          error: `MyAnimeList API responded with ${fetched.response.status}${errBody ? `: ${errBody.slice(0, 120)}` : '.'}`,
-        });
-        return;
-      }
-      const json = (await fetched.response.json()) as { data?: MalApiListNode[]; paging?: { next?: string } };
-      if (Array.isArray(json.data)) rawItems.push(...json.data);
-      nextUrl = json.paging?.next || null;
-    }
-
-    const anilistMap = await resolveMalIdsViaAniList(rawItems.map((item) => item.node.id));
-    const entries = rawItems
+    const anilistMap = await resolveMalIdsViaAniList(paged.rawItems.map((item) => item.node.id));
+    const entries = paged.rawItems
       .map((item) => {
         const al = anilistMap.get(item.node.id);
         if (!al || al.isAdult) return null;
@@ -1109,10 +1088,10 @@ app.get('/api/mal/me/list', async (req, res) => {
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
     res.json({
-      username: tokenState?.session.username || '',
-      totalMalCount: rawItems.length,
+      username: paged.tokenState?.session.username || '',
+      totalMalCount: paged.rawItems.length,
       matchedCount: entries.length,
-      refreshedToken: tokenState?.refreshedToken,
+      refreshedToken: paged.tokenState?.refreshedToken,
       entries,
     });
   } catch (err) {
@@ -1120,26 +1099,136 @@ app.get('/api/mal/me/list', async (req, res) => {
   }
 });
 
-app.put('/api/mal/status', async (req, res) => {
-  if (!verifySameOriginMutation(req)) {
-    res.status(403).json({ error: 'Forbidden origin.' });
-    return;
+app.get('/api/mal/me/suggestions', async (req, res) => {
+  try {
+    const fresh = req.query.fresh === '1';
+    const session = extractMalSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Not authenticated with MyAnimeList.' });
+      return;
+    }
+
+    const cacheKey = session.username ? `u:${session.username.toLowerCase()}` : '';
+    if (!fresh && cacheKey) {
+      const cached = malSuggestionsCache.get(cacheKey);
+      if (cached) {
+        res.json({ username: session.username, items: cached.items });
+        return;
+      }
+    }
+
+    const fetched = await malApiFetch(
+      req,
+      res,
+      'https://api.myanimelist.net/v2/anime/suggestions?limit=50&fields=id,title,mean,num_episodes,media_type,genres,status&nsfw=false'
+    );
+    if (!fetched) return;
+
+    if (fetched.response.status === 404) {
+      res.json({
+        username: fetched.state.session.username || '',
+        items: [],
+        refreshedToken: fetched.state.refreshedToken,
+      });
+      return;
+    }
+
+    if (!fetched.response.ok) {
+      const errBody = await fetched.response.text().catch(() => '');
+      res.status(502).json({
+        error: `MyAnimeList suggestions responded with ${fetched.response.status}${errBody ? `: ${errBody.slice(0, 120)}` : '.'}`,
+      });
+      return;
+    }
+
+    const json = (await fetched.response.json()) as {
+      data?: Array<{
+        node?: {
+          id?: number;
+          title?: string;
+          mean?: number;
+          num_episodes?: number;
+          media_type?: string;
+        };
+      }>;
+    };
+
+    const rawNodes = (Array.isArray(json.data) ? json.data : [])
+      .map((entry) => entry.node)
+      .filter((node): node is NonNullable<typeof node> & { id: number } => Boolean(node && Number.isInteger(node.id) && Number(node.id) > 0));
+
+    const anilistMap = await resolveMalIdsViaAniList(rawNodes.map((n) => n.id));
+    const seenIds = new Set<number>();
+    const items = rawNodes
+      .map((node) => {
+        const al = anilistMap.get(node.id);
+        if (!al || al.isAdult || seenIds.has(al.id)) return null;
+        seenIds.add(al.id);
+        return {
+          id: al.id,
+          idMal: al.idMal ?? node.id,
+          title: al.title,
+          coverImage: {
+            extraLarge: al.coverImage.extraLarge,
+            large: al.coverImage.large,
+            medium: al.coverImage.medium,
+            color: null,
+          },
+          bannerImage: al.bannerImage,
+          format: al.format || node.media_type?.toUpperCase() || 'TV',
+          status: al.status || 'FINISHED',
+          episodes: al.episodes ?? node.num_episodes ?? null,
+          duration: al.duration ?? null,
+          season: al.season ?? null,
+          seasonYear: al.seasonYear ?? null,
+          averageScore: al.averageScore ?? (typeof node.mean === 'number' ? Math.round(node.mean * 10) : null),
+          genres: al.genres || [],
+          description: null,
+          nextAiringEpisode: al.nextAiringEpisode ? { ...al.nextAiringEpisode, timeUntilAiring: 0 } : null,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    const activeUser = fetched.state.session.username || session.username || '';
+    if (activeUser) {
+      malSuggestionsCache.set(`u:${activeUser.toLowerCase()}`, { items }, 5 * 60 * 1000);
+    }
+
+    res.json({
+      username: activeUser,
+      items,
+      refreshedToken: fetched.state.refreshedToken,
+    });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to fetch MAL suggestions.' });
   }
+});
+
+async function handleMalStatusPut(req: express.Request, res: express.Response, kind: 'anime' | 'manga') {
+  if (!verifySameOriginMutation(req)) return void res.status(403).json({ error: 'Forbidden origin.' });
   const malId = Number(req.body?.malId);
   if (!Number.isInteger(malId) || malId <= 0) {
-    res.status(400).json({ error: 'Valid positive integer malId is required.' });
-    return;
+    return void res.status(400).json({ error: 'Valid positive integer malId is required.' });
   }
 
-  const form = new URLSearchParams({
-    status: mapMalStringStatus(String(req.body?.watchStatus || 'watching')),
-    num_watched_episodes: String(Math.max(0, Math.min(5000, Math.floor(Number(req.body?.currentEpisode || 0))))),
-    score: String(Math.max(0, Math.min(10, Math.floor(Number(req.body?.rating || 0))))),
-  });
+  const form = new URLSearchParams(
+    kind === 'anime'
+      ? {
+          status: mapMalStringStatus(String(req.body?.watchStatus || 'watching')),
+          num_watched_episodes: String(Math.max(0, Math.min(5000, Math.floor(Number(req.body?.currentEpisode || 0))))),
+          score: String(Math.max(0, Math.min(10, Math.floor(Number(req.body?.rating || 0))))),
+        }
+      : {
+          status: mapMalMangaStringStatus(String(req.body?.readStatus || 'reading')),
+          num_chapters_read: String(Math.max(0, Math.min(10000, Math.floor(Number(req.body?.currentChapter || 0))))),
+          score: String(Math.max(0, Math.min(10, Math.floor(Number(req.body?.rating || 0))))),
+        }
+  );
   if (typeof req.body?.notes === 'string') form.set('comments', req.body.notes.slice(0, 1000));
 
+  const label = kind === 'manga' ? 'MyAnimeList manga update' : 'MyAnimeList update';
   try {
-    const fetched = await malApiFetch(req, res, `https://api.myanimelist.net/v2/anime/${malId}/my_list_status`, {
+    const fetched = await malApiFetch(req, res, `https://api.myanimelist.net/v2/${kind}/${malId}/my_list_status`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: form,
@@ -1147,63 +1236,45 @@ app.put('/api/mal/status', async (req, res) => {
     if (!fetched) return;
     if (!fetched.response.ok) {
       const errBody = await fetched.response.text();
-      res.status(502).json({ error: `MyAnimeList update failed (${fetched.response.status}): ${errBody.slice(0, 140)}` });
-      return;
+      return void res.status(502).json({ error: `${label} failed (${fetched.response.status}): ${errBody.slice(0, 140)}` });
     }
     res.json({ ok: true, malId, refreshedToken: fetched.state.refreshedToken, listStatus: await fetched.response.json() });
   } catch (err) {
-    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to push update to MyAnimeList.' });
+    res.status(502).json({ error: err instanceof Error ? err.message : `Failed to push ${kind} update to MyAnimeList.` });
   }
-});
+}
 
-app.delete('/api/mal/status/:malId', async (req, res) => {
-  if (!verifySameOriginMutation(req)) {
-    res.status(403).json({ error: 'Forbidden origin.' });
-    return;
-  }
+async function handleMalStatusDelete(req: express.Request, res: express.Response, kind: 'anime' | 'manga') {
+  if (!verifySameOriginMutation(req)) return void res.status(403).json({ error: 'Forbidden origin.' });
   const malId = Number(req.params.malId);
-  if (!Number.isInteger(malId) || malId <= 0) {
-    res.status(400).json({ error: 'Invalid malId.' });
-    return;
-  }
+  if (!Number.isInteger(malId) || malId <= 0) return void res.status(400).json({ error: 'Invalid malId.' });
   try {
-    const fetched = await malApiFetch(req, res, `https://api.myanimelist.net/v2/anime/${malId}/my_list_status`, { method: 'DELETE' });
+    const fetched = await malApiFetch(req, res, `https://api.myanimelist.net/v2/${kind}/${malId}/my_list_status`, { method: 'DELETE' });
     if (!fetched) return;
     if (!fetched.response.ok && fetched.response.status !== 404) {
-      res.status(502).json({ error: `MyAnimeList delete failed (${fetched.response.status}).` });
-      return;
+      return void res.status(502).json({ error: `MyAnimeList${kind === 'manga' ? ' manga' : ''} delete failed (${fetched.response.status}).` });
     }
     res.json({ ok: true, malId, refreshedToken: fetched.state.refreshedToken });
   } catch (err) {
-    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to delete from MyAnimeList.' });
+    res.status(502).json({ error: err instanceof Error ? err.message : `Failed to delete ${kind} from MyAnimeList.` });
   }
-});
+}
+
+app.put('/api/mal/status', (req, res) => handleMalStatusPut(req, res, 'anime'));
+app.delete('/api/mal/status/:malId', (req, res) => handleMalStatusDelete(req, res, 'anime'));
 
 app.get('/api/mal/me/mangalist', async (req, res) => {
   try {
-    const rawItems: MalApiMangaListNode[] = [];
-    let nextUrl: string | null =
-      'https://api.myanimelist.net/v2/users/@me/mangalist?fields=list_status{status,score,num_chapters_read,updated_at,comments},num_chapters,media_type,status,main_picture&limit=500&nsfw=true';
-    let tokenState: { session: MalTokenSession; refreshedToken?: string } | undefined;
+    const paged = await fetchMalUserListPages<MalApiMangaListNode>(
+      req,
+      res,
+      'https://api.myanimelist.net/v2/users/@me/mangalist?fields=list_status{status,score,num_chapters_read,updated_at,comments},num_chapters,media_type,status,main_picture&limit=500&nsfw=true',
+      'MyAnimeList Manga API'
+    );
+    if (!paged) return;
 
-    for (let page = 0; page < 6 && nextUrl; page += 1) {
-      const fetched = await malApiFetch(req, res, nextUrl, {}, tokenState);
-      if (!fetched) return;
-      tokenState = fetched.state;
-      if (!fetched.response.ok) {
-        const errBody = await fetched.response.text().catch(() => '');
-        res.status(502).json({
-          error: `MyAnimeList Manga API responded with ${fetched.response.status}${errBody ? `: ${errBody.slice(0, 120)}` : '.'}`,
-        });
-        return;
-      }
-      const json = (await fetched.response.json()) as { data?: MalApiMangaListNode[]; paging?: { next?: string } };
-      if (Array.isArray(json.data)) rawItems.push(...json.data);
-      nextUrl = json.paging?.next || null;
-    }
-
-    const anilistMap = await resolveMalMangaIdsViaAniList(rawItems.map((item) => item.node.id));
-    const entries = rawItems
+    const anilistMap = await resolveMalMangaIdsViaAniList(paged.rawItems.map((item) => item.node.id));
+    const entries = paged.rawItems
       .map((item) => {
         const al = anilistMap.get(item.node.id);
         if (al?.isAdult) return null;
@@ -1226,10 +1297,10 @@ app.get('/api/mal/me/mangalist', async (req, res) => {
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
     res.json({
-      username: tokenState?.session.username || '',
-      totalMalCount: rawItems.length,
+      username: paged.tokenState?.session.username || '',
+      totalMalCount: paged.rawItems.length,
       matchedCount: entries.length,
-      refreshedToken: tokenState?.refreshedToken,
+      refreshedToken: paged.tokenState?.refreshedToken,
       entries,
     });
   } catch (err) {
@@ -1237,64 +1308,8 @@ app.get('/api/mal/me/mangalist', async (req, res) => {
   }
 });
 
-app.put('/api/mal/manga/status', async (req, res) => {
-  if (!verifySameOriginMutation(req)) {
-    res.status(403).json({ error: 'Forbidden origin.' });
-    return;
-  }
-  const malId = Number(req.body?.malId);
-  if (!Number.isInteger(malId) || malId <= 0) {
-    res.status(400).json({ error: 'Valid positive integer malId is required.' });
-    return;
-  }
-
-  const form = new URLSearchParams({
-    status: mapMalMangaStringStatus(String(req.body?.readStatus || 'reading')),
-    num_chapters_read: String(Math.max(0, Math.min(10000, Math.floor(Number(req.body?.currentChapter || 0))))),
-    score: String(Math.max(0, Math.min(10, Math.floor(Number(req.body?.rating || 0))))),
-  });
-  if (typeof req.body?.notes === 'string') form.set('comments', req.body.notes.slice(0, 1000));
-
-  try {
-    const fetched = await malApiFetch(req, res, `https://api.myanimelist.net/v2/manga/${malId}/my_list_status`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: form,
-    });
-    if (!fetched) return;
-    if (!fetched.response.ok) {
-      const errBody = await fetched.response.text();
-      res.status(502).json({ error: `MyAnimeList manga update failed (${fetched.response.status}): ${errBody.slice(0, 140)}` });
-      return;
-    }
-    res.json({ ok: true, malId, refreshedToken: fetched.state.refreshedToken, listStatus: await fetched.response.json() });
-  } catch (err) {
-    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to push manga update to MyAnimeList.' });
-  }
-});
-
-app.delete('/api/mal/manga/status/:malId', async (req, res) => {
-  if (!verifySameOriginMutation(req)) {
-    res.status(403).json({ error: 'Forbidden origin.' });
-    return;
-  }
-  const malId = Number(req.params.malId);
-  if (!Number.isInteger(malId) || malId <= 0) {
-    res.status(400).json({ error: 'Invalid malId.' });
-    return;
-  }
-  try {
-    const fetched = await malApiFetch(req, res, `https://api.myanimelist.net/v2/manga/${malId}/my_list_status`, { method: 'DELETE' });
-    if (!fetched) return;
-    if (!fetched.response.ok && fetched.response.status !== 404) {
-      res.status(502).json({ error: `MyAnimeList manga delete failed (${fetched.response.status}).` });
-      return;
-    }
-    res.json({ ok: true, malId, refreshedToken: fetched.state.refreshedToken });
-  } catch (err) {
-    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to delete manga from MyAnimeList.' });
-  }
-});
+app.put('/api/mal/manga/status', (req, res) => handleMalStatusPut(req, res, 'manga'));
+app.delete('/api/mal/manga/status/:malId', (req, res) => handleMalStatusDelete(req, res, 'manga'));
 
 // --- AniEmbed.se, Offline Stream Proxy & Public MAL Routes ---
 
@@ -1712,35 +1727,61 @@ app.get('/api/stream/sources', async (req, res) => {
   }
 });
 
-app.get('/api/stream/playlist.m3u8', async (req, res) => {
-  const token = String(req.query.token || '').trim();
+function verifySealedAsset(
+  rawToken: unknown,
+  res: express.Response,
+  msgs: { invalid: string; expired: string; blocked: string; combinedExpired?: boolean }
+): { safeUrl: string; headers: Record<string, string> } | null {
+  const token = String(rawToken || '').trim();
   const payload = token ? unsealObject<SealedStreamAsset>(token) : null;
   if (!payload || typeof payload.u !== 'string' || typeof payload.exp !== 'number') {
-    res.status(403).json({ error: 'Invalid playlist token.' });
-    return;
+    res.status(403).json({ error: msgs.invalid });
+    return null;
   }
   if (Date.now() > payload.exp) {
-    res.status(410).json({ error: 'Stream session expired. Please reload playback.' });
-    return;
+    res.status(msgs.combinedExpired ? 403 : 410).json({ error: msgs.expired });
+    return null;
   }
   const safeUrl = assertSafeExternalStreamUrl(payload.u);
   if (!safeUrl) {
-    res.status(403).json({ error: 'Blocked playlist host.' });
-    return;
+    res.status(403).json({ error: msgs.blocked });
+    return null;
   }
+  return { safeUrl, headers: sanitizeUpstreamHeaders(payload.h) };
+}
+
+async function fetchSizedBuffer(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs: number,
+  maxBytes: number,
+  limitMsg: string
+): Promise<{ status: number; error?: string; buf?: Buffer; contentType?: string }> {
+  const upstream = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers });
+  if (!upstream.ok) return { status: 502, error: `Upstream returned ${upstream.status}` };
+  const contentLen = Number(upstream.headers.get('content-length') || 0);
+  if (contentLen > maxBytes) return { status: 413, error: limitMsg };
+  const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+  const buf = Buffer.from(await upstream.arrayBuffer());
+  if (buf.length > maxBytes) return { status: 413, error: limitMsg };
+  return { status: 200, buf, contentType };
+}
+
+app.get('/api/stream/playlist.m3u8', async (req, res) => {
+  const asset = verifySealedAsset(req.query.token, res, {
+    invalid: 'Invalid playlist token.',
+    expired: 'Stream session expired. Please reload playback.',
+    blocked: 'Blocked playlist host.',
+  });
+  if (!asset) return;
 
   try {
-    const upstreamHeaders = sanitizeUpstreamHeaders(payload.h);
-    const upstream = await fetch(safeUrl, {
-      signal: AbortSignal.timeout(12000),
-      headers: upstreamHeaders,
-    });
-    if (!upstream.ok) {
-      res.status(502).json({ error: `Upstream playlist returned ${upstream.status}` });
-      return;
-    }
+    const upstream = await fetch(asset.safeUrl, { signal: AbortSignal.timeout(12000), headers: asset.headers });
+    if (!upstream.ok) return void res.status(502).json({ error: `Upstream playlist returned ${upstream.status}` });
     const rawText = (await upstream.text()).slice(0, 2 * 1024 * 1024);
     const exp = Date.now() + 2 * 60 * 60 * 1000;
+    const sealSeg = (u: string) =>
+      `/api/stream/segment?token=${encodeURIComponent(sealObject<SealedStreamAsset>({ u, h: asset.headers, exp }))}`;
 
     const rewritten = rawText
       .split(/\r?\n/)
@@ -1749,19 +1790,15 @@ app.get('/api/stream/playlist.m3u8', async (req, res) => {
         if (!line) return line;
         if (line.startsWith('#')) {
           if ((line.startsWith('#EXT-X-MAP:') || line.startsWith('#EXT-X-KEY:')) && /URI="([^"]+)"/i.test(line)) {
-            return line.replace(/URI="([^"]+)"/i, (fullMatch, uriVal: string) => {
-              const safeTagUri = assertSafeExternalStreamUrl(uriVal, safeUrl);
-              if (!safeTagUri) return fullMatch;
-              const segTok = sealObject<SealedStreamAsset>({ u: safeTagUri, h: upstreamHeaders, exp });
-              return `URI="/api/stream/segment?token=${encodeURIComponent(segTok)}"`;
+            return line.replace(/URI="([^"]+)"/i, (m, uriVal: string) => {
+              const safeTagUri = assertSafeExternalStreamUrl(uriVal, asset.safeUrl);
+              return safeTagUri ? `URI="${sealSeg(safeTagUri)}"` : m;
             });
           }
           return line;
         }
-        const safeSegUrl = assertSafeExternalStreamUrl(line, safeUrl);
-        if (!safeSegUrl) return line;
-        const segTok = sealObject<SealedStreamAsset>({ u: safeSegUrl, h: upstreamHeaders, exp });
-        return `/api/stream/segment?token=${encodeURIComponent(segTok)}`;
+        const safeSegUrl = assertSafeExternalStreamUrl(line, asset.safeUrl);
+        return safeSegUrl ? sealSeg(safeSegUrl) : line;
       })
       .join('\n');
 
@@ -1774,74 +1811,36 @@ app.get('/api/stream/playlist.m3u8', async (req, res) => {
 });
 
 app.get('/api/stream/segment', async (req, res) => {
-  const token = String(req.query.token || '').trim();
-  const payload = token ? unsealObject<SealedStreamAsset>(token) : null;
-  if (!payload || typeof payload.u !== 'string' || typeof payload.exp !== 'number') {
-    res.status(403).json({ error: 'Invalid stream segment token.' });
-    return;
-  }
-  if (Date.now() > payload.exp) {
-    res.status(410).json({ error: 'Download session expired. Please start download again.' });
-    return;
-  }
-  const safeUrl = assertSafeExternalStreamUrl(payload.u);
-  if (!safeUrl) {
-    res.status(403).json({ error: 'Blocked segment host.' });
-    return;
-  }
-
+  const asset = verifySealedAsset(req.query.token, res, {
+    invalid: 'Invalid stream segment token.',
+    expired: 'Download session expired. Please start download again.',
+    blocked: 'Blocked segment host.',
+  });
+  if (!asset) return;
   try {
-    const upstream = await fetch(safeUrl, {
-      signal: AbortSignal.timeout(22000),
-      headers: sanitizeUpstreamHeaders(payload.h),
-    });
-    if (!upstream.ok) {
-      res.status(502).json({ error: `Upstream segment returned ${upstream.status}` });
-      return;
-    }
-    const contentLen = Number(upstream.headers.get('content-length') || 0);
-    if (contentLen > 25 * 1024 * 1024) {
-      res.status(413).json({ error: 'Segment exceeded safety limit.' });
-      return;
-    }
-    const buf = Buffer.from(await upstream.arrayBuffer());
-    if (buf.length > 25 * 1024 * 1024) {
-      res.status(413).json({ error: 'Segment exceeded safety limit.' });
-      return;
-    }
+    const result = await fetchSizedBuffer(asset.safeUrl, asset.headers, 22000, 25 * 1024 * 1024, 'Segment exceeded safety limit.');
+    if (result.status !== 200 || !result.buf) return void res.status(result.status).json({ error: result.error || 'Upstream segment failed.' });
     res.setHeader('Content-Type', 'application/octet-stream');
     res.setHeader('Cache-Control', 'private, max-age=3600');
-    res.send(buf);
+    res.send(result.buf);
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Segment fetch timed out.' });
   }
 });
 
 app.get('/api/stream/subtitle', async (req, res) => {
-  const token = String(req.query.token || '').trim();
-  const payload = token ? unsealObject<SealedStreamAsset>(token) : null;
-  if (!payload || typeof payload.u !== 'string' || typeof payload.exp !== 'number' || Date.now() > payload.exp) {
-    res.status(403).json({ error: 'Invalid or expired subtitle token.' });
-    return;
-  }
-  const safeUrl = assertSafeExternalStreamUrl(payload.u);
-  if (!safeUrl) {
-    res.status(403).json({ error: 'Blocked subtitle host.' });
-    return;
-  }
-
+  const asset = verifySealedAsset(req.query.token, res, {
+    invalid: 'Invalid or expired subtitle token.',
+    expired: 'Invalid or expired subtitle token.',
+    blocked: 'Blocked subtitle host.',
+    combinedExpired: true,
+  });
+  if (!asset) return;
   try {
-    const upstream = await fetch(safeUrl, {
-      signal: AbortSignal.timeout(10000),
-      headers: sanitizeUpstreamHeaders(payload.h),
-    });
-    if (!upstream.ok) {
-      res.status(502).json({ error: `Subtitle fetch failed (${upstream.status})` });
-      return;
-    }
-    const text = (await upstream.text()).slice(0, 2 * 1024 * 1024);
+    const upstream = await fetch(asset.safeUrl, { signal: AbortSignal.timeout(10000), headers: asset.headers });
+    if (!upstream.ok) return void res.status(502).json({ error: `Subtitle fetch failed (${upstream.status})` });
     res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
-    res.send(convertSrtToVtt(text));
+    res.send(convertSrtToVtt((await upstream.text()).slice(0, 2 * 1024 * 1024)));
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Subtitle fetch failed.' });
   }
@@ -1953,42 +1952,53 @@ app.get('/api/aniembed/releases', async (req, res) => {
   }
 });
 
-app.get('/api/mal/list', async (req, res) => {
+async function fetchPublicMalLoad<T>(
+  req: express.Request,
+  res: express.Response,
+  kind: 'animelist' | 'mangalist'
+): Promise<{ username: string; rawItems: T[] } | null> {
   const rawUser = String(req.query.username || '').trim();
-  const matchUrl = rawUser.match(/myanimelist\.net\/(?:animelist|profile)\/([a-zA-Z0-9_-]+)/i);
+  const matchUrl = rawUser.match(/myanimelist\.net\/(?:animelist|mangalist|profile)\/([a-zA-Z0-9_-]+)/i);
   const username = matchUrl ? matchUrl[1] : rawUser;
   if (!/^[a-zA-Z0-9_-]{2,32}$/.test(username)) {
     res.status(400).json({ error: 'Enter a valid MyAnimeList username (2-32 characters).' });
-    return;
+    return null;
   }
 
-  try {
-    const rawItems: MalLoadItem[] = [];
-    for (let offset = 0; offset < 1500; offset += 300) {
-      const malRes = await fetch(`https://myanimelist.net/animelist/${encodeURIComponent(username)}/load.json?status=7&offset=${offset}`, {
-        signal: AbortSignal.timeout(8000),
-        headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; Kiroku/1.0)' },
-      });
-      if (malRes.status === 400 || malRes.status === 403 || malRes.status === 404) {
-        res.status(malRes.status).json({
-          error: malRes.status === 404
+  const rawItems: T[] = [];
+  const label = kind === 'mangalist' ? 'manga list' : 'anime list';
+  for (let offset = 0; offset < 1500; offset += 300) {
+    const malRes = await fetch(`https://myanimelist.net/${kind}/${encodeURIComponent(username)}/load.json?status=7&offset=${offset}`, {
+      signal: AbortSignal.timeout(8000),
+      headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; Kiroku/1.0)' },
+    });
+    if (malRes.status === 400 || malRes.status === 403 || malRes.status === 404) {
+      res.status(malRes.status).json({
+        error:
+          malRes.status === 404
             ? `MyAnimeList user "${username}" was not found.`
-            : `Could not access "${username}"'s list. Make sure your MyAnimeList anime list privacy is set to Public, or use Two-Way OAuth / XML Import.`,
-        });
-        return;
-      }
-      if (!malRes.ok) {
-        res.status(502).json({ error: `MyAnimeList responded with ${malRes.status}.` });
-        return;
-      }
-      const pageData = (await malRes.json()) as MalLoadItem[];
-      if (!Array.isArray(pageData) || pageData.length === 0) break;
-      rawItems.push(...pageData);
-      if (pageData.length < 300) break;
+            : `Could not access "${username}"'s ${label}. Make sure your MyAnimeList ${label} privacy is set to Public, or use Two-Way OAuth / XML Import.`,
+      });
+      return null;
     }
+    if (!malRes.ok) {
+      res.status(502).json({ error: `MyAnimeList responded with ${malRes.status}.` });
+      return null;
+    }
+    const pageData = (await malRes.json()) as T[];
+    if (!Array.isArray(pageData) || pageData.length === 0) break;
+    rawItems.push(...pageData);
+    if (pageData.length < 300) break;
+  }
+  return { username, rawItems };
+}
 
-    const anilistMap = await resolveMalIdsViaAniList(rawItems.map((item) => Number(item.anime_id)));
-    const entries = rawItems
+app.get('/api/mal/list', async (req, res) => {
+  try {
+    const loaded = await fetchPublicMalLoad<MalLoadItem>(req, res, 'animelist');
+    if (!loaded) return;
+    const anilistMap = await resolveMalIdsViaAniList(loaded.rawItems.map((item) => Number(item.anime_id)));
+    const entries = loaded.rawItems
       .map((item) => {
         const malId = Number(item.anime_id);
         const al = anilistMap.get(malId);
@@ -2007,7 +2017,7 @@ app.get('/api/mal/list', async (req, res) => {
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
-    res.json({ username, totalMalCount: rawItems.length, matchedCount: entries.length, entries });
+    res.json({ username: loaded.username, totalMalCount: loaded.rawItems.length, matchedCount: entries.length, entries });
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to fetch MyAnimeList profile.' });
   }
@@ -2046,41 +2056,11 @@ app.post('/api/mal/resolve', async (req, res) => {
 });
 
 app.get('/api/mal/mangalist', async (req, res) => {
-  const rawUser = String(req.query.username || '').trim();
-  const matchUrl = rawUser.match(/myanimelist\.net\/(?:mangalist|profile)\/([a-zA-Z0-9_-]+)/i);
-  const username = matchUrl ? matchUrl[1] : rawUser;
-  if (!/^[a-zA-Z0-9_-]{2,32}$/.test(username)) {
-    res.status(400).json({ error: 'Enter a valid MyAnimeList username (2-32 characters).' });
-    return;
-  }
-
   try {
-    const rawItems: MalMangaLoadItem[] = [];
-    for (let offset = 0; offset < 1500; offset += 300) {
-      const malRes = await fetch(`https://myanimelist.net/mangalist/${encodeURIComponent(username)}/load.json?status=7&offset=${offset}`, {
-        signal: AbortSignal.timeout(8000),
-        headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; MHC/1.0)' },
-      });
-      if (malRes.status === 400 || malRes.status === 403 || malRes.status === 404) {
-        res.status(malRes.status).json({
-          error: malRes.status === 404
-            ? `MyAnimeList user "${username}" was not found.`
-            : `Could not access "${username}"'s manga list. Make sure your MyAnimeList manga list privacy is set to Public, or use Two-Way OAuth / XML Import.`,
-        });
-        return;
-      }
-      if (!malRes.ok) {
-        res.status(502).json({ error: `MyAnimeList responded with ${malRes.status}.` });
-        return;
-      }
-      const pageData = (await malRes.json()) as MalMangaLoadItem[];
-      if (!Array.isArray(pageData) || pageData.length === 0) break;
-      rawItems.push(...pageData);
-      if (pageData.length < 300) break;
-    }
-
-    const anilistMap = await resolveMalMangaIdsViaAniList(rawItems.map((item) => Number(item.manga_id)));
-    const entries = rawItems
+    const loaded = await fetchPublicMalLoad<MalMangaLoadItem>(req, res, 'mangalist');
+    if (!loaded) return;
+    const anilistMap = await resolveMalMangaIdsViaAniList(loaded.rawItems.map((item) => Number(item.manga_id)));
+    const entries = loaded.rawItems
       .map((item) => {
         const malId = Number(item.manga_id);
         if (!Number.isInteger(malId) || malId <= 0) return null;
@@ -2105,7 +2085,7 @@ app.get('/api/mal/mangalist', async (req, res) => {
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
-    res.json({ username, totalMalCount: rawItems.length, matchedCount: entries.length, entries });
+    res.json({ username: loaded.username, totalMalCount: loaded.rawItems.length, matchedCount: entries.length, entries });
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to fetch MyAnimeList manga profile.' });
   }
@@ -2602,52 +2582,31 @@ app.get('/api/manga/repo', async (req, res) => {
 });
 
 app.get('/api/manga/image', async (req, res) => {
-  const token = String(req.query.token || '').trim();
-  const payload = token ? unsealObject<SealedStreamAsset>(token) : null;
-  if (!payload || typeof payload.u !== 'string' || typeof payload.exp !== 'number') {
-    res.status(403).json({ error: 'Invalid manga image token.' });
-    return;
-  }
-  if (Date.now() > payload.exp) {
-    res.status(410).json({ error: 'Manga page session expired. Reload the chapter.' });
-    return;
-  }
-  const safeUrl = assertSafeExternalStreamUrl(payload.u);
-  if (!safeUrl) {
-    res.status(403).json({ error: 'Blocked manga image host.' });
-    return;
-  }
+  const asset = verifySealedAsset(req.query.token, res, {
+    invalid: 'Invalid manga image token.',
+    expired: 'Manga page session expired. Reload the chapter.',
+    blocked: 'Blocked manga image host.',
+  });
+  if (!asset) return;
 
   try {
-    const upstream = await fetch(safeUrl, {
-      signal: AbortSignal.timeout(18000),
-      headers: {
-        ...sanitizeUpstreamHeaders(payload.h),
-        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-      },
-    });
-    if (!upstream.ok) {
-      res.status(502).json({ error: `Upstream image returned ${upstream.status}` });
-      return;
+    const result = await fetchSizedBuffer(
+      asset.safeUrl,
+      { ...asset.headers, Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8' },
+      18000,
+      20 * 1024 * 1024,
+      'Manga page exceeded size limit.'
+    );
+    if (result.status !== 200 || !result.buf) {
+      return void res.status(result.status).json({ error: result.error?.replace('Upstream', 'Upstream image') || 'Image fetch failed.' });
     }
-    const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
-    if (contentType && !contentType.startsWith('image/') && !contentType.includes('octet-stream')) {
-      res.status(415).json({ error: 'Upstream asset is not an image.' });
-      return;
+    const ct = result.contentType || '';
+    if (ct && !ct.startsWith('image/') && !ct.includes('octet-stream')) {
+      return void res.status(415).json({ error: 'Upstream asset is not an image.' });
     }
-    const contentLen = Number(upstream.headers.get('content-length') || 0);
-    if (contentLen > 20 * 1024 * 1024) {
-      res.status(413).json({ error: 'Manga page exceeded size limit.' });
-      return;
-    }
-    const buf = Buffer.from(await upstream.arrayBuffer());
-    if (buf.length > 20 * 1024 * 1024) {
-      res.status(413).json({ error: 'Manga page exceeded size limit.' });
-      return;
-    }
-    res.setHeader('Content-Type', contentType.startsWith('image/') ? contentType : 'image/jpeg');
+    res.setHeader('Content-Type', ct.startsWith('image/') ? ct : 'image/jpeg');
     res.setHeader('Cache-Control', 'private, max-age=3600');
-    res.send(buf);
+    res.send(result.buf);
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Image fetch failed.' });
   }
@@ -2709,16 +2668,21 @@ app.get('/api/manga/cover', async (req, res) => {
   }
 });
 
+async function fetchMangaText(url: string, label: string, headers: Record<string, string> = {}, timeoutMs = 10000): Promise<string> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { 'User-Agent': 'Mozilla/5.0', ...headers } });
+  if (!res.ok) throw new Error(`${label} returned ${res.status}`);
+  return res.text();
+}
+
+const isCfChallengeHtml = (html: string) => /just a moment|cf-browser-verification|attention required/i.test(html);
+
 async function searchWeebCentral(queryText: string) {
   const sort = queryText ? 'Best+Match' : 'Latest+Updates';
-  const url = `https://weebcentral.com/search/data?text=${encodeURIComponent(queryText)}&sort=${sort}&order=Descending&display_mode=Full+Display`;
-  const html = await fetch(url, {
-    signal: AbortSignal.timeout(10000),
-    headers: { 'User-Agent': 'Mozilla/5.0', 'HX-Request': 'true' },
-  }).then((r) => {
-    if (!r.ok) throw new Error(`WeebCentral returned ${r.status}`);
-    return r.text();
-  });
+  const html = await fetchMangaText(
+    `https://weebcentral.com/search/data?text=${encodeURIComponent(queryText)}&sort=${sort}&order=Descending&display_mode=Full+Display`,
+    'WeebCentral',
+    { 'HX-Request': 'true' }
+  );
 
   const blocks = html.split(/<article class="bg-base-300/i).slice(1);
   const results = [];
@@ -2759,17 +2723,8 @@ async function fetchWeebCentralSeries(seriesId: string, sourceUrlHint?: string) 
     `https://weebcentral.com/series/${safeSeriesId}`;
 
   const [detailHtml, chaptersHtml] = await Promise.all([
-    fetch(detailUrl, {
-      signal: AbortSignal.timeout(10000),
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-    }).then((r) => {
-      if (!r.ok) throw new Error(`WeebCentral returned ${r.status}`);
-      return r.text();
-    }),
-    fetch(`https://weebcentral.com/series/${safeSeriesId}/full-chapter-list`, {
-      signal: AbortSignal.timeout(10000),
-      headers: { 'User-Agent': 'Mozilla/5.0', 'HX-Request': 'true' },
-    }).then((r) => (r.ok ? r.text() : '')),
+    fetchMangaText(detailUrl, 'WeebCentral'),
+    fetchMangaText(`https://weebcentral.com/series/${safeSeriesId}/full-chapter-list`, 'WeebCentral', { 'HX-Request': 'true' }).catch(() => ''),
   ]);
 
   const titleMatch =
@@ -2833,16 +2788,12 @@ async function fetchWeebCentralSeries(seriesId: string, sourceUrlHint?: string) 
 
 async function fetchWeebCentralPages(chapterId: string) {
   const safeId = chapterId.replace(/[^a-zA-Z0-9_-]/g, '');
-  const html = await fetch(
+  const html = await fetchMangaText(
     `https://weebcentral.com/chapters/${safeId}/images?is_prev=False&reading_style=long_strip`,
-    {
-      signal: AbortSignal.timeout(12000),
-      headers: { 'User-Agent': 'Mozilla/5.0', 'HX-Request': 'true' },
-    }
-  ).then((r) => {
-    if (!r.ok) throw new Error(`WeebCentral chapter returned ${r.status}`);
-    return r.text();
-  });
+    'WeebCentral chapter',
+    { 'HX-Request': 'true' },
+    12000
+  );
 
   const urls = Array.from(
     new Set(
@@ -2862,16 +2813,10 @@ async function fetchWeebCentralPages(chapterId: string) {
 }
 
 async function searchMangaPill(queryText: string) {
-  const targetUrl = queryText
-    ? `https://mangapill.com/search?q=${encodeURIComponent(queryText)}`
-    : 'https://mangapill.com/chapters';
-  const html = await fetch(targetUrl, {
-    signal: AbortSignal.timeout(10000),
-    headers: { 'User-Agent': 'Mozilla/5.0' },
-  }).then((r) => {
-    if (!r.ok) throw new Error(`MangaPill returned ${r.status}`);
-    return r.text();
-  });
+  const html = await fetchMangaText(
+    queryText ? `https://mangapill.com/search?q=${encodeURIComponent(queryText)}` : 'https://mangapill.com/chapters',
+    'MangaPill'
+  );
 
   const results: Array<Record<string, unknown>> = [];
   const seen = new Set<string>();
@@ -2924,13 +2869,7 @@ async function fetchMangaPillSeries(seriesPath: string) {
       ? new URL(seriesPath).pathname
       : `/manga/${seriesPath.replace(/^\/+/, '')}`;
   const detailUrl = `https://mangapill.com${cleanPath}`;
-  const html = await fetch(detailUrl, {
-    signal: AbortSignal.timeout(10000),
-    headers: { 'User-Agent': 'Mozilla/5.0' },
-  }).then((r) => {
-    if (!r.ok) throw new Error(`MangaPill returned ${r.status}`);
-    return r.text();
-  });
+  const html = await fetchMangaText(detailUrl, 'MangaPill');
 
   const title = stripTagsClean(html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || '') || 'Manga';
   const rawCover =
@@ -2976,13 +2915,7 @@ async function fetchMangaPillSeries(seriesPath: string) {
 
 async function fetchMangaPillPages(chapterPath: string) {
   const cleanPath = chapterPath.startsWith('http') ? new URL(chapterPath).pathname : chapterPath;
-  const html = await fetch(`https://mangapill.com${cleanPath.startsWith('/') ? '' : '/'}${cleanPath}`, {
-    signal: AbortSignal.timeout(12000),
-    headers: { 'User-Agent': 'Mozilla/5.0' },
-  }).then((r) => {
-    if (!r.ok) throw new Error(`MangaPill chapter returned ${r.status}`);
-    return r.text();
-  });
+  const html = await fetchMangaText(`https://mangapill.com${cleanPath.startsWith('/') ? '' : '/'}${cleanPath}`, 'MangaPill chapter', {}, 12000);
 
   const urls = Array.from(
     new Set(
@@ -3017,11 +2950,8 @@ async function searchGenericSource(sourceId: string, baseUrl: string, queryText:
 
   for (const target of candidates) {
     try {
-      const html = await fetch(target, {
-        signal: AbortSignal.timeout(7000),
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-      }).then((r) => (r.ok ? r.text() : ''));
-      if (!html || /just a moment|cf-browser-verification|attention required/i.test(html)) continue;
+      const html = await fetchMangaText(target, 'Source', {}, 7000).catch(() => '');
+      if (!html || isCfChallengeHtml(html)) continue;
 
       const results: Array<Record<string, unknown>> = [];
       const seen = new Set<string>();
@@ -3060,15 +2990,9 @@ async function fetchGenericSeries(sourceId: string, seriesUrl: string) {
   const safeUrl = assertSafeExternalStreamUrl(seriesUrl);
   if (!safeUrl) throw new Error('Invalid series URL.');
   const origin = new URL(safeUrl).origin;
-  const html = await fetch(safeUrl, {
-    signal: AbortSignal.timeout(9000),
-    headers: { 'User-Agent': 'Mozilla/5.0' },
-  }).then((r) => {
-    if (!r.ok) throw new Error(`Source returned HTTP ${r.status}`);
-    return r.text();
-  });
+  const html = await fetchMangaText(safeUrl, 'Source', {}, 9000);
 
-  if (/just a moment|cf-browser-verification|attention required/i.test(html)) {
+  if (isCfChallengeHtml(html)) {
     return {
       sourceId,
       sourceName: new URL(origin).hostname,
@@ -3126,15 +3050,9 @@ async function fetchGenericPages(sourceId: string, chapterUrl: string) {
   const safeUrl = assertSafeExternalStreamUrl(chapterUrl);
   if (!safeUrl) throw new Error('Invalid chapter URL.');
   const origin = new URL(safeUrl).origin;
-  const html = await fetch(safeUrl, {
-    signal: AbortSignal.timeout(10000),
-    headers: { 'User-Agent': 'Mozilla/5.0' },
-  }).then((r) => {
-    if (!r.ok) throw new Error(`Source chapter returned HTTP ${r.status}`);
-    return r.text();
-  });
+  const html = await fetchMangaText(safeUrl, 'Source chapter');
 
-  if (/just a moment|cf-browser-verification|attention required/i.test(html)) {
+  if (isCfChallengeHtml(html)) {
     return {
       sourceId,
       chapterId: safeUrl,
@@ -3376,30 +3294,41 @@ async function fetchMangaDexPages(chapterId: string) {
   };
 }
 
+async function runCachedMangaEndpoint<T extends Record<string, unknown>>(
+  cache: ReturnType<typeof createTtlCache<Record<string, unknown>>>,
+  dedupePrefix: string,
+  cacheKey: string,
+  ttlMs: number,
+  fn: () => Promise<T>
+): Promise<Record<string, unknown>> {
+  const hit = cache.get(cacheKey);
+  if (hit) return hit;
+  return dedupeInFlight(`${dedupePrefix}:${cacheKey}`, async () => {
+    const payload = await fn();
+    cache.set(cacheKey, payload, ttlMs);
+    return payload;
+  });
+}
+
 app.get('/api/manga/search', async (req, res) => {
   const sourceId = String(req.query.source || 'weebcentral').trim().slice(0, 120);
   const queryText = String(req.query.q || '').trim().slice(0, 120);
   const baseUrl = String(req.query.baseUrl || '').trim();
   const adapter = inferMangaAdapterId(sourceId, baseUrl);
   const cacheKey = `${adapter}:${sourceId}:${baseUrl}:${queryText.toLowerCase()}`;
-  const hit = mangaSearchCache.get(cacheKey);
-  if (hit) {
-    res.json(hit);
-    return;
-  }
+  const handlers: Record<string, () => Promise<Array<Record<string, unknown>>>> = {
+    weebcentral: () => searchWeebCentral(queryText),
+    mangapill: () => searchMangaPill(queryText),
+    mangadex: () => searchMangaDex(queryText),
+  };
 
   try {
-    const payload = await dedupeInFlight(`msearch:${cacheKey}`, async () => {
-      let results: Array<Record<string, unknown>> = [];
-      if (adapter === 'weebcentral') results = await searchWeebCentral(queryText);
-      else if (adapter === 'mangapill') results = await searchMangaPill(queryText);
-      else if (adapter === 'mangadex') results = await searchMangaDex(queryText);
-      else results = await searchGenericSource(sourceId, baseUrl, queryText);
-
-      const nextPayload = { sourceId, adapter, query: queryText, results };
-      mangaSearchCache.set(cacheKey, nextPayload, 2 * 60 * 1000);
-      return nextPayload;
-    });
+    const payload = await runCachedMangaEndpoint(mangaSearchCache, 'msearch', cacheKey, 2 * 60 * 1000, async () => ({
+      sourceId,
+      adapter,
+      query: queryText,
+      results: await (handlers[adapter] || (() => searchGenericSource(sourceId, baseUrl, queryText)))(),
+    }));
     res.json(payload);
   } catch (err) {
     res.status(502).json({
@@ -3416,31 +3345,25 @@ app.get('/api/manga/series', async (req, res) => {
   const id = String(req.query.id || '').trim().slice(0, 400);
   const sourceUrl = String(req.query.url || '').trim().slice(0, 500);
   const baseUrl = String(req.query.baseUrl || '').trim().slice(0, 500);
-  if (!id && !sourceUrl) {
-    res.status(400).json({ error: 'Missing series id or url.' });
-    return;
-  }
+  if (!id && !sourceUrl) return void res.status(400).json({ error: 'Missing series id or url.' });
 
   const adapter = inferMangaAdapterId(sourceId, baseUrl || sourceUrl);
-  const cacheKey = `${adapter}:${id}:${sourceUrl}`;
-  const hit = mangaSeriesCache.get(cacheKey);
-  if (hit) {
-    res.json(hit);
-    return;
-  }
+  const handlers: Record<string, () => Promise<Record<string, unknown>>> = {
+    weebcentral: () => fetchWeebCentralSeries(id, sourceUrl),
+    mangapill: () => fetchMangaPillSeries(id || sourceUrl),
+    mangadex: () => fetchMangaDexSeries(id || sourceUrl, sourceUrl),
+  };
 
   try {
-    const detail = await dedupeInFlight(`mseries:${cacheKey}`, async () => {
-      let fetched;
-      if (adapter === 'weebcentral') fetched = await fetchWeebCentralSeries(id, sourceUrl);
-      else if (adapter === 'mangapill') fetched = await fetchMangaPillSeries(id || sourceUrl);
-      else if (adapter === 'mangadex') fetched = await fetchMangaDexSeries(id || sourceUrl, sourceUrl);
-      else fetched = await fetchGenericSeries(sourceId, sourceUrl || id);
-
-      mangaSeriesCache.set(cacheKey, fetched, 3 * 60 * 1000);
-      return fetched;
-    });
-    res.json(detail);
+    res.json(
+      await runCachedMangaEndpoint(
+        mangaSeriesCache,
+        'mseries',
+        `${adapter}:${id}:${sourceUrl}`,
+        3 * 60 * 1000,
+        handlers[adapter] || (() => fetchGenericSeries(sourceId, sourceUrl || id))
+      )
+    );
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Could not load series chapters.' });
   }
@@ -3451,31 +3374,25 @@ app.get('/api/manga/pages', async (req, res) => {
   const chapterId = String(req.query.chapterId || '').trim().slice(0, 400);
   const chapterUrl = String(req.query.url || '').trim().slice(0, 500);
   const baseUrl = String(req.query.baseUrl || '').trim().slice(0, 500);
-  if (!chapterId && !chapterUrl) {
-    res.status(400).json({ error: 'Missing chapterId or url.' });
-    return;
-  }
+  if (!chapterId && !chapterUrl) return void res.status(400).json({ error: 'Missing chapterId or url.' });
 
   const adapter = inferMangaAdapterId(sourceId, baseUrl || chapterUrl);
-  const cacheKey = `${adapter}:${chapterId}:${chapterUrl}`;
-  const hit = mangaPagesCache.get(cacheKey);
-  if (hit) {
-    res.json(hit);
-    return;
-  }
+  const handlers: Record<string, () => Promise<Record<string, unknown>>> = {
+    weebcentral: () => fetchWeebCentralPages(chapterId || chapterUrl),
+    mangapill: () => fetchMangaPillPages(chapterId || chapterUrl),
+    mangadex: () => fetchMangaDexPages(chapterId || chapterUrl),
+  };
 
   try {
-    const result = await dedupeInFlight(`mpages:${cacheKey}`, async () => {
-      let fetched;
-      if (adapter === 'weebcentral') fetched = await fetchWeebCentralPages(chapterId || chapterUrl);
-      else if (adapter === 'mangapill') fetched = await fetchMangaPillPages(chapterId || chapterUrl);
-      else if (adapter === 'mangadex') fetched = await fetchMangaDexPages(chapterId || chapterUrl);
-      else fetched = await fetchGenericPages(sourceId, chapterUrl || chapterId);
-
-      mangaPagesCache.set(cacheKey, fetched, 10 * 60 * 1000);
-      return fetched;
-    });
-    res.json(result);
+    res.json(
+      await runCachedMangaEndpoint(
+        mangaPagesCache,
+        'mpages',
+        `${adapter}:${chapterId}:${chapterUrl}`,
+        10 * 60 * 1000,
+        handlers[adapter] || (() => fetchGenericPages(sourceId, chapterUrl || chapterId))
+      )
+    );
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Could not load chapter pages.' });
   }

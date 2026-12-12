@@ -1,20 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  Timestamp,
-  updateDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  batchWriteCloudDocs,
+  deleteCloudDoc,
+  subscribeUserCollection,
+  toMillis,
+  updateCloudFields,
+  writeCloudDoc,
+} from '../lib/firestoreSync';
 import {
   clampInt,
   clearEpisodeProgressLocal,
@@ -33,15 +28,6 @@ import {
   saveLocalWatchlist,
 } from '../lib/storage';
 import type { AniListMedia, AudioTrack, UserPreferences, WatchStatus, WatchlistEntry } from '../types/anime';
-
-const toMillis = (val: unknown, fallback = 0): number => {
-  if (val instanceof Timestamp) return val.toMillis();
-  if (typeof val === 'number' && Number.isFinite(val)) return val;
-  if (val && typeof val === 'object' && 'toMillis' in val && typeof (val as { toMillis?: unknown }).toMillis === 'function') {
-    return (val as { toMillis: () => number }).toMillis();
-  }
-  return fallback;
-};
 
 function docToWatchlistEntry(d: Record<string, unknown>, uid: string, pendingWriteFallbackMs = 0): WatchlistEntry {
   const nowFallback = pendingWriteFallbackMs || Date.now();
@@ -102,14 +88,12 @@ function entryToMutableFields(clean: WatchlistEntry) {
   };
 }
 
-function entryToCreateDoc(clean: WatchlistEntry, uid: string) {
-  return {
-    ownerId: uid,
-    anilistId: clean.anilistId,
-    ...entryToMutableFields(clean),
-    createdAt: serverTimestamp(),
-  };
-}
+const entryToCreateDoc = (clean: WatchlistEntry, uid: string) => ({
+  ownerId: uid,
+  anilistId: clean.anilistId,
+  ...entryToMutableFields(clean),
+  createdAt: serverTimestamp(),
+});
 
 export function useWatchlist() {
   const [user, setUser] = useState<User | null>(null);
@@ -146,8 +130,6 @@ export function useWatchlist() {
 
   useEffect(() => {
     if (!authReady || !user) return;
-    setLoadingCloud(true);
-
     const userPath = `users/${user.uid}`;
     const userDocRef = doc(db, 'users', user.uid);
     void (async () => {
@@ -185,58 +167,19 @@ export function useWatchlist() {
       }
     })();
 
-    const watchlistPath = `users/${user.uid}/watchlist`;
-    return onSnapshot(
-      query(collection(db, watchlistPath), where('ownerId', '==', user.uid)),
-      async (snapshot) => {
-        let maxServerMs = Date.now();
-        for (const docSnap of snapshot.docs) {
-          if (!docSnap.metadata.hasPendingWrites) {
-            const ts = toMillis(docSnap.data({ serverTimestamps: 'estimate' }).updatedAt, 0);
-            if (ts > maxServerMs) maxServerMs = ts;
-          }
-        }
-        const cloudEntries = snapshot.docs.map((docSnap) =>
-          docToWatchlistEntry(
-            docSnap.data({ serverTimestamps: 'estimate' }),
-            user.uid,
-            docSnap.metadata.hasPendingWrites ? maxServerMs + 1 : 0
-          )
-        );
-
-        if (migratedUidRef.current !== user.uid) {
-          migratedUidRef.current = user.uid;
-          const localGuest = loadLocalWatchlist();
-          if (localGuest.length > 0) {
-            const existingIds = new Set(cloudEntries.map((e) => e.anilistId));
-            const toMigrate = localGuest.filter((item) => !existingIds.has(item.anilistId));
-            if (toMigrate.length > 0) {
-              try {
-                for (let i = 0; i < toMigrate.length; i += 400) {
-                  const batch = writeBatch(db);
-                  for (const item of toMigrate.slice(i, i + 400)) {
-                    const clean = sanitizeWatchlistEntry(item, user.uid);
-                    batch.set(doc(db, watchlistPath, String(clean.anilistId)), entryToCreateDoc(clean, user.uid));
-                  }
-                  await batch.commit();
-                }
-              } catch (err) {
-                handleFirestoreError(err, OperationType.WRITE, watchlistPath);
-              }
-            }
-            clearLocalWatchlist();
-          }
-        }
-
-        cloudEntries.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-        setEntries(cloudEntries);
-        setLoadingCloud(false);
-      },
-      (error) => {
-        setLoadingCloud(false);
-        handleFirestoreError(error, OperationType.LIST, watchlistPath);
-      }
-    );
+    return subscribeUserCollection<WatchlistEntry>({
+      collectionPath: `users/${user.uid}/watchlist`,
+      uid: user.uid,
+      mapDoc: docToWatchlistEntry,
+      loadLocal: loadLocalWatchlist,
+      clearLocal: clearLocalWatchlist,
+      sanitizeItem: sanitizeWatchlistEntry,
+      getKey: (item) => String(item.anilistId),
+      toCreateDoc: entryToCreateDoc,
+      migratedUidRef,
+      onEntries: setEntries,
+      onLoading: setLoadingCloud,
+    });
   }, [authReady, user]);
 
   const entryMap = useMemo(() => new Map(entries.map((item) => [item.anilistId, item])), [entries]);
@@ -245,28 +188,34 @@ export function useWatchlist() {
   const preferencesRef = useRef(preferences);
   preferencesRef.current = preferences;
 
+  const patchLocalEntry = useCallback(
+    (anilistId: number, patch: Partial<WatchlistEntry>) => {
+      commitLocalEntries((prev) =>
+        prev.map((e) => (e.anilistId === anilistId ? { ...e, ...patch, updatedAtMs: Date.now() } : e))
+      );
+    },
+    [commitLocalEntries]
+  );
+
   const upsertEntry = useCallback(
     async (rawEntry: WatchlistEntry) => {
       const clean = sanitizeWatchlistEntry(rawEntry, user ? user.uid : 'local');
       if (!user) {
-        commitLocalEntries((prev) => {
-          const exists = prev.some((e) => e.anilistId === clean.anilistId);
-          return exists
+        commitLocalEntries((prev) =>
+          prev.some((e) => e.anilistId === clean.anilistId)
             ? prev.map((e) => (e.anilistId === clean.anilistId ? { ...clean, updatedAtMs: Date.now() } : e))
-            : [{ ...clean, createdAtMs: Date.now(), updatedAtMs: Date.now() }, ...prev];
-        });
+            : [{ ...clean, createdAtMs: Date.now(), updatedAtMs: Date.now() }, ...prev]
+        );
         return;
       }
-
-      const path = `users/${user.uid}/watchlist/${clean.anilistId}`;
-      const docRef = doc(db, `users/${user.uid}/watchlist`, String(clean.anilistId));
       const existing = entryMapRef.current.get(clean.anilistId);
-      try {
-        if (!existing) await setDoc(docRef, entryToCreateDoc(clean, user.uid));
-        else await updateDoc(docRef, entryToMutableFields(clean));
-      } catch (err) {
-        handleFirestoreError(err, existing ? OperationType.UPDATE : OperationType.CREATE, path);
-      }
+      await writeCloudDoc(
+        `users/${user.uid}/watchlist`,
+        String(clean.anilistId),
+        Boolean(existing),
+        entryToCreateDoc(clean, user.uid),
+        entryToMutableFields(clean)
+      );
     },
     [commitLocalEntries, user]
   );
@@ -309,84 +258,36 @@ export function useWatchlist() {
       const clampedEp = clampInt(nextEpisode, 0, 5000);
       const maxKnown = existing.totalEpisodes > 0 ? Math.min(clampedEp, existing.totalEpisodes) : clampedEp;
       const nextStatus = resolveStatusForEpisode(existing.watchStatus, maxKnown, existing.totalEpisodes);
-
       const clearResume = Boolean(existing.resumeEpisode && existing.resumeEpisode <= maxKnown);
-      if (maxKnown === existing.currentEpisode && nextStatus === existing.watchStatus && !clearResume) {
-        return;
-      }
+      if (maxKnown === existing.currentEpisode && nextStatus === existing.watchStatus && !clearResume) return;
 
-      if (clearResume) {
-        clearEpisodeProgressLocal(anilistId, existing.resumeEpisode!);
-      }
-
-      if (!user) {
-        commitLocalEntries((prev) =>
-          prev.map((e) =>
-            e.anilistId === anilistId
-              ? {
-                  ...e,
-                  currentEpisode: maxKnown,
-                  watchStatus: nextStatus,
-                  resumeEpisode: clearResume ? 0 : e.resumeEpisode,
-                  resumeSeconds: clearResume ? 0 : e.resumeSeconds,
-                  resumeDuration: clearResume ? 0 : e.resumeDuration,
-                  updatedAtMs: Date.now(),
-                }
-              : e
-          )
-        );
-        return;
-      }
-
-      const path = `users/${user.uid}/watchlist/${anilistId}`;
-      try {
-        await updateDoc(doc(db, `users/${user.uid}/watchlist`, String(anilistId)), {
-          currentEpisode: maxKnown,
-          watchStatus: nextStatus,
-          ...(clearResume ? { resumeEpisode: 0, resumeSeconds: 0, resumeDuration: 0 } : {}),
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
-      }
+      if (clearResume) clearEpisodeProgressLocal(anilistId, existing.resumeEpisode!);
+      const patch = {
+        currentEpisode: maxKnown,
+        watchStatus: nextStatus,
+        ...(clearResume ? { resumeEpisode: 0, resumeSeconds: 0, resumeDuration: 0 } : {}),
+      };
+      if (!user) return patchLocalEntry(anilistId, patch);
+      await updateCloudFields(`users/${user.uid}/watchlist`, String(anilistId), patch);
     },
-    [commitLocalEntries, user]
+    [patchLocalEntry, user]
   );
 
   const dismissContinueWatching = useCallback(
     async (anilistId: number, knownRecencyMs = 0) => {
       const id = clampInt(anilistId, 1, 999999999);
       const existing = entryMapRef.current.get(id);
-      const minTs = Math.max(knownRecencyMs, existing?.updatedAtMs || 0);
-      dismissFromRecentlyWatched(id, minTs);
+      dismissFromRecentlyWatched(id, Math.max(knownRecencyMs, existing?.updatedAtMs || 0));
       delete lastCloudProgressSyncRef.current[id];
       delete lastLocalProgressSyncRef.current[id];
 
-      const hasCloudResume = Boolean(
-        existing && ((existing.resumeSeconds ?? 0) > 0 || (existing.resumeEpisode ?? 0) > 0)
-      );
-      if (!existing || !hasCloudResume) return;
-
+      if (!existing || !((existing.resumeSeconds ?? 0) > 0 || (existing.resumeEpisode ?? 0) > 0)) return;
+      const clearPatch = { resumeEpisode: 0, resumeSeconds: 0, resumeDuration: 0 };
       if (!user) {
-        commitLocalEntries((prev) =>
-          prev.map((e) =>
-            e.anilistId === id ? { ...e, resumeEpisode: 0, resumeSeconds: 0, resumeDuration: 0 } : e
-          )
-        );
+        commitLocalEntries((prev) => prev.map((e) => (e.anilistId === id ? { ...e, ...clearPatch } : e)));
         return;
       }
-
-      const path = `users/${user.uid}/watchlist/${id}`;
-      try {
-        await updateDoc(doc(db, `users/${user.uid}/watchlist`, String(id)), {
-          resumeEpisode: 0,
-          resumeSeconds: 0,
-          resumeDuration: 0,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
-      }
+      await updateCloudFields(`users/${user.uid}/watchlist`, String(id), clearPatch);
     },
     [commitLocalEntries, user]
   );
@@ -401,43 +302,25 @@ export function useWatchlist() {
       if (cleanSec < 5) clearEpisodeProgressLocal(anilistId, cleanEp);
       else saveEpisodeProgressLocal({ anilistId, episode: cleanEp, seconds: cleanSec, duration: cleanDur, updatedAtMs: now });
 
-      const resumeEpVal = cleanSec >= 5 ? cleanEp : 0;
-      const resumeSecVal = cleanSec >= 5 ? cleanSec : 0;
-      const resumeDurVal = cleanSec >= 5 ? cleanDur : 0;
-
+      const active = cleanSec >= 5;
+      const patch = {
+        resumeEpisode: active ? cleanEp : 0,
+        resumeSeconds: active ? cleanSec : 0,
+        resumeDuration: active ? cleanDur : 0,
+      };
       const throttleMap = user ? lastCloudProgressSyncRef.current : lastLocalProgressSyncRef.current;
       const last = throttleMap[anilistId];
-      if (last && last.ep === resumeEpVal && Math.abs(last.sec - resumeSecVal) < 2) return;
+      if (last && last.ep === patch.resumeEpisode && Math.abs(last.sec - patch.resumeSeconds) < 2) return;
       if (!flushNow && last && now - last.timeMs < 25000) return;
 
-      throttleMap[anilistId] = { timeMs: now, sec: resumeSecVal, ep: resumeEpVal };
-      if (cleanSec >= 5) recordRecentlyWatched(anilistId, cleanEp);
+      throttleMap[anilistId] = { timeMs: now, sec: patch.resumeSeconds, ep: patch.resumeEpisode };
+      if (active) recordRecentlyWatched(anilistId, cleanEp);
       if (!entryMapRef.current.has(anilistId)) return;
 
-      if (!user) {
-        commitLocalEntries((prev) =>
-          prev.map((e) =>
-            e.anilistId === anilistId
-              ? { ...e, resumeEpisode: resumeEpVal, resumeSeconds: resumeSecVal, resumeDuration: resumeDurVal, updatedAtMs: now }
-              : e
-          )
-        );
-        return;
-      }
-
-      const path = `users/${user.uid}/watchlist/${anilistId}`;
-      try {
-        await updateDoc(doc(db, `users/${user.uid}/watchlist`, String(anilistId)), {
-          resumeEpisode: resumeEpVal,
-          resumeSeconds: resumeSecVal,
-          resumeDuration: resumeDurVal,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
-      }
+      if (!user) return patchLocalEntry(anilistId, patch);
+      await updateCloudFields(`users/${user.uid}/watchlist`, String(anilistId), patch);
     },
-    [commitLocalEntries, user]
+    [patchLocalEntry, user]
   );
 
   const removeEntry = useCallback(
@@ -446,12 +329,7 @@ export function useWatchlist() {
         commitLocalEntries((prev) => prev.filter((e) => e.anilistId !== anilistId));
         return;
       }
-      const path = `users/${user.uid}/watchlist/${anilistId}`;
-      try {
-        await deleteDoc(doc(db, `users/${user.uid}/watchlist`, String(anilistId)));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, path);
-      }
+      await deleteCloudDoc(`users/${user.uid}/watchlist`, String(anilistId));
     },
     [commitLocalEntries, user]
   );
@@ -473,13 +351,8 @@ export function useWatchlist() {
       if (!user) return;
       try {
         await updateDoc(doc(db, 'users', user.uid), {
-          preferredLang: next.preferredLang,
-          autoplay: next.autoplay,
+          ...next,
           malUsername: next.malUsername || '',
-          preferredQuality: next.preferredQuality,
-          autoCleanOffline: next.autoCleanOffline,
-          autoPreloadNext: next.autoPreloadNext,
-          autoSkipIntro: next.autoSkipIntro,
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
@@ -520,32 +393,23 @@ export function useWatchlist() {
         return cleaned.length;
       }
 
-      const watchlistPath = `users/${user.uid}/watchlist`;
-      try {
-        for (let i = 0; i < cleaned.length; i += 400) {
-          const batch = writeBatch(db);
-          for (const item of cleaned.slice(i, i + 400)) {
-            const ref = doc(db, watchlistPath, String(item.anilistId));
-            if (!currentMap.has(item.anilistId)) {
-              batch.set(ref, entryToCreateDoc(item, user.uid));
-            } else {
-              batch.update(ref, {
-                malId: item.malId || 0,
-                watchStatus: item.watchStatus,
-                currentEpisode: item.currentEpisode,
-                totalEpisodes: item.totalEpisodes,
-                rating: item.rating,
-                preferredLang: item.preferredLang,
-                notes: item.notes,
-                updatedAt: serverTimestamp(),
-              });
-            }
-          }
-          await batch.commit();
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, watchlistPath);
-      }
+      await batchWriteCloudDocs(
+        `users/${user.uid}/watchlist`,
+        cleaned,
+        (item) => String(item.anilistId),
+        (item) => currentMap.has(item.anilistId),
+        (item) => entryToCreateDoc(item, user.uid),
+        (item) => ({
+          malId: item.malId || 0,
+          watchStatus: item.watchStatus,
+          currentEpisode: item.currentEpisode,
+          totalEpisodes: item.totalEpisodes,
+          rating: item.rating,
+          preferredLang: item.preferredLang,
+          notes: item.notes,
+          updatedAt: serverTimestamp(),
+        })
+      );
       return cleaned.length;
     },
     [commitLocalEntries, user]

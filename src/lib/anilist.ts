@@ -1,3 +1,15 @@
+import {
+  applyEraAndStatusVariables,
+  buildSuggestionProfileSeeds,
+  cachedRun,
+  malRequestHeaders,
+  mapRelationNodes,
+  parseMalXmlElements,
+  queryAniListGraphQL,
+  rankSuggestionCandidates,
+  sampleRandomFromPagedQuery,
+  writeMalSessionToken,
+} from './apiShared';
 import type {
   AniEmbedCheckResult,
   AniListMedia,
@@ -8,60 +20,11 @@ import type {
   WatchlistEntry,
 } from '../types/anime';
 
-const ANILIST_ENDPOINT = 'https://graphql.anilist.co';
 const MEDIA_FIELDS = `id idMal title{romaji english native}coverImage{extraLarge large medium color}bannerImage format status episodes duration season seasonYear averageScore genres description(asHtml:false)studios(isMain:true){nodes{name}}nextAiringEpisode{episode airingAt timeUntilAiring}`;
 const RELATION_FIELDS = `relations{edges{relationType(version:2) node{id idMal type title{romaji english native}coverImage{extraLarge large medium color}format status episodes averageScore}}}`;
-
-const memoryCache = new Map<string, { data: unknown; expiresAt: number }>();
-const inFlightRequests = new Map<string, Promise<unknown>>();
 const CACHE_TTL_MS = 5 * 60 * 1000;
-const MAX_CACHE_ENTRIES = 200;
-
-async function cachedRun<T>(
-  cacheKey: string | undefined,
-  ttlMs: number,
-  fetcher: () => Promise<T>,
-  shouldCache: (val: T) => boolean = () => true
-): Promise<T> {
-  if (cacheKey) {
-    const cached = memoryCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) return cached.data as T;
-    const flight = inFlightRequests.get(cacheKey);
-    if (flight) return flight as Promise<T>;
-  }
-  const run = (async () => {
-    const data = await fetcher();
-    if (cacheKey && shouldCache(data)) {
-      if (memoryCache.size >= MAX_CACHE_ENTRIES) {
-        const oldestKey = memoryCache.keys().next().value;
-        if (oldestKey !== undefined) memoryCache.delete(oldestKey);
-      }
-      memoryCache.set(cacheKey, { data, expiresAt: Date.now() + ttlMs });
-    }
-    return data;
-  })();
-  if (cacheKey) inFlightRequests.set(cacheKey, run);
-  try {
-    return await run;
-  } finally {
-    if (cacheKey) inFlightRequests.delete(cacheKey);
-  }
-}
-
-async function queryAniList<T>(query: string, variables: Record<string, unknown>, cacheKey?: string): Promise<T> {
-  return cachedRun(cacheKey, CACHE_TTL_MS, async () => {
-    const response = await fetch(ANILIST_ENDPOINT, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ query, variables }),
-    });
-    if (!response.ok) throw new Error(`AniList API request failed (${response.status})`);
-    const json = (await response.json()) as { data?: T; errors?: Array<{ message: string }> };
-    if (json.errors?.length) throw new Error(json.errors[0].message || 'AniList query returned an error');
-    if (!json.data) throw new Error('AniList returned empty response');
-    return json.data;
-  });
-}
+const queryAniList = <T,>(query: string, variables: Record<string, unknown>, cacheKey?: string) =>
+  queryAniListGraphQL<T>(query, variables, cacheKey, 'AniList API request failed');
 
 export type DiscoverSort = 'ANIEMBED_RELEASES' | 'TRENDING_DESC' | 'POPULARITY_DESC' | 'SCORE_DESC';
 
@@ -144,21 +107,10 @@ export async function fetchAniListTags(): Promise<AniListTag[]> {
 }
 
 function buildFilterVariables(filters: AnimeFilterParams, page: number, perPage: number) {
-  const vars: Record<string, unknown> = { page, perPage, sort: [filters.sort || 'POPULARITY_DESC'] };
-  if (filters.genres?.length) vars.genreIn = filters.genres;
-  if (filters.tags?.length) vars.tagIn = filters.tags;
+  const vars: Record<string, unknown> = { page, perPage };
   if (filters.formats?.length) vars.formatIn = filters.formats;
   else vars.formatNotIn = ['MUSIC'];
-
-  if (filters.status === 'RELEASING' || filters.status === 'FINISHED' || filters.status === 'NOT_YET_RELEASED') vars.status = filters.status;
-  else if (filters.status !== 'ALL') vars.statusNot = 'NOT_YET_RELEASED';
-
-  if (filters.minScore && filters.minScore > 0) vars.averageScoreGreater = Math.max(0, filters.minScore - 1);
-  if (filters.era === '2020s') vars.startDateGreater = 20191231;
-  else if (filters.era === '2010s') Object.assign(vars, { startDateGreater: 20091231, startDateLesser: 20200101 });
-  else if (filters.era === '2000s') Object.assign(vars, { startDateGreater: 19991231, startDateLesser: 20100101 });
-  else if (filters.era === 'CLASSIC') vars.startDateLesser = 20000101;
-
+  applyEraAndStatusVariables(vars, filters);
   if (filters.episodeLength === 'SHORT') Object.assign(vars, { episodesGreater: 0, episodesLesser: 14 });
   else if (filters.episodeLength === 'STANDARD') Object.assign(vars, { episodesGreater: 13, episodesLesser: 27 });
   else if (filters.episodeLength === 'LONG') vars.episodesGreater = 26;
@@ -176,25 +128,145 @@ export async function fetchFilteredAnime(filters: AnimeFilterParams, page = 1, p
   };
 }
 
-export async function fetchRandomFilteredAnime(filters: AnimeFilterParams, excludeId?: number): Promise<AniListMedia | null> {
-  const firstPage = await fetchFilteredAnime(filters, 1, 50);
-  if (firstPage.items.length === 0) return null;
-  let pool = firstPage.items;
-  if (firstPage.hasNextPage) {
-    const randomPage = 1 + Math.floor(Math.random() * Math.min(Math.max(firstPage.lastPage, 2), 8));
-    if (randomPage > 1) {
-      const sampled = await fetchFilteredAnime(filters, randomPage, 50).catch(() => null);
-      if (sampled?.items.length) pool = sampled.items;
-    }
-  }
-  const filteredPool = excludeId && pool.length > 1 ? pool.filter((item) => item.id !== excludeId) : pool;
-  return filteredPool[Math.floor(Math.random() * filteredPool.length)] || pool[0] || null;
-}
+export const fetchRandomFilteredAnime = (filters: AnimeFilterParams, excludeId?: number) =>
+  sampleRandomFromPagedQuery((page, perPage) => fetchFilteredAnime(filters, page, perPage), excludeId);
 
 export async function fetchDiscoverAnime(sort: Exclude<DiscoverSort, 'ANIEMBED_RELEASES'> = 'TRENDING_DESC', page = 1, perPage = 24): Promise<AniListMedia[]> {
   const query = `query($sort:[MediaSort],$page:Int,$perPage:Int){Page(page:$page,perPage:$perPage){media(type:ANIME,isAdult:false,status_not:NOT_YET_RELEASED,format_not_in:[MUSIC],sort:$sort){${MEDIA_FIELDS}}}}`;
   const data = await queryAniList<{ Page: { media: AniListMedia[] } }>(query, { sort: [sort], page, perPage }, `discover:${sort}:${page}:${perPage}`);
   return data.Page.media;
+}
+
+export type SuggestedAnimeItem = AniListMedia & {
+  suggestionReason?: string;
+};
+
+export interface AnimeSuggestionsResult {
+  items: SuggestedAnimeItem[];
+  topGenres: string[];
+  basedOnTitles: string[];
+  usedMalSuggestions: boolean;
+  profileCount: number;
+  malUsernameUsed: string;
+}
+
+export async function fetchMalAnimeSuggestions(opts: {
+  entries: WatchlistEntry[];
+  malConnected: boolean;
+  malUsername?: string;
+  forceRefresh?: boolean;
+  refreshCount?: number;
+}): Promise<AnimeSuggestionsResult> {
+  const cleanUser = (opts.malUsername || '').trim();
+  let profileEntries = opts.entries;
+  let effectiveUsername = cleanUser;
+
+  if (profileEntries.length === 0) {
+    const mapLoaded = (list: MalSyncResponse['entries']) =>
+      list.map((e, idx) => ({ ...e, ownerId: 'mal', createdAtMs: idx, updatedAtMs: idx }));
+    if (opts.malConnected) {
+      const res = await fetch('/api/mal/me/list', { credentials: 'include', headers: malRequestHeaders() }).catch(() => null);
+      if (res?.ok) {
+        const json = (await res.json().catch(() => null)) as (MalSyncResponse & { refreshedToken?: string }) | null;
+        if (json?.refreshedToken) writeMalSessionToken(json.refreshedToken);
+        if (json?.username) effectiveUsername = json.username;
+        if (Array.isArray(json?.entries)) profileEntries = mapLoaded(json.entries);
+      }
+    } else if (cleanUser) {
+      const pub = await fetchMalUserList(cleanUser).catch(() => null);
+      if (pub?.username) effectiveUsername = pub.username;
+      if (Array.isArray(pub?.entries)) profileEntries = mapLoaded(pub.entries);
+    }
+  }
+
+  const profileSig = profileEntries.slice(0, 60).map((e) => `${e.anilistId}:${e.rating}:${e.watchStatus}`).join(',');
+  const cacheKey = opts.forceRefresh
+    ? undefined
+    : `anime:suggestions:${opts.malConnected ? 'oauth' : 'pub'}:${effectiveUsername.toLowerCase()}:${profileEntries.length}:${profileSig}`;
+
+  return cachedRun(cacheKey, CACHE_TTL_MS, async () => {
+    const refreshOffset = Math.max(0, opts.refreshCount || 0);
+    const { excludedIds, excludedMalIds, genreWeights, topGenres, activeSeeds } = buildSuggestionProfileSeeds(
+      profileEntries.map((e) => ({
+        anilistId: e.anilistId,
+        malId: e.malId,
+        title: e.title,
+        rating: e.rating,
+        status: e.watchStatus,
+        genres: e.genres,
+      })),
+      { completed: 'completed', active: 'watching', planned: 'plan_to_watch', dropped: 'dropped' },
+      refreshOffset
+    );
+
+    const malTask = opts.malConnected
+      ? fetch(`/api/mal/me/suggestions${opts.forceRefresh ? '?fresh=1' : ''}`, {
+          credentials: 'include',
+          headers: malRequestHeaders(),
+        })
+          .then(async (res) => {
+            if (!res.ok) return { items: [] as AniListMedia[], username: '' };
+            const json = (await res.json().catch(() => null)) as { items?: AniListMedia[]; username?: string; refreshedToken?: string } | null;
+            if (json?.refreshedToken) writeMalSessionToken(json.refreshedToken);
+            return { items: Array.isArray(json?.items) ? json.items : [], username: json?.username || '' };
+          })
+          .catch(() => ({ items: [] as AniListMedia[], username: '' }))
+      : Promise.resolve({ items: [] as AniListMedia[], username: '' });
+
+    type SeedNode = {
+      id: number;
+      title: { romaji: string; english: string | null };
+      recommendations?: { nodes?: Array<{ rating?: number | null; mediaRecommendation?: (AniListMedia & { isAdult?: boolean }) | null }> };
+    } | null;
+
+    const seedTask =
+      activeSeeds.length > 0
+        ? queryAniList<Record<string, SeedNode>>(
+            `query(${activeSeeds.map((_, i) => `$id${i}:Int`).join(',')}){${activeSeeds
+              .map((_, i) => `s${i}:Media(id:$id${i},type:ANIME){id title{romaji english}recommendations(sort:[RATING_DESC],perPage:14){nodes{rating mediaRecommendation{${MEDIA_FIELDS} isAdult}}}}`)
+              .join(' ')}}`,
+            Object.fromEntries(activeSeeds.map((s, i) => [`id${i}`, s.entry.anilistId])),
+            opts.forceRefresh ? undefined : `anime:seedrecs:${activeSeeds.map((s) => s.entry.anilistId).join(',')}`
+          ).catch(() => ({} as Record<string, SeedNode>))
+        : Promise.resolve({} as Record<string, SeedNode>);
+
+    const genreTask =
+      topGenres.length > 0
+        ? fetchFilteredAnime(
+            { genres: topGenres.slice(0, 3), minScore: 72, status: 'RELEASED', sort: refreshOffset % 2 === 1 ? 'SCORE_DESC' : 'POPULARITY_DESC' },
+            1 + (refreshOffset % 3),
+            40
+          ).catch(() => ({ items: [] as AniListMedia[], hasNextPage: false, lastPage: 1 }))
+        : Promise.resolve({ items: [] as AniListMedia[], hasNextPage: false, lastPage: 1 });
+
+    const [malRes, seedRes, genreRes] = await Promise.all([malTask, seedTask, genreTask]);
+    if (!effectiveUsername && malRes.username) effectiveUsername = malRes.username;
+
+    const { items, basedOnTitles } = rankSuggestionCandidates<AniListMedia>({
+      malItems: malRes.items.map((media) => ({
+        media,
+        reason: effectiveUsername ? `MAL Pick for @${effectiveUsername}` : 'MAL Profile Pick',
+      })),
+      seedNodes: activeSeeds.map((s, i) => ({ fallbackTitle: s.entry.title, node: seedRes[`s${i}`] })),
+      genreItems: genreRes.items,
+      topGenres,
+      genreWeights,
+      shouldKeep: (m): m is AniListMedia =>
+        Boolean(m && !m.isAdult && m.format !== 'MUSIC' && m.status !== 'NOT_YET_RELEASED' && !excludedIds.has(m.id) && !(m.idMal && excludedMalIds.has(m.idMal))),
+      forceRefresh: opts.forceRefresh,
+      refreshOffset,
+      seedSalt: 17,
+    });
+
+    return {
+      items,
+      topGenres: topGenres.slice(0, 3),
+      basedOnTitles,
+      usedMalSuggestions: malRes.items.length > 0,
+      profileCount: profileEntries.length,
+      malUsernameUsed: effectiveUsername,
+    };
+  });
 }
 
 export async function fetchAiringAnime(page = 1, perPage = 50): Promise<AniListMedia[]> {
@@ -287,12 +359,7 @@ function mapXmlStatus(rawStatus: string): WatchStatus {
 }
 
 export async function parseAndResolveMalXml(xmlText: string): Promise<MalSyncResponse> {
-  const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
-  if (doc.querySelector('parsererror')) {
-    throw new Error('Could not parse XML file. Make sure it is an uncompressed MyAnimeList .xml export.');
-  }
-  const animeNodes = Array.from(doc.querySelectorAll('myanimelist > anime'));
-  if (animeNodes.length === 0) throw new Error('No <anime> entries found in this XML file.');
+  const animeNodes = parseMalXmlElements(xmlText, 'myanimelist > anime', 'anime');
 
   const parsedItems = animeNodes
     .map((node) => {
@@ -395,26 +462,10 @@ export interface ConnectedAnimeRelation {
   node: AniListRelationEdge['node'];
 }
 
-export function getConnectedAnimeRelations(media?: AniListMedia | null): ConnectedAnimeRelation[] {
-  const edges = media?.relations?.edges;
-  if (!Array.isArray(edges) || edges.length === 0) return [];
-  const seen = new Set<number>();
-  const out: ConnectedAnimeRelation[] = [];
-  for (const edge of edges) {
-    if (!edge?.node?.id || edge.node.type !== 'ANIME') continue;
-    if (seen.has(edge.node.id)) continue;
-    seen.add(edge.node.id);
-    const meta = RELATION_PRIORITY[edge.relationType] || { order: 9, label: 'Related' };
-    out.push({
-      relationType: edge.relationType,
-      label: meta.label,
-      node: edge.node,
-    });
-  }
-  out.sort((a, b) => {
-    const pa = RELATION_PRIORITY[a.relationType]?.order ?? 9;
-    const pb = RELATION_PRIORITY[b.relationType]?.order ?? 9;
-    return pa - pb;
-  });
-  return out;
-}
+export const getConnectedAnimeRelations = (media?: AniListMedia | null): ConnectedAnimeRelation[] =>
+  mapRelationNodes(
+    media?.relations?.edges,
+    RELATION_PRIORITY,
+    (edge) => edge.node?.type === 'ANIME',
+    (_, fallback) => fallback
+  );

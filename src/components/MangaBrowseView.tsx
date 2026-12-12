@@ -1,35 +1,34 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
   BookOpen,
-  ChevronLeft,
-  ChevronRight,
   Download,
   ExternalLink,
   FolderGit2,
   Globe,
   Plus,
   RefreshCw,
-  Search,
   ShieldAlert,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
-  X,
 } from 'lucide-react';
 import { type AniListTag, fetchAniListTags } from '../lib/anilist';
 import {
   fetchDiscoverMangaPage,
   fetchFilteredManga,
+  fetchMalMangaSuggestions,
   fetchMangaRepository,
   fetchRandomFilteredManga,
   getMangaDisplayTitle,
   getMangaFormatLabel,
   type MangaDiscoverSort,
   type MangaFilterParams,
+  type MangaSuggestionsResult,
   parseMangaReference,
   resolveMangaFromReference,
   searchAniListManga,
   searchMangaSource,
+  type SuggestedMangaItem,
 } from '../lib/mangaApi';
 import {
   buildRepoRecord,
@@ -37,9 +36,9 @@ import {
   extensionToInstalledSources,
   getInstalledSourceKey,
 } from '../lib/mangaStorage';
+import { getCatalogGridClass, useAppearanceSettings } from '../lib/appearance';
 import {
   BTN_GOLD,
-  BTN_GREEN,
   BTN_SILVER,
   BTN_TRACKED,
   folderTabCls,
@@ -57,15 +56,25 @@ import type {
 } from '../types/manga';
 import { AnimePoster } from './AnimePoster';
 import { MangaFilterRandomPanel } from './MangaFilterRandomPanel';
+import {
+  ActiveSearchBanner,
+  CatalogSkeletonGrid,
+  DiscoverSearchBar,
+  FilterPaginationBar,
+  MalSuggestedBanner,
+} from './shared/DiscoverShared';
 
 export type MangaBrowseSubTab = 'discover' | 'sources' | 'repos';
-type DiscoverTabId = Exclude<MangaDiscoverSort, 'UPDATED_AT_DESC'> | 'FILTER_RANDOM';
+type DiscoverTabId = Exclude<MangaDiscoverSort, 'UPDATED_AT_DESC'> | 'SUGGESTED' | 'FILTER_RANDOM';
 
 interface MangaBrowseViewProps {
   initialSubTab?: MangaBrowseSubTab;
   onSubTabChange?: (tab: MangaBrowseSubTab) => void;
   mangaEntries: MangaEntry[];
   mangaByAnilistMap: Map<number, MangaEntry>;
+  malConnected?: boolean;
+  malUsername?: string;
+  onOpenMalSync?: () => void;
   repos: MangaRepoRecord[];
   installedSources: InstalledMangaSource[];
   onAddOrUpdateRepo: (repo: MangaRepoRecord) => void;
@@ -83,6 +92,7 @@ const SORT_OPTIONS: Array<{ id: DiscoverTabId; label: string }> = [
   { id: 'TRENDING_DESC', label: 'Trending' },
   { id: 'POPULARITY_DESC', label: 'Most Popular' },
   { id: 'SCORE_DESC', label: 'Top Rated' },
+  { id: 'SUGGESTED', label: 'Suggested' },
   { id: 'FILTER_RANDOM', label: 'Filter & Random' },
 ];
 
@@ -102,6 +112,9 @@ export function MangaBrowseView({
   onSubTabChange,
   mangaEntries,
   mangaByAnilistMap,
+  malConnected = false,
+  malUsername = '',
+  onOpenMalSync,
   repos,
   installedSources,
   onAddOrUpdateRepo,
@@ -114,6 +127,7 @@ export function MangaBrowseView({
   onTrackSourceManga,
   onEditEntry,
 }: MangaBrowseViewProps) {
+  const { settings: appearance } = useAppearanceSettings();
   const [subTab, setSubTab] = useState<MangaBrowseSubTab>(initialSubTab);
 
   useEffect(() => {
@@ -129,7 +143,12 @@ export function MangaBrowseView({
   const [sort, setSort] = useState<DiscoverTabId>('TRENDING_DESC');
   const [searchInput, setSearchInput] = useState('');
   const [activeQuery, setActiveQuery] = useState('');
-  const [discoverItems, setDiscoverItems] = useState<AniListMangaMedia[]>([]);
+  const [discoverItems, setDiscoverItems] = useState<SuggestedMangaItem[]>([]);
+  const [suggestionMeta, setSuggestionMeta] = useState<Omit<MangaSuggestionsResult, 'items'> | null>(null);
+  const [suggestRefreshNonce, setSuggestRefreshNonce] = useState(0);
+  const latestMangaEntriesRef = useRef(mangaEntries);
+  latestMangaEntriesRef.current = mangaEntries;
+  const hasMangaEntries = mangaEntries.length > 0;
   const [discoverLoading, setDiscoverLoading] = useState(true);
   const [discoverLoadingMore, setDiscoverLoadingMore] = useState(false);
   const [discoverPage, setDiscoverPage] = useState(1);
@@ -187,7 +206,7 @@ export function MangaBrowseView({
       setDiscoverLoading(true);
       setDiscoverError(null);
       try {
-        let results: AniListMangaMedia[] = [];
+        let results: SuggestedMangaItem[] = [];
         if (activeQuery.trim()) {
           if (parseMangaReference(activeQuery)) {
             const media = await resolveMangaFromReference(activeQuery);
@@ -199,6 +218,41 @@ export function MangaBrowseView({
             setFilterHasNext(false);
             setDiscoverHasNext(false);
             setDiscoverPage(1);
+          }
+        } else if (sort === 'SUGGESTED') {
+          if (!malConnected && !malUsername.trim() && latestMangaEntriesRef.current.length === 0) {
+            results = [];
+            if (!cancelled) {
+              setSuggestionMeta({
+                topGenres: [],
+                basedOnTitles: [],
+                profileCount: 0,
+                malUsernameUsed: '',
+              });
+              setFilterHasNext(false);
+              setDiscoverHasNext(false);
+              setDiscoverPage(1);
+            }
+          } else {
+            const res = await fetchMalMangaSuggestions({
+              mangaEntries: latestMangaEntriesRef.current,
+              malConnected,
+              malUsername,
+              forceRefresh: suggestRefreshNonce > 0,
+              refreshCount: suggestRefreshNonce,
+            });
+            results = res.items;
+            if (!cancelled) {
+              setSuggestionMeta({
+                topGenres: res.topGenres,
+                basedOnTitles: res.basedOnTitles,
+                profileCount: res.profileCount,
+                malUsernameUsed: res.malUsernameUsed,
+              });
+              setFilterHasNext(false);
+              setDiscoverHasNext(false);
+              setDiscoverPage(1);
+            }
           }
         } else if (sort === 'FILTER_RANDOM') {
           const res = await fetchFilteredManga(filters, filterPage, 48);
@@ -236,10 +290,18 @@ export function MangaBrowseView({
     return () => {
       cancelled = true;
     };
-  }, [activeQuery, filterPage, filters, sort, subTab]);
+  }, [activeQuery, filterPage, filters, hasMangaEntries, malConnected, malUsername, sort, subTab, suggestRefreshNonce]);
 
   const handleLoadMoreDiscover = async () => {
-    if (discoverLoadingMore || !discoverHasNext || activeQuery.trim() || sort === 'FILTER_RANDOM') return;
+    if (
+      discoverLoadingMore ||
+      !discoverHasNext ||
+      activeQuery.trim() ||
+      sort === 'FILTER_RANDOM' ||
+      sort === 'SUGGESTED'
+    ) {
+      return;
+    }
     const nextPage = discoverPage + 1;
     setDiscoverLoadingMore(true);
     try {
@@ -412,9 +474,11 @@ export function MangaBrowseView({
           </p>
         </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
+        <DiscoverSearchBar
+          compact
+          value={currentSearchInput}
+          onChange={(val) => (isSourceMode ? setSourceInput(val) : setSearchInput(val))}
+          onSubmit={() => {
             if (isSourceMode) {
               setSourceQuery(sourceInput.trim());
             } else {
@@ -422,43 +486,18 @@ export function MangaBrowseView({
               setActiveQuery(searchInput.trim());
             }
           }}
-          className="flex items-center gap-1.5 bg-[#D6EBAD] dark:bg-[#1E2E14] border border-[#79AC30] dark:border-[#5D8C22] p-1 rounded-xs"
-        >
-          <div className="relative w-52 sm:w-60">
-            <Search className="w-3.5 h-3.5 text-[#5E768E] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={currentSearchInput}
-              onChange={(e) => (isSourceMode ? setSourceInput(e.target.value) : setSearchInput(e.target.value))}
-              placeholder={
-                isSourceMode ? `Search ${activeSource?.name || 'source'}...` : 'Search title, AniList or MAL URL...'
-              }
-              aria-label={isSourceMode ? 'Search active manga source' : 'Search AniList manga catalog'}
-              className={`w-full pl-7 pr-6 py-1 text-xs ${INPUT_CLS}`}
-            />
-            {currentSearchInput && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (isSourceMode) {
-                    setSourceInput('');
-                    setSourceQuery('');
-                  } else {
-                    setSearchInput('');
-                    setActiveQuery('');
-                  }
-                }}
-                aria-label="Clear search"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[#5E768E] hover:text-[#111]"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-          <button type="submit" className={`px-3 py-1 text-xs font-bold ${BTN_GREEN} whitespace-nowrap shrink-0`}>
-            Search
-          </button>
-        </form>
+          onClear={() => {
+            if (isSourceMode) {
+              setSourceInput('');
+              setSourceQuery('');
+            } else {
+              setSearchInput('');
+              setActiveQuery('');
+            }
+          }}
+          placeholder={isSourceMode ? `Search ${activeSource?.name || 'source'}...` : 'Search title, AniList or MAL URL...'}
+          ariaLabel={isSourceMode ? 'Search active manga source' : 'Search AniList manga catalog'}
+        />
       </section>
 
       {/* Unified Folder Tab Bar matching Anime DiscoverView */}
@@ -477,6 +516,7 @@ export function MangaBrowseView({
                   }}
                   className={`inline-flex items-center gap-1.5 ${folderTabCls(active)}`}
                 >
+                  {opt.id === 'SUGGESTED' && <Sparkles className="w-3 h-3" />}
                   {opt.id === 'FILTER_RANDOM' && <SlidersHorizontal className="w-3 h-3" />}
                   {opt.label}
                 </button>
@@ -503,6 +543,21 @@ export function MangaBrowseView({
       {/* --- Discover Tab Content --- */}
       {subTab === 'discover' && (
         <>
+          {!activeQuery && sort === 'SUGGESTED' && (
+            <MalSuggestedBanner
+              malConnected={malConnected}
+              malUsername={malUsername}
+              malUsernameUsed={suggestionMeta?.malUsernameUsed}
+              topGenres={suggestionMeta?.topGenres || []}
+              basedOnTitles={suggestionMeta?.basedOnTitles || []}
+              defaultListTitle="Suggested From Your Manga List"
+              emptyFallbackText="Personalized from your rated and completed MyAnimeList manga."
+              loading={discoverLoading}
+              onOpenMalSync={onOpenMalSync}
+              onRefresh={() => setSuggestRefreshNonce((n) => n + 1)}
+            />
+          )}
+
           {!activeQuery && sort === 'FILTER_RANDOM' && (
             <MangaFilterRandomPanel
               filters={filters}
@@ -543,24 +598,14 @@ export function MangaBrowseView({
           )}
 
           {activeQuery && (
-            <div className="bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9EB6CE] dark:border-[#2E4866] px-3 py-2 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchInput('');
-                    setActiveQuery('');
-                  }}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold ${BTN_SILVER} whitespace-nowrap shrink-0`}
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  Back to Discover
-                </button>
-                <span className="text-xs text-[#355A82] dark:text-[#93ADC7] truncate">
-                  Results for <strong className="text-[#111111] dark:text-white">&ldquo;{activeQuery}&rdquo;</strong>
-                </span>
-              </div>
-            </div>
+            <ActiveSearchBanner
+              query={activeQuery}
+              backLabel="Back to Discover"
+              onClear={() => {
+                setSearchInput('');
+                setActiveQuery('');
+              }}
+            />
           )}
 
           {discoverError && (
@@ -570,26 +615,28 @@ export function MangaBrowseView({
           )}
 
           {discoverLoading ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5">
-              {Array.from({ length: 12 }).map((_, idx) => (
-                <div
-                  key={idx}
-                  className="bg-white dark:bg-[#131E2C] border border-[#C2D2E2] dark:border-[#2E4866] animate-pulse"
-                >
-                  <div className="aspect-[3/4] bg-[#E2EAF2] dark:bg-[#1B2A3D]" />
-                  <div className="p-2 space-y-1.5">
-                    <div className="h-3 w-3/4 bg-[#E2EAF2] dark:bg-[#1B2A3D]" />
-                    <div className="h-2.5 w-1/2 bg-[#EEF4FA] dark:bg-[#152233]" />
-                  </div>
-                </div>
-              ))}
-            </div>
+            <CatalogSkeletonGrid count={12} compact />
           ) : gridItems.length === 0 ? (
             <div className="bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#9AB0C6] dark:border-[#2E4866] p-8 text-center space-y-2.5">
-              <h3 className="text-sm font-bold text-[#1E4770] dark:text-[#E6EEF6]">No manga found</h3>
-              <p className="text-xs text-[#4C5F73] dark:text-[#93ADC7]">
-                Try a different title, Romaji spelling, or paste an AniList or MyAnimeList manga URL.
+              <h3 className="text-sm font-bold text-[#1E4770] dark:text-[#E6EEF6]">
+                {sort === 'SUGGESTED' && !activeQuery ? 'No MAL manga suggestions ready yet' : 'No manga found'}
+              </h3>
+              <p className="text-xs text-[#4C5F73] dark:text-[#93ADC7] max-w-md mx-auto">
+                {sort === 'SUGGESTED' && !activeQuery
+                  ? malConnected || malUsername
+                    ? 'Your MyAnimeList manga list does not have enough rated or completed series yet. Track a few titles or refresh picks.'
+                    : 'Connect your MyAnimeList profile to get manga recommendations tailored to your ratings and favorite genres.'
+                  : 'Try a different title, Romaji spelling, or paste an AniList or MyAnimeList manga URL.'}
               </p>
+              {sort === 'SUGGESTED' && !activeQuery && !malConnected && onOpenMalSync && (
+                <button
+                  type="button"
+                  onClick={onOpenMalSync}
+                  className={`px-3.5 py-1 text-xs font-bold ${BTN_GOLD}`}
+                >
+                  Link MyAnimeList Profile
+                </button>
+              )}
               {activeQuery && (
                 <button
                   type="button"
@@ -604,12 +651,35 @@ export function MangaBrowseView({
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5">
+            <div className={getCatalogGridClass(appearance.gridDensity, 'manga')}>
               {gridItems.map((media) => {
                 const title = getMangaDisplayTitle(media);
                 const tracked = mangaByAnilistMap.get(media.id);
                 const cover = media.coverImage.extraLarge || media.coverImage.large || media.coverImage.medium || '';
-                const nextCh = tracked ? tracked.currentChapter + 1 : 1;
+                const knownTotal = tracked?.totalChapters || media.chapters || 0;
+                const isDoneOrCaughtUp = Boolean(
+                  tracked &&
+                    (tracked.readStatus === 'completed' ||
+                      (knownTotal > 0 && tracked.currentChapter >= knownTotal) ||
+                      (knownTotal === 0 && tracked.currentChapter > 0))
+                );
+                const nextCh = tracked && !isDoneOrCaughtUp ? tracked.currentChapter + 1 : 0;
+                const hoverAction =
+                  tracked?.readStatus === 'completed'
+                    ? 'Completed · Chapters'
+                    : isDoneOrCaughtUp
+                      ? 'Open Chapters'
+                      : tracked && nextCh > 0
+                        ? `Read Ch ${nextCh}`
+                        : 'Read Manga';
+                const btnAction =
+                  tracked?.readStatus === 'completed'
+                    ? 'Completed'
+                    : isDoneOrCaughtUp
+                      ? 'Chapters'
+                      : tracked && nextCh > 1
+                        ? `Ch ${nextCh}`
+                        : 'Read';
                 return (
                   <article
                     key={media.id}
@@ -628,7 +698,7 @@ export function MangaBrowseView({
                       <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2">
                         <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#FFE27D]">
                           <BookOpen className="w-3 h-3" />
-                          {tracked && tracked.currentChapter > 0 ? `Read Ch ${nextCh}` : 'Read Manga'}
+                          {hoverAction}
                         </span>
                       </div>
                     </button>
@@ -646,7 +716,7 @@ export function MangaBrowseView({
                               <span className="tabular-nums">{media.chapters} ch</span>
                             </>
                           ) : null}
-                          {media.averageScore ? (
+                          {appearance.showScoreBadges && media.averageScore ? (
                             <>
                               <span aria-hidden="true">·</span>
                               <span className="tabular-nums font-bold text-[#B45309] dark:text-amber-400">
@@ -655,6 +725,14 @@ export function MangaBrowseView({
                             </>
                           ) : null}
                         </div>
+                        {sort === 'SUGGESTED' && !activeQuery && media.suggestionReason && (
+                          <p
+                            title={media.suggestionReason}
+                            className="mt-0.5 text-[10px] font-medium text-[#2A6298] dark:text-[#7CC4FA] truncate"
+                          >
+                            {media.suggestionReason}
+                          </p>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-1 pt-0.5">
@@ -664,7 +742,7 @@ export function MangaBrowseView({
                           className={`flex-1 justify-center inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] sm:text-[11px] font-bold ${BTN_GOLD} whitespace-nowrap`}
                         >
                           <BookOpen className="w-2.5 h-2.5" />
-                          {tracked && tracked.currentChapter > 0 ? `Ch ${nextCh}` : 'Read'}
+                          {btnAction}
                         </button>
                         {tracked ? (
                           <button
@@ -694,7 +772,7 @@ export function MangaBrowseView({
             </div>
           )}
 
-          {!activeQuery && sort !== 'FILTER_RANDOM' && !discoverLoading && discoverHasNext && (
+          {!activeQuery && sort !== 'FILTER_RANDOM' && sort !== 'SUGGESTED' && !discoverLoading && discoverHasNext && (
             <div className="flex items-center justify-between border border-[#B8C9DA] dark:border-[#2E4866] bg-[#F4F8FC] dark:bg-[#131E2C] px-4 py-2 text-xs">
               <span className="text-[#355A82] dark:text-[#93ADC7] tabular-nums">
                 Showing <strong className="text-[#1E4770] dark:text-[#E6EEF6]">{gridItems.length}</strong> manga
@@ -711,27 +789,12 @@ export function MangaBrowseView({
           )}
 
           {!activeQuery && sort === 'FILTER_RANDOM' && !discoverLoading && (filterPage > 1 || filterHasNext) && (
-            <div className="flex items-center justify-between border border-[#B8C9DA] dark:border-[#2E4866] bg-[#F4F8FC] dark:bg-[#131E2C] px-4 py-2 text-xs">
-              <button
-                type="button"
-                onClick={() => setFilterPage((p) => Math.max(1, p - 1))}
-                disabled={filterPage <= 1}
-                className={`inline-flex items-center gap-1 px-3 py-1 font-bold ${BTN_SILVER} disabled:opacity-40`}
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-                Prev Page
-              </button>
-              <span className="font-bold text-[#355A82] dark:text-[#93ADC7] tabular-nums">Page {filterPage}</span>
-              <button
-                type="button"
-                onClick={() => setFilterPage((p) => p + 1)}
-                disabled={!filterHasNext}
-                className={`inline-flex items-center gap-1 px-3 py-1 font-bold ${BTN_SILVER} disabled:opacity-40`}
-              >
-                Next Page
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
+            <FilterPaginationBar
+              page={filterPage}
+              hasNext={filterHasNext}
+              onPrev={() => setFilterPage((p) => Math.max(1, p - 1))}
+              onNext={() => setFilterPage((p) => p + 1)}
+            />
           )}
         </>
       )}
@@ -797,20 +860,7 @@ export function MangaBrowseView({
             )}
 
             {sourceLoading ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5">
-                {Array.from({ length: 12 }).map((_, idx) => (
-                  <div
-                    key={idx}
-                    className="bg-white dark:bg-[#131E2C] border border-[#C2D2E2] dark:border-[#2E4866] animate-pulse"
-                  >
-                    <div className="aspect-[3/4] bg-[#E2EAF2] dark:bg-[#1B2A3D]" />
-                    <div className="p-2 space-y-1.5">
-                      <div className="h-3 w-3/4 bg-[#E2EAF2] dark:bg-[#1B2A3D]" />
-                      <div className="h-2.5 w-1/2 bg-[#EEF4FA] dark:bg-[#152233]" />
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <CatalogSkeletonGrid count={12} compact />
             ) : sourceItems.length === 0 ? (
               <div className="py-10 text-center space-y-2">
                 <p className="text-xs text-[#5D738A] dark:text-[#93ADC7]">
@@ -818,7 +868,7 @@ export function MangaBrowseView({
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5">
+              <div className={getCatalogGridClass(appearance.gridDensity, 'manga')}>
                 {sourceItems.map((item) => {
                   const inLib = trackedUrlSet.has(item.sourceUrl);
                   return (

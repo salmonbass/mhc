@@ -1,3 +1,16 @@
+import {
+  applyEraAndStatusVariables,
+  buildSuggestionProfileSeeds,
+  cachedRun,
+  createClientCache,
+  malRequestHeaders,
+  mapRelationNodes,
+  parseMalXmlElements,
+  queryAniListGraphQL,
+  rankSuggestionCandidates,
+  sampleRandomFromPagedQuery,
+  writeMalSessionToken,
+} from './apiShared';
 import type {
   AniListMangaMedia,
   InstalledMangaSource,
@@ -10,67 +23,12 @@ import type {
   MangaSeriesDetail,
 } from '../types/manga';
 
-const ANILIST_ENDPOINT = 'https://graphql.anilist.co';
 const MANGA_FIELDS = `id idMal title{romaji english native}coverImage{extraLarge large medium color}bannerImage format status chapters volumes countryOfOrigin averageScore startDate{year} genres description(asHtml:false)staff(perPage:3,sort:[RELEVANCE]){nodes{name{full}}}`;
 const MANGA_DETAIL_FIELDS = `${MANGA_FIELDS} relations{edges{relationType(version:2) node{id type title{romaji english native} format chapters episodes coverImage{extraLarge large medium}}}}`;
-
-const memoryCache = new Map<string, { data: unknown; expiresAt: number }>();
-const inFlightRequests = new Map<string, Promise<unknown>>();
 const CACHE_TTL_MS = 5 * 60 * 1000;
-
-async function cachedRun<T>(
-  key: string,
-  ttlMs: number,
-  fn: () => Promise<T>,
-  shouldCache: (val: T) => boolean = () => true
-): Promise<T> {
-  const hit = memoryCache.get(key);
-  if (hit && hit.expiresAt > Date.now()) {
-    memoryCache.delete(key);
-    memoryCache.set(key, hit);
-    return hit.data as T;
-  }
-  if (hit) memoryCache.delete(key);
-
-  const pending = inFlightRequests.get(key);
-  if (pending) return pending as Promise<T>;
-
-  const req = (async () => {
-    const val = await fn();
-    if (shouldCache(val)) {
-      if (memoryCache.size >= 200) {
-        const oldest = memoryCache.keys().next().value;
-        if (oldest !== undefined) memoryCache.delete(oldest);
-      }
-      memoryCache.set(key, { data: val, expiresAt: Date.now() + ttlMs });
-    }
-    return val;
-  })();
-
-  inFlightRequests.set(key, req);
-  try {
-    return await req;
-  } finally {
-    if (inFlightRequests.get(key) === req) {
-      inFlightRequests.delete(key);
-    }
-  }
-}
-
-async function queryAniListManga<T>(query: string, variables: Record<string, unknown>, key: string): Promise<T> {
-  return cachedRun(key, CACHE_TTL_MS, async () => {
-    const res = await fetch(ANILIST_ENDPOINT, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ query, variables }),
-    });
-    if (!res.ok) throw new Error(`AniList Manga request failed (${res.status})`);
-    const json = (await res.json()) as { data?: T; errors?: Array<{ message: string }> };
-    if (json.errors?.length) throw new Error(json.errors[0].message || 'AniList Manga query failed');
-    if (!json.data) throw new Error('AniList returned empty manga data');
-    return json.data;
-  });
-}
+const chapterPagesStore = createClientCache(80);
+const queryAniListManga = <T,>(query: string, variables: Record<string, unknown>, key?: string) =>
+  queryAniListGraphQL<T>(query, variables, key, 'AniList Manga request failed');
 
 export type MangaDiscoverSort = 'TRENDING_DESC' | 'POPULARITY_DESC' | 'SCORE_DESC' | 'UPDATED_AT_DESC';
 
@@ -187,28 +145,13 @@ export interface MangaFilterParams {
 }
 
 function buildMangaFilterVariables(filters: MangaFilterParams, page: number, perPage: number) {
-  const vars: Record<string, unknown> = { page, perPage, sort: [filters.sort || 'POPULARITY_DESC'] };
-  if (filters.genres?.length) vars.genreIn = filters.genres;
-  if (filters.tags?.length) vars.tagIn = filters.tags;
-
+  const vars: Record<string, unknown> = { page, perPage };
   if (filters.originFormat === 'JP' || filters.originFormat === 'KR' || filters.originFormat === 'CN') {
     vars.countryOfOrigin = filters.originFormat;
   } else if (filters.originFormat === 'ONE_SHOT' || filters.originFormat === 'NOVEL') {
     vars.formatIn = [filters.originFormat];
   }
-
-  if (filters.status === 'RELEASING' || filters.status === 'FINISHED' || filters.status === 'NOT_YET_RELEASED') {
-    vars.status = filters.status;
-  } else if (filters.status !== 'ALL') {
-    vars.statusNot = 'NOT_YET_RELEASED';
-  }
-
-  if (filters.minScore && filters.minScore > 0) vars.averageScoreGreater = Math.max(0, filters.minScore - 1);
-  if (filters.era === '2020s') vars.startDateGreater = 20191231;
-  else if (filters.era === '2010s') Object.assign(vars, { startDateGreater: 20091231, startDateLesser: 20200101 });
-  else if (filters.era === '2000s') Object.assign(vars, { startDateGreater: 19991231, startDateLesser: 20100101 });
-  else if (filters.era === 'CLASSIC') vars.startDateLesser = 20000101;
-
+  applyEraAndStatusVariables(vars, filters);
   if (filters.chapterLength === 'SHORT') Object.assign(vars, { chaptersGreater: 0, chaptersLesser: 31 });
   else if (filters.chapterLength === 'MEDIUM') Object.assign(vars, { chaptersGreater: 30, chaptersLesser: 101 });
   else if (filters.chapterLength === 'LONG') vars.chaptersGreater = 100;
@@ -222,9 +165,11 @@ export async function fetchFilteredManga(
 ): Promise<{ items: AniListMangaMedia[]; hasNextPage: boolean; lastPage: number }> {
   const query = `query($page:Int,$perPage:Int,$sort:[MediaSort],$genreIn:[String],$tagIn:[String],$countryOfOrigin:CountryCode,$formatIn:[MediaFormat],$status:MediaStatus,$statusNot:MediaStatus,$averageScoreGreater:Int,$startDateGreater:FuzzyDateInt,$startDateLesser:FuzzyDateInt,$chaptersGreater:Int,$chaptersLesser:Int){Page(page:$page,perPage:$perPage){pageInfo{hasNextPage lastPage}media(type:MANGA,isAdult:false,genre_in:$genreIn,tag_in:$tagIn,countryOfOrigin:$countryOfOrigin,format_in:$formatIn,status:$status,status_not:$statusNot,averageScore_greater:$averageScoreGreater,startDate_greater:$startDateGreater,startDate_lesser:$startDateLesser,chapters_greater:$chaptersGreater,chapters_lesser:$chaptersLesser,sort:$sort){${MANGA_FIELDS}}}}`;
   const variables = buildMangaFilterVariables(filters, page, perPage);
-  const data = await queryAniListManga<{
-    Page: { pageInfo: { hasNextPage: boolean; lastPage: number }; media: AniListMangaMedia[] };
-  }>(query, variables, `manga:filtered:${JSON.stringify(variables)}`);
+  const data = await queryAniListManga<{ Page: { pageInfo: { hasNextPage: boolean; lastPage: number }; media: AniListMangaMedia[] } }>(
+    query,
+    variables,
+    `manga:filtered:${JSON.stringify(variables)}`
+  );
   return {
     items: data.Page.media || [],
     hasNextPage: Boolean(data.Page.pageInfo?.hasNextPage),
@@ -232,22 +177,129 @@ export async function fetchFilteredManga(
   };
 }
 
-export async function fetchRandomFilteredManga(
-  filters: MangaFilterParams,
-  excludeId?: number
-): Promise<AniListMangaMedia | null> {
-  const firstPage = await fetchFilteredManga(filters, 1, 50);
-  if (firstPage.items.length === 0) return null;
-  let pool = firstPage.items;
-  if (firstPage.hasNextPage) {
-    const randomPage = 1 + Math.floor(Math.random() * Math.min(Math.max(firstPage.lastPage, 2), 8));
-    if (randomPage > 1) {
-      const sampled = await fetchFilteredManga(filters, randomPage, 50).catch(() => null);
-      if (sampled?.items.length) pool = sampled.items;
+export const fetchRandomFilteredManga = (filters: MangaFilterParams, excludeId?: number) =>
+  sampleRandomFromPagedQuery((page, perPage) => fetchFilteredManga(filters, page, perPage), excludeId);
+
+export type SuggestedMangaItem = AniListMangaMedia & {
+  suggestionReason?: string;
+};
+
+export interface MangaSuggestionsResult {
+  items: SuggestedMangaItem[];
+  topGenres: string[];
+  basedOnTitles: string[];
+  profileCount: number;
+  malUsernameUsed: string;
+}
+
+function inferOriginFromFormat(format: string | undefined): 'JP' | 'KR' | 'CN' | null {
+  const upper = (format || '').toUpperCase();
+  if (upper.includes('MANHWA')) return 'KR';
+  if (upper.includes('MANHUA')) return 'CN';
+  if (upper.includes('MANGA') || upper.includes('ONE')) return 'JP';
+  return null;
+}
+
+export async function fetchMalMangaSuggestions(opts: {
+  mangaEntries: MangaEntry[];
+  malConnected: boolean;
+  malUsername?: string;
+  forceRefresh?: boolean;
+  refreshCount?: number;
+}): Promise<MangaSuggestionsResult> {
+  const cleanUser = (opts.malUsername || '').trim();
+  let profileEntries = opts.mangaEntries;
+  let effectiveUsername = cleanUser;
+
+  if (profileEntries.length === 0) {
+    const req = opts.malConnected
+      ? fetch('/api/mal/me/mangalist', { credentials: 'include', headers: malRequestHeaders() })
+      : cleanUser
+        ? fetch(`/api/mal/mangalist?username=${encodeURIComponent(cleanUser)}`)
+        : null;
+    const res = req ? await req.catch(() => null) : null;
+    if (res?.ok) {
+      const json = (await res.json().catch(() => null)) as { username?: string; refreshedToken?: string; entries?: MangaEntry[] } | null;
+      if (json?.refreshedToken) writeMalSessionToken(json.refreshedToken);
+      if (json?.username) effectiveUsername = json.username;
+      if (Array.isArray(json?.entries)) profileEntries = json.entries;
     }
   }
-  const filteredPool = excludeId && pool.length > 1 ? pool.filter((item) => item.id !== excludeId) : pool;
-  return filteredPool[Math.floor(Math.random() * filteredPool.length)] || pool[0] || null;
+
+  const profileSig = profileEntries.slice(0, 60).map((e) => `${e.anilistId || e.malId || e.mangaKey}:${e.rating}:${e.readStatus}`).join(',');
+  const cacheKey = opts.forceRefresh
+    ? undefined
+    : `manga:suggestions:${opts.malConnected ? 'oauth' : 'pub'}:${effectiveUsername.toLowerCase()}:${profileEntries.length}:${profileSig}`;
+
+  return cachedRun(cacheKey, CACHE_TTL_MS, async () => {
+    const refreshOffset = Math.max(0, opts.refreshCount || 0);
+    const { excludedIds, excludedMalIds, genreWeights, extraTagWeights, topGenres, activeSeeds } = buildSuggestionProfileSeeds(
+      profileEntries.map((e) => ({
+        anilistId: e.anilistId,
+        malId: e.malId,
+        title: e.title,
+        rating: e.rating,
+        status: e.readStatus,
+        genres: e.genres,
+        extraTag: inferOriginFromFormat(e.format) || undefined,
+      })),
+      { completed: 'completed', active: 'reading', planned: 'plan_to_read', dropped: 'dropped' },
+      refreshOffset
+    );
+    const dominantOrigin = Array.from(extraTagWeights.entries()).sort((a, b) => b[1] - a[1])[0]?.[0];
+
+    type SeedNode = {
+      id: number;
+      title: { romaji: string; english: string | null };
+      recommendations?: { nodes?: Array<{ rating?: number | null; mediaRecommendation?: (AniListMangaMedia & { isAdult?: boolean }) | null }> };
+    } | null;
+
+    const seedTask =
+      activeSeeds.length > 0
+        ? queryAniListManga<Record<string, SeedNode>>(
+            `query(${activeSeeds.map((_, i) => `$id${i}:Int`).join(',')}){${activeSeeds
+              .map(
+                (s, i) =>
+                  `s${i}:Media(${s.entry.anilistId > 0 ? `id:$id${i}` : `idMal:$id${i}`},type:MANGA){id title{romaji english}recommendations(sort:[RATING_DESC],perPage:14){nodes{rating mediaRecommendation{${MANGA_FIELDS} isAdult}}}}`
+              )
+              .join(' ')}}`,
+            Object.fromEntries(activeSeeds.map((s, i) => [`id${i}`, s.entry.anilistId > 0 ? s.entry.anilistId : s.entry.malId])),
+            `manga:seedrecs:${opts.forceRefresh ? `f${refreshOffset}:` : ''}${activeSeeds.map((s) => s.entry.anilistId || s.entry.malId).join(',')}`
+          ).catch(() => ({} as Record<string, SeedNode>))
+        : Promise.resolve({} as Record<string, SeedNode>);
+
+    const genreTask =
+      topGenres.length > 0
+        ? fetchFilteredManga(
+            { genres: topGenres.slice(0, 3), minScore: 72, status: 'RELEASED', sort: refreshOffset % 2 === 1 ? 'SCORE_DESC' : 'POPULARITY_DESC' },
+            1 + (refreshOffset % 3),
+            48
+          ).catch(() => ({ items: [] as AniListMangaMedia[], hasNextPage: false, lastPage: 1 }))
+        : Promise.resolve({ items: [] as AniListMangaMedia[], hasNextPage: false, lastPage: 1 });
+
+    const [seedRes, genreRes] = await Promise.all([seedTask, genreTask]);
+
+    const { items, basedOnTitles } = rankSuggestionCandidates<AniListMangaMedia>({
+      seedNodes: activeSeeds.map((s, i) => ({ fallbackTitle: s.entry.title, node: seedRes[`s${i}`] })),
+      genreItems: genreRes.items,
+      topGenres,
+      genreWeights,
+      extraTasteBoost: (media) => (dominantOrigin && media.countryOfOrigin === dominantOrigin ? 8 : 0),
+      shouldKeep: (m): m is AniListMangaMedia =>
+        Boolean(m && !m.isAdult && m.status !== 'NOT_YET_RELEASED' && !excludedIds.has(m.id) && !(m.idMal && excludedMalIds.has(m.idMal))),
+      forceRefresh: opts.forceRefresh,
+      refreshOffset,
+      seedSalt: 19,
+    });
+
+    return {
+      items,
+      topGenres: topGenres.slice(0, 3),
+      basedOnTitles,
+      profileCount: profileEntries.length,
+      malUsernameUsed: effectiveUsername,
+    };
+  });
 }
 
 export async function fetchAniListMangaById(id: number): Promise<AniListMangaMedia> {
@@ -317,32 +369,14 @@ export interface ConnectedMangaRelation {
   node: MangaRelationEdge['node'];
 }
 
-export function getConnectedMangaRelations(media?: AniListMangaMedia | null): ConnectedMangaRelation[] {
-  const edges = media?.relations?.edges;
-  if (!Array.isArray(edges) || edges.length === 0) return [];
-  const seen = new Set<string>();
-  const out: ConnectedMangaRelation[] = [];
-  for (const edge of edges) {
-    if (!edge?.node?.id || (edge.node.type !== 'MANGA' && edge.node.type !== 'ANIME')) continue;
-    const dedupeKey = `${edge.node.type}:${edge.node.id}`;
-    if (seen.has(dedupeKey)) continue;
-    seen.add(dedupeKey);
-    const meta = MANGA_RELATION_PRIORITY[edge.relationType] || { order: 10, label: 'Related' };
-    out.push({
-      relationType: edge.relationType,
-      label: edge.node.type === 'ANIME' && edge.relationType === 'ADAPTATION' ? 'Anime Adaptation' : meta.label,
-      node: edge.node,
-    });
-  }
-  return out.sort((a, b) => {
-    const typeScoreA = a.node.type === 'MANGA' ? 0 : 1;
-    const typeScoreB = b.node.type === 'MANGA' ? 0 : 1;
-    if (typeScoreA !== typeScoreB) return typeScoreA - typeScoreB;
-    const pa = MANGA_RELATION_PRIORITY[a.relationType]?.order ?? 99;
-    const pb = MANGA_RELATION_PRIORITY[b.relationType]?.order ?? 99;
-    return pa - pb;
-  });
-}
+export const getConnectedMangaRelations = (media?: AniListMangaMedia | null): ConnectedMangaRelation[] =>
+  mapRelationNodes(
+    media?.relations?.edges,
+    MANGA_RELATION_PRIORITY,
+    (edge) => edge.node?.type === 'MANGA' || edge.node?.type === 'ANIME',
+    (edge, fallback) => (edge.node?.type === 'ANIME' && edge.relationType === 'ADAPTATION' ? 'Anime Adaptation' : fallback),
+    (a, b) => (a.node.type === 'MANGA' ? 0 : 1) - (b.node.type === 'MANGA' ? 0 : 1)
+  );
 
 function normMangaTitleKey(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -398,12 +432,7 @@ function mapMalMangaXmlStatus(rawStatus: string): MangaReadStatus {
 }
 
 export async function parseAndResolveMalMangaXml(xmlText: string): Promise<MalMangaSyncResponse> {
-  const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
-  if (doc.querySelector('parsererror')) {
-    throw new Error('Could not parse XML file. Make sure it is an uncompressed MyAnimeList .xml export.');
-  }
-  const mangaNodes = Array.from(doc.querySelectorAll('myanimelist > manga'));
-  if (mangaNodes.length === 0) throw new Error('No <manga> entries found in this XML file.');
+  const mangaNodes = parseMalXmlElements(xmlText, 'myanimelist > manga', 'manga');
 
   const parsedItems = mangaNodes
     .map((node) => {
@@ -532,68 +561,39 @@ export async function resolveMangaChapterCount(
   };
 }
 
-const chapterPagesCache = new Map<string, { data: MangaPagesResult; expiresAt: number }>();
-const inFlightChapterPages = new Map<string, Promise<MangaPagesResult>>();
 const CHAPTER_CACHE_TTL_MS = 15 * 60 * 1000;
+const makeChapterPagesCacheKey = (sourceId: string, chapterId: string, url?: string, baseUrl?: string) =>
+  `${sourceId}|${chapterId}|${url || ''}|${baseUrl || ''}`;
 
-function makeChapterPagesCacheKey(sourceId: string, chapterId: string, url?: string, baseUrl?: string): string {
-  return `${sourceId}|${chapterId}|${url || ''}|${baseUrl || ''}`;
-}
-
-export function getCachedMangaChapterPages(
-  sourceId: string,
-  chapterId: string,
-  url?: string,
-  baseUrl?: string
-): MangaPagesResult | null {
-  const key = makeChapterPagesCacheKey(sourceId, chapterId, url, baseUrl);
-  const hit = chapterPagesCache.get(key);
-  if (hit && hit.expiresAt > Date.now()) return hit.data;
-  if (hit) chapterPagesCache.delete(key);
+export function getCachedMangaChapterPages(sourceId: string, chapterId: string, url?: string, baseUrl?: string): MangaPagesResult | null {
+  const hit = chapterPagesStore.data.get(makeChapterPagesCacheKey(sourceId, chapterId, url, baseUrl));
+  if (hit && hit.expiresAt > Date.now()) return hit.value as MangaPagesResult;
   return null;
 }
 
-export async function fetchMangaChapterPages(
+export function fetchMangaChapterPages(
   sourceId: string,
   chapterId: string,
   url?: string,
   baseUrl?: string,
   bypassCache = false
 ): Promise<MangaPagesResult> {
-  const key = makeChapterPagesCacheKey(sourceId, chapterId, url, baseUrl);
-  if (!bypassCache) {
-    const cached = getCachedMangaChapterPages(sourceId, chapterId, url, baseUrl);
-    if (cached) return cached;
-
-    const pending = inFlightChapterPages.get(key);
-    if (pending) return pending;
-  }
-
-  const req = (async () => {
-    const params = new URLSearchParams({ source: sourceId, chapterId });
-    if (url) params.set('url', url);
-    if (baseUrl) params.set('baseUrl', baseUrl);
-    const res = await fetch(`/api/manga/pages?${params.toString()}`);
-    const data = (await res.json()) as MangaPagesResult & { error?: string };
-    if (!res.ok) throw new Error(data.error || `Could not load pages (${res.status})`);
-    if (data.pages?.length > 0 && !data.sourceBlocked) {
-      if (chapterPagesCache.size >= 80) {
-        const oldest = chapterPagesCache.keys().next().value;
-        if (oldest !== undefined) chapterPagesCache.delete(oldest);
-      }
-      chapterPagesCache.set(key, { data, expiresAt: Date.now() + CHAPTER_CACHE_TTL_MS });
-    }
-    return data;
-  })();
-
-  inFlightChapterPages.set(key, req);
-  try {
-    return await req;
-  } finally {
-    if (inFlightChapterPages.get(key) === req) {
-      inFlightChapterPages.delete(key);
-    }
-  }
+  return cachedRun(
+    makeChapterPagesCacheKey(sourceId, chapterId, url, baseUrl),
+    CHAPTER_CACHE_TTL_MS,
+    async () => {
+      const params = new URLSearchParams({ source: sourceId, chapterId });
+      if (url) params.set('url', url);
+      if (baseUrl) params.set('baseUrl', baseUrl);
+      const res = await fetch(`/api/manga/pages?${params.toString()}`);
+      const data = (await res.json()) as MangaPagesResult & { error?: string };
+      if (!res.ok) throw new Error(data.error || `Could not load pages (${res.status})`);
+      return data;
+    },
+    (data) => Boolean(data.pages?.length > 0 && !data.sourceBlocked),
+    chapterPagesStore,
+    bypassCache
+  );
 }
 
 export function scoreMangaTitleMatch(queries: string[], candidate: string): number {

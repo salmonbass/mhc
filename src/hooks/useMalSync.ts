@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchAnimeById } from '../lib/anilist';
+import { readMalSessionToken, writeMalSessionToken } from '../lib/apiShared';
 import { resolveMangaMalId } from '../lib/mangaApi';
 import type { WatchStatus, WatchlistEntry } from '../types/anime';
 import type { MangaEntry, MangaReadStatus } from '../types/manga';
 
-const MAL_SESSION_STORAGE_KEY = 'mhc_mal_session_v1';
 const MAL_OAUTH_STORAGE_EVENT_KEY = 'mhc_mal_oauth_result_v1';
 
 export interface MalOAuthStatus {
@@ -78,23 +78,8 @@ interface UseMalSyncOptions {
   onSaveUsername: (username: string) => Promise<void>;
 }
 
-const readStoredToken = (): string | null => {
-  try {
-    const val = window.localStorage.getItem(MAL_SESSION_STORAGE_KEY);
-    return val?.trim() || null;
-  } catch {
-    return null;
-  }
-};
-
-const writeStoredToken = (token: string | null) => {
-  try {
-    if (token?.trim()) window.localStorage.setItem(MAL_SESSION_STORAGE_KEY, token.trim());
-    else window.localStorage.removeItem(MAL_SESSION_STORAGE_KEY);
-  } catch {
-    // Ignore storage errors
-  }
-};
+const readStoredToken = readMalSessionToken;
+const writeStoredToken = (token: string | null) => writeMalSessionToken(token, true);
 
 export function isEmbeddedInIframe(): boolean {
   try {
@@ -385,108 +370,87 @@ export function useMalSync({
     [pollOnce, stopAuthWatchers]
   );
 
-  const pushEntryToMal = useCallback(
-    async (entry: WatchlistEntry): Promise<boolean> => {
-      if (!status.connected) return false;
-      let malId = entry.malId || 0;
-      if (!malId) {
-        malId = await fetchAnimeById(entry.anilistId).then((m) => m.idMal || 0).catch(() => 0);
-      }
-      if (!malId) return false;
-
+  const pushStatus = useCallback(
+    async (endpoint: string, payload: Record<string, unknown>, label: string): Promise<boolean> => {
       try {
-        const res = await malJsonRequest<{ error?: string; refreshedToken?: string }>('/api/mal/status', {
+        const res = await malJsonRequest<{ error?: string; refreshedToken?: string }>(endpoint, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            malId,
-            watchStatus: entry.watchStatus,
-            currentEpisode: entry.currentEpisode,
-            rating: entry.rating,
-            notes: entry.notes,
-          }),
+          body: JSON.stringify(payload),
         });
         if (res.status === 401) {
           setSyncError('MyAnimeList session expired. Reconnect to keep syncing.');
           return false;
         }
         if (!res.ok) {
-          setSyncError(res.data?.error || 'Could not push update to MyAnimeList.');
+          setSyncError(res.data?.error || `Could not push ${label} to MyAnimeList.`);
           return false;
         }
         return true;
       } catch {
-        setSyncError('Network error while pushing update to MyAnimeList.');
+        setSyncError(`Network error while pushing ${label} to MyAnimeList.`);
         return false;
       }
     },
-    [malJsonRequest, status.connected]
+    [malJsonRequest]
   );
 
-  const deleteEntryFromMal = useCallback(
-    async (malId: number): Promise<boolean> => {
-      if (!status.connected || !malId) return false;
+  const deleteStatus = useCallback(
+    async (endpoint: string): Promise<boolean> => {
       try {
-        return (await malJsonRequest(`/api/mal/status/${malId}`, { method: 'DELETE' })).ok;
+        return (await malJsonRequest(endpoint, { method: 'DELETE' })).ok;
       } catch {
         return false;
       }
     },
-    [malJsonRequest, status.connected]
+    [malJsonRequest]
+  );
+
+  const pushEntryToMal = useCallback(
+    async (entry: WatchlistEntry): Promise<boolean> => {
+      if (!status.connected) return false;
+      const malId =
+        entry.malId ||
+        (await fetchAnimeById(entry.anilistId).then((m) => m.idMal || 0).catch(() => 0));
+      if (!malId) return false;
+      return pushStatus(
+        '/api/mal/status',
+        { malId, watchStatus: entry.watchStatus, currentEpisode: entry.currentEpisode, rating: entry.rating, notes: entry.notes },
+        'update'
+      );
+    },
+    [pushStatus, status.connected]
+  );
+
+  const deleteEntryFromMal = useCallback(
+    (malId: number) => (status.connected && malId ? deleteStatus(`/api/mal/status/${malId}`) : Promise.resolve(false)),
+    [deleteStatus, status.connected]
   );
 
   const pushMangaEntryToMal = useCallback(
     async (entry: MangaEntry): Promise<boolean> => {
       if (!status.connected) return false;
       const resolved = await resolveMangaMalId(entry);
-      const malId = resolved.malId;
-      if (!malId) return false;
-
-      try {
-        const res = await malJsonRequest<{ error?: string; refreshedToken?: string }>('/api/mal/manga/status', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            malId,
-            readStatus: entry.readStatus,
-            currentChapter: Math.floor(entry.currentChapter),
-            rating: entry.rating,
-            notes: entry.notes,
-          }),
-        });
-        if (res.status === 401) {
-          setSyncError('MyAnimeList session expired. Reconnect to keep syncing.');
-          return false;
-        }
-        if (!res.ok) {
-          setSyncError(res.data?.error || 'Could not push manga update to MyAnimeList.');
-          return false;
-        }
-        if (!entry.malId && onImportMangaEntries) {
-          void onImportMangaEntries(
-            [{ mangaKey: entry.mangaKey, malId, anilistId: entry.anilistId || resolved.anilistId || 0 }],
-            'merge'
-          );
-        }
-        return true;
-      } catch {
-        setSyncError('Network error while pushing manga update to MyAnimeList.');
-        return false;
+      if (!resolved.malId) return false;
+      const ok = await pushStatus(
+        '/api/mal/manga/status',
+        { malId: resolved.malId, readStatus: entry.readStatus, currentChapter: Math.floor(entry.currentChapter), rating: entry.rating, notes: entry.notes },
+        'manga update'
+      );
+      if (ok && !entry.malId && onImportMangaEntries) {
+        void onImportMangaEntries(
+          [{ mangaKey: entry.mangaKey, malId: resolved.malId, anilistId: entry.anilistId || resolved.anilistId || 0 }],
+          'merge'
+        );
       }
+      return ok;
     },
-    [malJsonRequest, onImportMangaEntries, status.connected]
+    [onImportMangaEntries, pushStatus, status.connected]
   );
 
   const deleteMangaFromMal = useCallback(
-    async (malId: number): Promise<boolean> => {
-      if (!status.connected || !malId) return false;
-      try {
-        return (await malJsonRequest(`/api/mal/manga/status/${malId}`, { method: 'DELETE' })).ok;
-      } catch {
-        return false;
-      }
-    },
-    [malJsonRequest, status.connected]
+    (malId: number) => (status.connected && malId ? deleteStatus(`/api/mal/manga/status/${malId}`) : Promise.resolve(false)),
+    [deleteStatus, status.connected]
   );
 
   const reconcileWithMal = useCallback(

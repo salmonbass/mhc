@@ -1,19 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
+import { serverTimestamp } from 'firebase/firestore';
 import {
-  collection,
-  deleteDoc,
-  doc,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  Timestamp,
-  updateDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+  batchWriteCloudDocs,
+  deleteCloudDoc,
+  subscribeUserCollection,
+  toMillis,
+  updateCloudFields,
+  writeCloudDoc,
+} from '../lib/firestoreSync';
 import {
   clampChapterNum,
   clearLocalMangaLibrary,
@@ -26,15 +21,6 @@ import {
 } from '../lib/mangaStorage';
 import { clampInt, sanitizeCollections } from '../lib/storage';
 import type { AniListMangaMedia, MangaEntry, MangaReadStatus, MangaSearchResult } from '../types/manga';
-
-const toMillis = (val: unknown, fallback = 0): number => {
-  if (val instanceof Timestamp) return val.toMillis();
-  if (typeof val === 'number' && Number.isFinite(val)) return val;
-  if (val && typeof val === 'object' && 'toMillis' in val && typeof (val as { toMillis?: unknown }).toMillis === 'function') {
-    return (val as { toMillis: () => number }).toMillis();
-  }
-  return fallback;
-};
 
 function docToMangaEntry(d: Record<string, unknown>, uid: string, pendingWriteFallbackMs = 0): MangaEntry {
   const nowFallback = pendingWriteFallbackMs || Date.now();
@@ -99,14 +85,12 @@ function mangaToMutableFields(clean: MangaEntry) {
   };
 }
 
-function mangaToCreateDoc(clean: MangaEntry, uid: string) {
-  return {
-    ownerId: uid,
-    mangaKey: clean.mangaKey,
-    ...mangaToMutableFields(clean),
-    createdAt: serverTimestamp(),
-  };
-}
+const mangaToCreateDoc = (clean: MangaEntry, uid: string) => ({
+  ownerId: uid,
+  mangaKey: clean.mangaKey,
+  ...mangaToMutableFields(clean),
+  createdAt: serverTimestamp(),
+});
 
 export function useMangaLibrary(user: User | null, authReady: boolean) {
   const [mangaEntries, setMangaEntries] = useState<MangaEntry[]>(() => loadLocalMangaLibrary());
@@ -131,65 +115,22 @@ export function useMangaLibrary(user: User | null, authReady: boolean) {
       return;
     }
 
-    setLoadingMangaCloud(true);
-    const mangalistPath = `users/${user.uid}/mangalist`;
-    return onSnapshot(
-      query(collection(db, mangalistPath), where('ownerId', '==', user.uid)),
-      async (snapshot) => {
-        let maxServerMs = Date.now();
-        for (const docSnap of snapshot.docs) {
-          if (!docSnap.metadata.hasPendingWrites) {
-            const ts = toMillis(docSnap.data({ serverTimestamps: 'estimate' }).updatedAt, 0);
-            if (ts > maxServerMs) maxServerMs = ts;
-          }
-        }
-        const cloudEntries = snapshot.docs.map((docSnap) =>
-          docToMangaEntry(
-            docSnap.data({ serverTimestamps: 'estimate' }),
-            user.uid,
-            docSnap.metadata.hasPendingWrites ? maxServerMs + 1 : 0
-          )
-        );
-
-        if (migratedUidRef.current !== user.uid) {
-          migratedUidRef.current = user.uid;
-          const localGuest = loadLocalMangaLibrary();
-          if (localGuest.length > 0) {
-            const existingKeys = new Set(cloudEntries.map((e) => e.mangaKey));
-            const toMigrate = localGuest.filter((item) => !existingKeys.has(item.mangaKey));
-            if (toMigrate.length > 0) {
-              try {
-                for (let i = 0; i < toMigrate.length; i += 400) {
-                  const batch = writeBatch(db);
-                  for (const item of toMigrate.slice(i, i + 400)) {
-                    const clean = sanitizeMangaEntry(item, user.uid);
-                    batch.set(doc(db, mangalistPath, clean.mangaKey), mangaToCreateDoc(clean, user.uid));
-                  }
-                  await batch.commit();
-                }
-              } catch (err) {
-                handleFirestoreError(err, OperationType.WRITE, mangalistPath);
-              }
-            }
-            clearLocalMangaLibrary();
-          }
-        }
-
-        cloudEntries.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-        setMangaEntries(cloudEntries);
-        setLoadingMangaCloud(false);
-      },
-      (error) => {
-        setLoadingMangaCloud(false);
-        handleFirestoreError(error, OperationType.LIST, mangalistPath);
-      }
-    );
+    return subscribeUserCollection<MangaEntry>({
+      collectionPath: `users/${user.uid}/mangalist`,
+      uid: user.uid,
+      mapDoc: docToMangaEntry,
+      loadLocal: loadLocalMangaLibrary,
+      clearLocal: clearLocalMangaLibrary,
+      sanitizeItem: sanitizeMangaEntry,
+      getKey: (item) => item.mangaKey,
+      toCreateDoc: mangaToCreateDoc,
+      migratedUidRef,
+      onEntries: setMangaEntries,
+      onLoading: setLoadingMangaCloud,
+    });
   }, [authReady, user]);
 
-  const mangaEntryMap = useMemo(
-    () => new Map(mangaEntries.map((item) => [item.mangaKey, item])),
-    [mangaEntries]
-  );
+  const mangaEntryMap = useMemo(() => new Map(mangaEntries.map((item) => [item.mangaKey, item])), [mangaEntries]);
   const mangaByAnilistMap = useMemo(() => {
     const map = new Map<number, MangaEntry>();
     for (const item of mangaEntries) {
@@ -197,7 +138,6 @@ export function useMangaLibrary(user: User | null, authReady: boolean) {
     }
     return map;
   }, [mangaEntries]);
-
   const mangaByMalMap = useMemo(() => {
     const map = new Map<number, MangaEntry>();
     for (const item of mangaEntries) {
@@ -213,28 +153,34 @@ export function useMangaLibrary(user: User | null, authReady: boolean) {
   const mangaByMalMapRef = useRef(mangaByMalMap);
   mangaByMalMapRef.current = mangaByMalMap;
 
+  const patchLocalManga = useCallback(
+    (mangaKey: string, patch: Partial<MangaEntry>) => {
+      commitLocalManga((prev) =>
+        prev.map((e) => (e.mangaKey === mangaKey ? { ...e, ...patch, updatedAtMs: Date.now() } : e))
+      );
+    },
+    [commitLocalManga]
+  );
+
   const upsertMangaEntry = useCallback(
     async (rawEntry: MangaEntry) => {
       const clean = sanitizeMangaEntry(rawEntry, user ? user.uid : 'local');
       if (!user) {
-        commitLocalManga((prev) => {
-          const exists = prev.some((e) => e.mangaKey === clean.mangaKey);
-          return exists
+        commitLocalManga((prev) =>
+          prev.some((e) => e.mangaKey === clean.mangaKey)
             ? prev.map((e) => (e.mangaKey === clean.mangaKey ? { ...clean, updatedAtMs: Date.now() } : e))
-            : [{ ...clean, createdAtMs: Date.now(), updatedAtMs: Date.now() }, ...prev];
-        });
+            : [{ ...clean, createdAtMs: Date.now(), updatedAtMs: Date.now() }, ...prev]
+        );
         return clean;
       }
-
-      const path = `users/${user.uid}/mangalist/${clean.mangaKey}`;
-      const docRef = doc(db, `users/${user.uid}/mangalist`, clean.mangaKey);
       const existing = mangaEntryMapRef.current.get(clean.mangaKey);
-      try {
-        if (!existing) await setDoc(docRef, mangaToCreateDoc(clean, user.uid));
-        else await updateDoc(docRef, mangaToMutableFields(clean));
-      } catch (err) {
-        handleFirestoreError(err, existing ? OperationType.UPDATE : OperationType.CREATE, path);
-      }
+      await writeCloudDoc(
+        `users/${user.uid}/mangalist`,
+        clean.mangaKey,
+        Boolean(existing),
+        mangaToCreateDoc(clean, user.uid),
+        mangaToMutableFields(clean)
+      );
       return clean;
     },
     [commitLocalManga, user]
@@ -289,38 +235,16 @@ export function useMangaLibrary(user: User | null, authReady: boolean) {
     async (mangaKey: string, nextChapter: number) => {
       const existing = mangaEntryMapRef.current.get(mangaKey);
       if (!existing) return;
-
       const clampedCh = clampChapterNum(nextChapter);
       const maxKnown = existing.totalChapters > 0 ? Math.min(clampedCh, existing.totalChapters) : clampedCh;
       const nextStatus = resolveMangaStatusForChapter(existing.readStatus, maxKnown, existing.totalChapters);
+      if (maxKnown === existing.currentChapter && nextStatus === existing.readStatus) return;
 
-      if (maxKnown === existing.currentChapter && nextStatus === existing.readStatus) {
-        return;
-      }
-
-      if (!user) {
-        commitLocalManga((prev) =>
-          prev.map((e) =>
-            e.mangaKey === mangaKey
-              ? { ...e, currentChapter: maxKnown, readStatus: nextStatus, updatedAtMs: Date.now() }
-              : e
-          )
-        );
-        return;
-      }
-
-      const path = `users/${user.uid}/mangalist/${mangaKey}`;
-      try {
-        await updateDoc(doc(db, `users/${user.uid}/mangalist`, mangaKey), {
-          currentChapter: maxKnown,
-          readStatus: nextStatus,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
-      }
+      const patch = { currentChapter: maxKnown, readStatus: nextStatus };
+      if (!user) return patchLocalManga(mangaKey, patch);
+      await updateCloudFields(`users/${user.uid}/mangalist`, mangaKey, patch);
     },
-    [commitLocalManga, user]
+    [patchLocalManga, user]
   );
 
   const updateMangaTotalChapters = useCallback(
@@ -332,41 +256,18 @@ export function useMangaLibrary(user: User | null, authReady: boolean) {
       const shouldFillCompleted = existing.readStatus === 'completed' && existing.currentChapter < cleanTotal;
       if (existing.totalChapters === cleanTotal && !shouldFillCompleted) return;
 
-      const nextChapter = shouldFillCompleted ? cleanTotal : existing.currentChapter;
-      if (!user) {
-        commitLocalManga((prev) =>
-          prev.map((e) =>
-            e.mangaKey === mangaKey
-              ? { ...e, totalChapters: cleanTotal, currentChapter: nextChapter, updatedAtMs: Date.now() }
-              : e
-          )
-        );
-        return;
-      }
-
-      const path = `users/${user.uid}/mangalist/${mangaKey}`;
-      try {
-        await updateDoc(doc(db, `users/${user.uid}/mangalist`, mangaKey), {
-          totalChapters: cleanTotal,
-          ...(shouldFillCompleted ? { currentChapter: cleanTotal } : {}),
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
-      }
+      const patch = {
+        totalChapters: cleanTotal,
+        ...(shouldFillCompleted ? { currentChapter: cleanTotal } : {}),
+      };
+      if (!user) return patchLocalManga(mangaKey, patch);
+      await updateCloudFields(`users/${user.uid}/mangalist`, mangaKey, patch);
     },
-    [commitLocalManga, user]
+    [patchLocalManga, user]
   );
 
   const updateReadingProgress = useCallback(
-    async (
-      mangaKey: string,
-      chapterId: string,
-      chapterNumber: number,
-      page: number,
-      totalPages: number,
-      flushNow = false
-    ) => {
+    async (mangaKey: string, chapterId: string, chapterNumber: number, page: number, totalPages: number, flushNow = false) => {
       const existing = mangaEntryMapRef.current.get(mangaKey);
       if (!existing || existing.readStatus === 'completed') return;
 
@@ -380,44 +281,18 @@ export function useMangaLibrary(user: User | null, authReady: boolean) {
       lastPageSyncRef.current[mangaKey] = { timeMs: now, page: cleanPage, ch: chapterId };
 
       const bumpedChapter = Math.max(existing.currentChapter, cleanChNum);
-      const nextStatus = resolveMangaStatusForChapter(existing.readStatus, bumpedChapter, existing.totalChapters);
-
-      if (!user) {
-        commitLocalManga((list) =>
-          list.map((e) =>
-            e.mangaKey === mangaKey
-              ? {
-                  ...e,
-                  currentChapter: bumpedChapter,
-                  readStatus: nextStatus,
-                  resumeChapterId: chapterId.slice(0, 240),
-                  resumeChapterNum: cleanChNum,
-                  resumePage: cleanPage,
-                  resumeTotalPages: cleanTotal,
-                  updatedAtMs: now,
-                }
-              : e
-          )
-        );
-        return;
-      }
-
-      const path = `users/${user.uid}/mangalist/${mangaKey}`;
-      try {
-        await updateDoc(doc(db, `users/${user.uid}/mangalist`, mangaKey), {
-          currentChapter: bumpedChapter,
-          readStatus: nextStatus,
-          resumeChapterId: chapterId.slice(0, 240),
-          resumeChapterNum: cleanChNum,
-          resumePage: cleanPage,
-          resumeTotalPages: cleanTotal,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
-      }
+      const patch = {
+        currentChapter: bumpedChapter,
+        readStatus: resolveMangaStatusForChapter(existing.readStatus, bumpedChapter, existing.totalChapters),
+        resumeChapterId: chapterId.slice(0, 240),
+        resumeChapterNum: cleanChNum,
+        resumePage: cleanPage,
+        resumeTotalPages: cleanTotal,
+      };
+      if (!user) return patchLocalManga(mangaKey, patch);
+      await updateCloudFields(`users/${user.uid}/mangalist`, mangaKey, patch);
     },
-    [commitLocalManga, user]
+    [patchLocalManga, user]
   );
 
   const removeMangaEntry = useCallback(
@@ -426,12 +301,7 @@ export function useMangaLibrary(user: User | null, authReady: boolean) {
         commitLocalManga((prev) => prev.filter((e) => e.mangaKey !== mangaKey));
         return;
       }
-      const path = `users/${user.uid}/mangalist/${mangaKey}`;
-      try {
-        await deleteDoc(doc(db, `users/${user.uid}/mangalist`, mangaKey));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, path);
-      }
+      await deleteCloudDoc(`users/${user.uid}/mangalist`, mangaKey);
     },
     [commitLocalManga, user]
   );
@@ -492,23 +362,14 @@ export function useMangaLibrary(user: User | null, authReady: boolean) {
         return cleaned.length;
       }
 
-      const mangalistPath = `users/${user.uid}/mangalist`;
-      try {
-        for (let i = 0; i < cleaned.length; i += 400) {
-          const batch = writeBatch(db);
-          for (const item of cleaned.slice(i, i + 400)) {
-            const ref = doc(db, mangalistPath, item.mangaKey);
-            if (!mangaEntryMapRef.current.has(item.mangaKey)) {
-              batch.set(ref, mangaToCreateDoc(item, user.uid));
-            } else {
-              batch.update(ref, mangaToMutableFields(item));
-            }
-          }
-          await batch.commit();
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, mangalistPath);
-      }
+      await batchWriteCloudDocs(
+        `users/${user.uid}/mangalist`,
+        cleaned,
+        (item) => item.mangaKey,
+        (item) => mangaEntryMapRef.current.has(item.mangaKey),
+        (item) => mangaToCreateDoc(item, user.uid),
+        mangaToMutableFields
+      );
       return cleaned.length;
     },
     [commitLocalManga, user]

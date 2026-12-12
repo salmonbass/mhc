@@ -7,9 +7,11 @@ import {
   getSavedEpisodeSeconds,
   WATCH_STATUS_LABELS,
 } from '../lib/storage';
+import { getCatalogGridClass, useAppearanceSettings } from '../lib/appearance';
 import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS, PANEL_HEADER } from '../lib/ui';
 import type { WatchStatus, WatchlistEntry } from '../types/anime';
 import { AnimePoster } from './AnimePoster';
+import { LibraryStatsGrid, LibraryStatusTabs } from './shared/LibraryShared';
 
 interface WatchlistViewProps {
   entries: WatchlistEntry[];
@@ -50,6 +52,10 @@ const WatchlistRow = memo(function WatchlistRow({
   item,
   idx,
   condensed,
+  showAltTitles,
+  showProgressBars,
+  showScoreBadges,
+  showNotesAndShelves,
   onWatch,
   onStepEpisode,
   onEdit,
@@ -58,6 +64,10 @@ const WatchlistRow = memo(function WatchlistRow({
   item: WatchlistEntry;
   idx: number;
   condensed: boolean;
+  showAltTitles: boolean;
+  showProgressBars: boolean;
+  showScoreBadges: boolean;
+  showNotesAndShelves: boolean;
   onWatch: (entry: WatchlistEntry, ep: number) => void;
   onStepEpisode: (anilistId: number, nextEpisode: number) => Promise<void>;
   onEdit: (entry: WatchlistEntry) => void;
@@ -120,7 +130,7 @@ const WatchlistRow = memo(function WatchlistRow({
               >
                 {item.title}
               </button>
-              {item.titleRomaji && item.titleRomaji !== item.title && (
+              {showAltTitles && item.titleRomaji && item.titleRomaji !== item.title && (
                 <span className="text-[11px] text-[#5D738A] dark:text-[#829BB5] truncate max-w-xs hidden sm:inline">
                   {item.titleRomaji}
                 </span>
@@ -155,7 +165,7 @@ const WatchlistRow = memo(function WatchlistRow({
                 </>
               )}
             </div>
-            {(item.notes || (item.collections && item.collections.length > 0)) && (
+            {showNotesAndShelves && (item.notes || (item.collections && item.collections.length > 0)) && (
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
                 {item.collections?.map((col) => (
                   <button
@@ -175,7 +185,7 @@ const WatchlistRow = memo(function WatchlistRow({
       </div>
 
       <div className={`flex flex-wrap sm:flex-nowrap items-center justify-end ${condensed ? 'gap-2 ml-auto' : 'gap-2.5'} shrink-0`}>
-        {!condensed && (
+        {!condensed && showProgressBars && (
           <div className="w-20 hidden xl:block bg-white dark:bg-[#090E14] border border-[#9FB4C9] dark:border-[#34506E] h-2.5 p-[1px] shrink-0">
             <div
               className="h-full bg-[linear-gradient(180deg,#8EC5FC_0%,#4A89DC_100%)] dark:bg-[linear-gradient(180deg,#60A5FA_0%,#2563EB_100%)]"
@@ -213,27 +223,29 @@ const WatchlistRow = memo(function WatchlistRow({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onEdit(item)}
-          title={item.rating > 0 ? `Score ${item.rating}/10 — click to edit` : 'Click to set score'}
-          aria-label={item.rating > 0 ? `Score ${item.rating} out of 10 for ${item.title}` : `No score set for ${item.title}, click to edit`}
-          className={`${
-            condensed ? 'w-[88px] px-2 py-0.5' : 'w-[102px] px-2.5 py-1'
-          } inline-flex items-baseline justify-between bg-[#F4F8FC] dark:bg-[#090E14] border border-[#9FB4C9] dark:border-[#34506E] hover:border-[#4A89DC] dark:hover:border-[#7CC4FA] transition-colors whitespace-nowrap shrink-0`}
-        >
-          <span className={`${condensed ? 'text-[11px]' : 'text-[13px]'} font-bold text-[#4D6C8C] dark:text-[#8FA8C2]`}>Score</span>
-          {item.rating > 0 ? (
-            <span className={`${condensed ? 'text-[13px]' : 'text-[15px]'} font-extrabold tabular-nums leading-none text-[#B45309] dark:text-amber-400`}>
-              {item.rating}
-              <span className={`${condensed ? 'text-[11px]' : 'text-[13px]'} font-bold text-[#7A6448] dark:text-amber-500/80`}>/10</span>
-            </span>
-          ) : (
-            <span className={`${condensed ? 'text-[13px]' : 'text-[15px]'} font-bold tabular-nums leading-none text-[#7E92A6] dark:text-[#637C96]`}>
-              —<span className={`${condensed ? 'text-[11px]' : 'text-[13px]'} font-semibold opacity-80`}>/10</span>
-            </span>
-          )}
-        </button>
+        {showScoreBadges && (
+          <button
+            type="button"
+            onClick={() => onEdit(item)}
+            title={item.rating > 0 ? `Score ${item.rating}/10 — click to edit` : 'Click to set score'}
+            aria-label={item.rating > 0 ? `Score ${item.rating} out of 10 for ${item.title}` : `No score set for ${item.title}, click to edit`}
+            className={`${
+              condensed ? 'w-[88px] px-2 py-0.5' : 'w-[102px] px-2.5 py-1'
+            } inline-flex items-baseline justify-between bg-[#F4F8FC] dark:bg-[#090E14] border border-[#9FB4C9] dark:border-[#34506E] hover:border-[#4A89DC] dark:hover:border-[#7CC4FA] transition-colors whitespace-nowrap shrink-0`}
+          >
+            <span className={`${condensed ? 'text-[11px]' : 'text-[13px]'} font-bold text-[#4D6C8C] dark:text-[#8FA8C2]`}>Score</span>
+            {item.rating > 0 ? (
+              <span className={`${condensed ? 'text-[13px]' : 'text-[15px]'} font-extrabold tabular-nums leading-none text-[#B45309] dark:text-amber-400`}>
+                {item.rating}
+                <span className={`${condensed ? 'text-[11px]' : 'text-[13px]'} font-bold text-[#7A6448] dark:text-amber-500/80`}>/10</span>
+              </span>
+            ) : (
+              <span className={`${condensed ? 'text-[13px]' : 'text-[15px]'} font-bold tabular-nums leading-none text-[#7E92A6] dark:text-[#637C96]`}>
+                —<span className={`${condensed ? 'text-[11px]' : 'text-[13px]'} font-semibold opacity-80`}>/10</span>
+              </span>
+            )}
+          </button>
+        )}
 
         <button
           type="button"
@@ -278,8 +290,9 @@ export function WatchlistView({
   onOpenMalSync,
   onSyncMalNow,
 }: WatchlistViewProps) {
+  const { settings: appearance, updateSettings } = useAppearanceSettings();
   const [filter, setFilter] = useState<FilterTab>('all');
-  const [sortBy, setSortBy] = useState<SortOption>('updated');
+  const [sortBy, setSortBy] = useState<SortOption>(() => appearance.defaultListSort);
   const [genreFilter, setGenreFilter] = useState('');
   const [collectionFilter, setCollectionFilter] = useState('');
   const [quickInput, setQuickInput] = useState('');
@@ -291,24 +304,15 @@ export function WatchlistView({
   const [rouletteGenre, setRouletteGenre] = useState('');
   const [rouletteLength, setRouletteLength] = useState<'any' | 'short' | 'standard'>('any');
   const [pickedId, setPickedId] = useState<number | null>(null);
-  const [layout, setLayout] = useState<ListLayout>(() => {
-    try {
-      const saved = localStorage.getItem('mhc_watchlist_layout');
-      if (saved === 'standard' || saved === 'condensed' || saved === 'boxes') return saved;
-      if (localStorage.getItem('mhc_watchlist_condensed') === '1') return 'condensed';
-    } catch {
-      // ignore storage errors
-    }
-    return 'standard';
-  });
+  const [layout, setLayout] = useState<ListLayout>(() => appearance.defaultWatchlistLayout);
+
+  useEffect(() => {
+    setLayout(appearance.defaultWatchlistLayout);
+  }, [appearance.defaultWatchlistLayout]);
 
   const handleSelectLayout = (next: ListLayout) => {
     setLayout(next);
-    try {
-      localStorage.setItem('mhc_watchlist_layout', next);
-    } catch {
-      // ignore storage errors
-    }
+    updateSettings({ defaultWatchlistLayout: next });
   };
 
   const handleSelectCollection = useCallback((col: string) => {
@@ -450,7 +454,7 @@ export function WatchlistView({
     <div className="space-y-4">
       <div className="flex flex-col lg:flex-row lg:items-start gap-4">
         {/* Left Sidebar: Collections & Genres */}
-        {(collectionShelves.length > 0 || topGenres.length > 0) && (
+        {appearance.showLibrarySidebar && (collectionShelves.length > 0 || topGenres.length > 0) && (
           <aside aria-label="Watchlist filters" className="hidden lg:block w-56 shrink-0 lg:sticky lg:top-4 border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C]">
             <div className={`${PANEL_HEADER} px-3 py-2 flex items-center justify-between gap-2`}>
               <span className="text-xs font-bold tracking-wide uppercase">Filters</span>
@@ -546,29 +550,26 @@ export function WatchlistView({
 
         {/* Right Main Column */}
         <div className="flex-1 min-w-0 space-y-3">
-          <div className="flex items-center justify-between border-b border-[#C5D5E5] dark:border-[#2A425C] pb-2">
-            <h1 className="text-[20px] font-bold tracking-tight text-[#527EA8] dark:text-[#7CC4FA]">
-              {greeting}
-              {userName ? `, ${userName}` : ''}
-            </h1>
-            <span className="text-xs font-medium text-[#4D6C8C] dark:text-[#93ADC7]">{todayStr}</span>
-          </div>
+          {appearance.showGreeting && (
+            <div className="flex items-center justify-between border-b border-[#C5D5E5] dark:border-[#2A425C] pb-2">
+              <h1 className="text-[20px] font-bold tracking-tight text-[#527EA8] dark:text-[#7CC4FA]">
+                {greeting}
+                {userName ? `, ${userName}` : ''}
+              </h1>
+              <span className="text-xs font-medium text-[#4D6C8C] dark:text-[#93ADC7]">{todayStr}</span>
+            </div>
+          )}
 
-          <section className="grid grid-cols-2 sm:grid-cols-4 bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9EB6CE] dark:border-[#2E4866] divide-y sm:divide-y-0 sm:divide-x divide-[#BBD0E4] dark:divide-[#2A425C]">
-            {[
-              { label: 'Currently watching', val: stats.watching, accent: false },
-              { label: 'Episodes watched', val: stats.totalEpisodesWatched, accent: false },
-              { label: 'Completed series', val: stats.completed, accent: false },
-              { label: 'Mean personal score', val: stats.meanScore, accent: true },
-            ].map((s) => (
-              <div key={s.label} className="px-4 py-2.5">
-                <p className="text-[11px] font-bold text-[#4D6C8C] dark:text-[#93ADC7]">{s.label}</p>
-                <p className={`mt-0.5 text-2xl font-bold tabular-nums ${s.accent ? 'text-[#B45309] dark:text-amber-400' : 'text-[#1E4770] dark:text-[#E6EEF6]'}`}>
-                  {s.val}
-                </p>
-              </div>
-            ))}
-          </section>
+          {appearance.showStatsGrid && (
+            <LibraryStatsGrid
+              items={[
+                { label: 'Currently watching', val: stats.watching },
+                { label: 'Episodes watched', val: stats.totalEpisodesWatched },
+                { label: 'Completed series', val: stats.completed },
+                { label: 'Mean personal score', val: stats.meanScore, accent: true },
+              ]}
+            />
+          )}
 
           {/* Toolbar Strip */}
           <div className="bg-[#F4F8FC] dark:bg-[#131E2C] border border-[#C6D7E8] dark:border-[#2E4866] px-3 py-2.5 space-y-2.5">
@@ -885,23 +886,7 @@ export function WatchlistView({
           {/* Flush Status Tabs + Watchlist Section (all viewports) */}
           <div>
             <div>
-              <div className="flex items-end gap-1 overflow-x-auto">
-                {FILTER_TABS.map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setFilter(tab.id)}
-                    aria-pressed={filter === tab.id}
-                    className={`px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 rounded-t-xs border border-b-0 transition-colors ${
-                      filter === tab.id
-                        ? 'bg-[#FFE27D] text-[#2F1D00] border-[#B5720C]'
-                        : 'bg-[#EEF4FA] dark:bg-[#131E2C] text-[#1E4770] dark:text-[#93ADC7] border-[#9AB0C6] dark:border-[#2E4866] hover:bg-white dark:hover:bg-[#19283B]'
-                    }`}
-                  >
-                    {tab.label} ({countsByStatus[tab.id]})
-                  </button>
-                ))}
-              </div>
+              <LibraryStatusTabs tabs={FILTER_TABS} counts={countsByStatus} activeTab={filter} onSelect={setFilter} />
               {collectionShelves.length > 0 && (
                 <div className="lg:hidden flex flex-wrap items-center gap-1.5 px-3 py-1.5 border border-b-0 border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C]">
                   <span className="text-[11px] font-bold text-[#355A82] dark:text-[#93ADC7] mr-0.5">Shelves:</span>
@@ -975,7 +960,7 @@ export function WatchlistView({
               </div>
 
               {layout === 'boxes' ? (
-                <div className="p-3 bg-white dark:bg-[#0F1722] grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3">
+                <div className={`p-3 bg-white dark:bg-[#0F1722] ${getCatalogGridClass(appearance.gridDensity, 'boxes')}`}>
                   {filteredEntries.map((item) => {
                     const nextEpisode = getNextEpisodeForEntry(item);
                     return (
@@ -1011,7 +996,7 @@ export function WatchlistView({
                               {item.totalEpisodes > 0 ? `/${item.totalEpisodes}` : ''}
                             </span>
                             <div className="flex items-center gap-1.5">
-                              {item.rating > 0 && (
+                              {appearance.showScoreBadges && item.rating > 0 && (
                                 <span className="font-bold text-[#B45309] dark:text-amber-400">{item.rating}/10</span>
                               )}
                               <button
@@ -1037,6 +1022,10 @@ export function WatchlistView({
                       item={item}
                       idx={idx}
                       condensed={layout === 'condensed'}
+                      showAltTitles={appearance.showAltTitles}
+                      showProgressBars={appearance.showProgressBars}
+                      showScoreBadges={appearance.showScoreBadges}
+                      showNotesAndShelves={appearance.showNotesAndShelves}
                       onWatch={onWatch}
                       onStepEpisode={onStepEpisode}
                       onEdit={onEdit}

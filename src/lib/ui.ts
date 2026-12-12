@@ -10,11 +10,9 @@ export const BTN_GREEN =
 export const BTN_TRACKED =
   'bg-[#EEF7F0] dark:bg-[#11241B] text-[#14532D] dark:text-emerald-300 border border-[#6EB884] dark:border-[#2F754B] rounded-xs';
 
-export const PANEL_HEADER =
-  'bg-[linear-gradient(180deg,#89A1B8_0%,#6A8299_100%)] dark:bg-[linear-gradient(180deg,#263950_0%,#1B293B_100%)] text-white border-b border-[#7B94AD] dark:border-[#2E4866]';
+export const PANEL_HEADER = 'mhc-panel-header';
 
-export const MODAL_HEADER =
-  'bg-[linear-gradient(180deg,#70A3D1_0%,#4982B8_100%)] dark:bg-[linear-gradient(180deg,#2C5582_0%,#1A3657_100%)] border-b border-[#3D6E9E] dark:border-[#2A496B] text-white';
+export const MODAL_HEADER = 'mhc-modal-header';
 
 export const INPUT_CLS =
   'bg-white dark:bg-[#090E14] border border-[#6E8EA8] dark:border-[#3A5778] text-[#111111] dark:text-[#F0F6FC] placeholder:text-[#6E849C] focus:outline-none';

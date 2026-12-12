@@ -40,7 +40,7 @@ export function clampInt(value: number, min: number, max: number): number {
   return Number.isFinite(value) ? Math.min(max, Math.max(min, Math.floor(value))) : min;
 }
 
-function readJsonStorage<T>(key: string, fallback: T): T {
+export function readJsonStorage<T>(key: string, fallback: T): T {
   try {
     const raw = window.localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as T) : fallback;
@@ -49,11 +49,19 @@ function readJsonStorage<T>(key: string, fallback: T): T {
   }
 }
 
-function writeJsonStorage(key: string, value: unknown): void {
+export function writeJsonStorage(key: string, value: unknown): void {
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // Ignore storage quota errors in restricted environments
+  }
+}
+
+export function removeStorageKey(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -88,9 +96,16 @@ export function sanitizeCollections(raw: unknown): string[] {
   return out;
 }
 
-export function sanitizeQuality(raw: unknown): VideoQuality {
-  return VALID_QUALITIES.includes(raw as VideoQuality) ? (raw as VideoQuality) : 'auto';
+export function sanitizeGenres(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
+    .slice(0, 10)
+    .map((g) => g.trim().slice(0, 60));
 }
+
+export const sanitizeQuality = (raw: unknown): VideoQuality =>
+  VALID_QUALITIES.includes(raw as VideoQuality) ? (raw as VideoQuality) : 'auto';
 
 export function sanitizeWatchlistEntry(entry: WatchlistEntry, ownerId: string): WatchlistEntry {
   const watchStatus: WatchStatus = VALID_STATUSES.includes(entry.watchStatus) ? entry.watchStatus : 'watching';
@@ -112,10 +127,7 @@ export function sanitizeWatchlistEntry(entry: WatchlistEntry, ownerId: string): 
     rating: clampInt(entry.rating, 0, 10),
     preferredLang: entry.preferredLang === 'dub' ? 'dub' : 'sub',
     notes: (entry.notes || '').slice(0, 1000),
-    genres: (entry.genres || [])
-      .filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
-      .slice(0, 10)
-      .map((g) => g.trim().slice(0, 60)),
+    genres: sanitizeGenres(entry.genres),
     collections: sanitizeCollections(entry.collections),
     nextAiringEpisode: clampInt(entry.nextAiringEpisode, 0, 5000),
     nextAiringAt: clampInt(entry.nextAiringAt, 0, 9999999999),
@@ -169,13 +181,7 @@ export function loadLocalWatchlist(): WatchlistEntry[] {
 
 export const saveLocalWatchlist = (entries: WatchlistEntry[]) => writeJsonStorage(LOCAL_WATCHLIST_KEY, entries);
 
-export function clearLocalWatchlist(): void {
-  try {
-    window.localStorage.removeItem(LOCAL_WATCHLIST_KEY);
-  } catch {
-    // Ignore
-  }
-}
+export const clearLocalWatchlist = () => removeStorageKey(LOCAL_WATCHLIST_KEY);
 
 export function loadLocalPreferences(): UserPreferences {
   const parsed = readJsonStorage<Partial<UserPreferences>>(LOCAL_PREFS_KEY, {});

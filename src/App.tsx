@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BookOpen, Download, Film, LogOut, Moon, Settings, Sun, Upload } from 'lucide-react';
 import type { MangaBrowseSubTab } from './components/MangaBrowseView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
@@ -21,6 +21,9 @@ const MangaReaderView = lazy(() =>
 );
 const MangaUpdatesView = lazy(() =>
   import('./components/MangaUpdatesView').then((m) => ({ default: m.MangaUpdatesView }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
 );
 const TheaterView = lazy(() => import('./components/TheaterView').then((m) => ({ default: m.TheaterView })));
 const WatchlistView = lazy(() => import('./components/WatchlistView').then((m) => ({ default: m.WatchlistView })));
@@ -62,8 +65,16 @@ import {
   resolveStatusForEpisode,
   saveActiveTheaterSession,
 } from './lib/storage';
+import {
+  getContainerWidthClass,
+  importThemePackFromJson,
+  syncResolvedThemeImagesToDom,
+  useAppearanceSettings,
+} from './lib/appearance';
+import { useResolvedBackgroundSrc } from './lib/customMediaStorage';
+import type { SettingsModalTab } from './components/SettingsModal';
 import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS } from './lib/ui';
-import type { AniListMedia, NavTab, TheaterSession, VideoQuality, WatchStatus, WatchlistEntry } from './types/anime';
+import type { AniListMedia, NavTab, TheaterSession, WatchStatus, WatchlistEntry } from './types/anime';
 import type {
   AniListMangaMedia,
   AppMediaMode,
@@ -195,10 +206,30 @@ export default function App() {
     }
   }, [theme]);
 
-  const [mediaMode, setMediaMode] = useState<AppMediaMode>(() => loadMediaMode());
+  const { settings: appearance } = useAppearanceSettings();
+  const bgImageSrc = useResolvedBackgroundSrc(
+    appearance.bgImageSource,
+    appearance.bgImageAssetId,
+    appearance.bgImageUrl
+  );
+  const headerImageSrc = useResolvedBackgroundSrc(
+    appearance.headerImageSource,
+    appearance.headerImageAssetId,
+    appearance.headerImageUrl
+  );
+
+  useEffect(() => {
+    syncResolvedThemeImagesToDom(bgImageSrc, headerImageSrc);
+  }, [bgImageSrc, headerImageSrc]);
+
+  const [mediaMode, setMediaMode] = useState<AppMediaMode>(() =>
+    appearance.startupMediaMode === 'remember' ? loadMediaMode() : appearance.startupMediaMode
+  );
   const [initialSavedManga] = useState(() => loadSavedMangaSession());
   const [mangaTab, setMangaTab] = useState<MangaNavTab>(() =>
-    initialSavedManga?.mangaTab === 'reader' && initialSavedManga.session ? 'reader' : 'library'
+    initialSavedManga?.mangaTab === 'reader' && initialSavedManga.session
+      ? 'reader'
+      : appearance.defaultMangaTab
   );
   const [browseInitialSubTab, setBrowseInitialSubTab] = useState<MangaBrowseSubTab>('discover');
   const [mangaSearch, setMangaSearch] = useState('');
@@ -216,7 +247,9 @@ export default function App() {
 
   const [initialSavedTheater] = useState(() => loadSavedTheaterSession());
   const [activeTab, setActiveTab] = useState<NavTab>(() =>
-    initialSavedTheater?.activeTab === 'theater' && initialSavedTheater.session ? 'theater' : 'watchlist'
+    initialSavedTheater?.activeTab === 'theater' && initialSavedTheater.session
+      ? 'theater'
+      : appearance.defaultAnimeTab
   );
   const [watchlistSearch, setWatchlistSearch] = useState('');
   const [theaterSession, setTheaterSession] = useState<TheaterSession | null>(() => {
@@ -226,13 +259,14 @@ export default function App() {
     return { ...s, startSeconds: savedSec >= 5 ? savedSec : s.startSeconds || 0 };
   });
   const [streamOriginTab, setStreamOriginTab] = useState<NavTab | null>(null);
+  const [returnToMangaFromTheater, setReturnToMangaFromTheater] = useState(false);
   const [editingEntry, setEditingEntry] = useState<WatchlistEntry | null>(null);
   const [malModalOpen, setMalModalOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const [prefsMenuOpen, setPrefsMenuOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsModalTab>('appearance');
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const prefsMenuRef = useRef<HTMLDivElement | null>(null);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const mangaTabRef = useRef(mangaTab);
   mangaTabRef.current = mangaTab;
@@ -248,21 +282,87 @@ export default function App() {
   const malRef = useRef(mal);
   malRef.current = mal;
 
+  const currentViewKey = mediaMode === 'manga' ? `manga:${mangaTab}` : `anime:${activeTab}`;
+  const activeViewKeyRef = useRef(currentViewKey);
+  const scrollPositionsRef = useRef<Record<string, number>>({});
+  const suppressScrollUntilRef = useRef<number>(0);
+  const [visitedViews, setVisitedViews] = useState<Set<string>>(() => new Set([currentViewKey]));
+
   useEffect(() => {
-    if (!prefsMenuOpen && !accountMenuOpen) return;
+    setVisitedViews((prev) => {
+      if (prev.has(currentViewKey)) return prev;
+      const next = new Set(prev);
+      next.add(currentViewKey);
+      return next;
+    });
+  }, [currentViewKey]);
+
+  useEffect(() => {
+    const onScroll = () => {
+      if (performance.now() < suppressScrollUntilRef.current) return;
+      scrollPositionsRef.current[activeViewKeyRef.current] = window.scrollY;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (activeViewKeyRef.current === currentViewKey) return;
+    activeViewKeyRef.current = currentViewKey;
+    suppressScrollUntilRef.current = performance.now() + 200;
+    const targetY = scrollPositionsRef.current[currentViewKey] ?? 0;
+    window.scrollTo({ top: targetY, behavior: 'auto' });
+    const rafId = window.requestAnimationFrame(() => {
+      window.scrollTo({ top: targetY, behavior: 'auto' });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [currentViewKey]);
+
+  const activeTheaterId = theaterSession?.anilistId ?? null;
+  const activeMangaKey = mangaSession?.mangaKey ?? null;
+  const prevActiveTheaterIdRef = useRef<string | number | null>(activeTheaterId);
+  const prevActiveMangaKeyRef = useRef<string | number | null>(activeMangaKey);
+
+  useLayoutEffect(() => {
+    const resets: Array<[string | number | null, React.MutableRefObject<string | number | null>, string]> = [
+      [activeTheaterId, prevActiveTheaterIdRef, 'anime:theater'],
+      [activeMangaKey, prevActiveMangaKeyRef, 'manga:reader'],
+    ];
+    for (const [val, ref, viewKey] of resets) {
+      if (val !== ref.current) {
+        ref.current = val;
+        if (val !== null) {
+          scrollPositionsRef.current[viewKey] = 0;
+          if (currentViewKey === viewKey) {
+            suppressScrollUntilRef.current = performance.now() + 150;
+            window.scrollTo({ top: 0, behavior: 'auto' });
+          }
+        }
+      }
+    }
+  }, [activeMangaKey, activeTheaterId, currentViewKey]);
+
+  const captureOutgoingScroll = useCallback((resetIncomingKey?: string) => {
+    if (performance.now() >= suppressScrollUntilRef.current) {
+      scrollPositionsRef.current[activeViewKeyRef.current] = window.scrollY;
+    }
+    suppressScrollUntilRef.current = performance.now() + 200;
+    if (resetIncomingKey) scrollPositionsRef.current[resetIncomingKey] = 0;
+  }, []);
+
+  const shouldMountView = (viewKey: string) => currentViewKey === viewKey || visitedViews.has(viewKey);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
-      if (prefsMenuOpen && prefsMenuRef.current && !prefsMenuRef.current.contains(target)) {
-        setPrefsMenuOpen(false);
-      }
-      if (accountMenuOpen && accountMenuRef.current && !accountMenuRef.current.contains(target)) {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(target)) {
         setAccountMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setPrefsMenuOpen(false);
         setAccountMenuOpen(false);
       }
     };
@@ -272,7 +372,7 @@ export default function App() {
       document.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [accountMenuOpen, prefsMenuOpen]);
+  }, [accountMenuOpen]);
 
   useEffect(() => {
     saveActiveTheaterSession(activeTab, theaterSession);
@@ -309,23 +409,31 @@ export default function App() {
 
   const navigateToTab = useCallback(
     (nextTab: NavTab) => {
+      setReturnToMangaFromTheater(false);
       if (nextTab === 'theater' && activeTab === 'theater' && theaterSession) {
         setTheaterSession(null);
         setStreamOriginTab(null);
         return;
       }
-      if (nextTab !== activeTab) setActiveTab(nextTab);
+      if (nextTab !== activeTab) {
+        captureOutgoingScroll();
+        setActiveTab(nextTab);
+      }
     },
-    [activeTab, theaterSession]
+    [activeTab, captureOutgoingScroll, theaterSession]
   );
 
   const handleUpdateTheaterSession = useCallback((next: TheaterSession | null) => {
-    if (!next) setStreamOriginTab(null);
+    if (!next) {
+      setStreamOriginTab(null);
+      setReturnToMangaFromTheater(false);
+    }
     setTheaterSession(next);
   }, []);
 
-  const streamOriginLabel =
-    streamOriginTab && streamOriginTab !== 'theater'
+  const streamOriginLabel = returnToMangaFromTheater
+    ? 'Manga Reader'
+    : streamOriginTab && streamOriginTab !== 'theater'
       ? NAV_ITEMS.find((n) => n.id === streamOriginTab)?.label || ''
       : '';
 
@@ -335,11 +443,19 @@ export default function App() {
       episode: number,
       lang: 'sub' | 'dub',
       entry?: WatchlistEntry,
-      media?: AniListMedia
+      media?: AniListMedia,
+      fromMangaReader = false
     ) => {
       const targetEp = Math.max(1, episode);
       recordRecentlyWatched(anilistId, targetEp);
-      setStreamOriginTab(activeTabRef.current !== 'theater' ? activeTabRef.current : null);
+      captureOutgoingScroll('anime:theater');
+      if (fromMangaReader) {
+        setReturnToMangaFromTheater(true);
+        setStreamOriginTab(null);
+      } else {
+        setReturnToMangaFromTheater(false);
+        setStreamOriginTab((prev) => (activeTabRef.current !== 'theater' ? activeTabRef.current : prev));
+      }
       setTheaterSession({
         anilistId,
         episode: targetEp,
@@ -350,7 +466,7 @@ export default function App() {
       });
       setActiveTab('theater');
     },
-    []
+    [captureOutgoingScroll]
   );
 
   const handleWatchEntry = useCallback(
@@ -359,20 +475,25 @@ export default function App() {
     [startStream]
   );
 
-  const handleWatchOffline = useCallback((meta: OfflineEpisodeMeta) => {
-    const tracked = entryMapRef.current.get(meta.anilistId);
-    recordRecentlyWatched(meta.anilistId, meta.episode);
-    setStreamOriginTab(activeTabRef.current !== 'theater' ? activeTabRef.current : null);
-    setTheaterSession({
-      anilistId: meta.anilistId,
-      episode: meta.episode,
-      lang: meta.lang,
-      autoplay: preferencesRef.current.autoplay,
-      startSeconds: getSavedEpisodeSeconds(meta.anilistId, meta.episode, tracked),
-      preferOffline: true,
-    });
-    setActiveTab('theater');
-  }, []);
+  const handleWatchOffline = useCallback(
+    (meta: OfflineEpisodeMeta) => {
+      const tracked = entryMapRef.current.get(meta.anilistId);
+      recordRecentlyWatched(meta.anilistId, meta.episode);
+      captureOutgoingScroll('anime:theater');
+      setReturnToMangaFromTheater(false);
+      setStreamOriginTab((prev) => (activeTabRef.current !== 'theater' ? activeTabRef.current : prev));
+      setTheaterSession({
+        anilistId: meta.anilistId,
+        episode: meta.episode,
+        lang: meta.lang,
+        autoplay: preferencesRef.current.autoplay,
+        startSeconds: getSavedEpisodeSeconds(meta.anilistId, meta.episode, tracked),
+        preferOffline: true,
+      });
+      setActiveTab('theater');
+    },
+    [captureOutgoingScroll]
+  );
 
   const handleWatchMedia = useCallback(
     (media: AniListMedia, episode = 1) => {
@@ -477,21 +598,20 @@ export default function App() {
 
   const navigateToMangaTab = useCallback(
     (nextTab: MangaNavTab, subTab?: MangaBrowseSubTab) => {
-      if (nextTab === 'browse') {
-        if (subTab) {
-          setBrowseInitialSubTab(subTab);
-        } else if (mangaTab !== 'browse') {
-          setBrowseInitialSubTab('discover');
-        }
+      if (nextTab === 'browse' && subTab) {
+        setBrowseInitialSubTab(subTab);
       }
       if (nextTab === 'reader' && mangaTab === 'reader' && mangaSession) {
         setMangaSession(null);
         setMangaOriginTab(null);
         return;
       }
-      if (nextTab !== mangaTab) setMangaTab(nextTab);
+      if (nextTab !== mangaTab) {
+        captureOutgoingScroll();
+        setMangaTab(nextTab);
+      }
     },
-    [mangaSession, mangaTab]
+    [captureOutgoingScroll, mangaSession, mangaTab]
   );
 
   const handleAddOrUpdateRepo = useCallback((repo: MangaRepoRecord) => {
@@ -534,19 +654,29 @@ export default function App() {
     });
   }, []);
 
-  const handleOpenMangaEntry = useCallback((entry: MangaEntry) => {
-    setMangaOriginTab(mangaTabRef.current !== 'reader' ? mangaTabRef.current : null);
-    setMangaSession({
-      mangaKey: entry.mangaKey,
-      title: entry.title,
-      coverImage: entry.coverImage,
-      anilistId: entry.anilistId || undefined,
-      sourceId: entry.sourceId || 'weebcentral',
-      sourceMangaId: entry.sourceMangaId || '',
-      sourceUrl: entry.sourceUrl || '',
-    });
-    setMangaTab('reader');
-  }, []);
+  const openMangaSession = useCallback(
+    (nextSession: MangaReaderSession) => {
+      captureOutgoingScroll('manga:reader');
+      setMangaOriginTab((prev) => (mangaTabRef.current !== 'reader' ? mangaTabRef.current : prev));
+      setMangaSession(nextSession);
+      setMangaTab('reader');
+    },
+    [captureOutgoingScroll]
+  );
+
+  const handleOpenMangaEntry = useCallback(
+    (entry: MangaEntry) =>
+      openMangaSession({
+        mangaKey: entry.mangaKey,
+        title: entry.title,
+        coverImage: entry.coverImage,
+        anilistId: entry.anilistId || undefined,
+        sourceId: entry.sourceId || 'weebcentral',
+        sourceMangaId: entry.sourceMangaId || '',
+        sourceUrl: entry.sourceUrl || '',
+      }),
+    [openMangaSession]
+  );
 
   const handleOpenAniListManga = useCallback(
     (media: AniListMangaMedia) => {
@@ -555,8 +685,7 @@ export default function App() {
         handleOpenMangaEntry(tracked);
         return;
       }
-      setMangaOriginTab(mangaTabRef.current !== 'reader' ? mangaTabRef.current : null);
-      setMangaSession({
+      openMangaSession({
         mangaKey: makeMangaKey({ anilistId: media.id }),
         title: getMangaDisplayTitle(media),
         coverImage: media.coverImage.extraLarge || media.coverImage.large || media.coverImage.medium || '',
@@ -565,24 +694,23 @@ export default function App() {
         sourceMangaId: '',
         anilistMedia: media,
       });
-      setMangaTab('reader');
     },
-    [handleOpenMangaEntry, mangaByAnilistMap]
+    [handleOpenMangaEntry, mangaByAnilistMap, openMangaSession]
   );
 
-  const handleOpenSourceManga = useCallback((item: MangaSearchResult, source: InstalledMangaSource) => {
-    setMangaOriginTab(mangaTabRef.current !== 'reader' ? mangaTabRef.current : null);
-    setMangaSession({
-      mangaKey: makeMangaKey({ sourceId: item.sourceId || source.sourceId, sourceMangaId: item.sourceMangaId }),
-      title: item.title,
-      coverImage: item.coverImage,
-      sourceId: item.sourceId || (source.adapterId === 'generic' ? source.sourceId : source.adapterId),
-      sourceMangaId: item.sourceMangaId,
-      sourceUrl: item.sourceUrl,
-      baseUrl: item.baseUrl || source.baseUrl,
-    });
-    setMangaTab('reader');
-  }, []);
+  const handleOpenSourceManga = useCallback(
+    (item: MangaSearchResult, source: InstalledMangaSource) =>
+      openMangaSession({
+        mangaKey: makeMangaKey({ sourceId: item.sourceId || source.sourceId, sourceMangaId: item.sourceMangaId }),
+        title: item.title,
+        coverImage: item.coverImage,
+        sourceId: item.sourceId || (source.adapterId === 'generic' ? source.sourceId : source.adapterId),
+        sourceMangaId: item.sourceMangaId,
+        sourceUrl: item.sourceUrl,
+        baseUrl: item.baseUrl || source.baseUrl,
+      }),
+    [openMangaSession]
+  );
 
   const handleOpenUpdateChapter = useCallback(
     async (
@@ -599,8 +727,7 @@ export default function App() {
           totalChapters: entry.totalChapters || resolved.totalChapters,
         });
       }
-      setMangaOriginTab(mangaTabRef.current !== 'reader' ? mangaTabRef.current : null);
-      setMangaSession({
+      openMangaSession({
         mangaKey: entry.mangaKey,
         title: entry.title,
         coverImage: entry.coverImage,
@@ -613,9 +740,8 @@ export default function App() {
         chapterNumber: chapter.chapterNumber,
         startPage: entry.resumeChapterId === chapter.id ? entry.resumePage || 0 : 0,
       });
-      setMangaTab('reader');
     },
-    [upsertMangaEntry]
+    [openMangaSession, upsertMangaEntry]
   );
 
   const handleTrackAndBindSource = useCallback(
@@ -666,13 +792,15 @@ export default function App() {
     [upsertMangaEntry, user]
   );
 
+  const withMangaMalSync = useCallback(async (promise: Promise<MangaEntry>) => {
+    const saved = await promise;
+    if (malRef.current.malStatus.connected) void malRef.current.pushMangaEntryToMal(saved);
+    return saved;
+  }, []);
+
   const handleUpsertMangaAndSync = useCallback(
-    async (entry: MangaEntry) => {
-      const saved = await upsertMangaEntry(entry);
-      if (malRef.current.malStatus.connected) void malRef.current.pushMangaEntryToMal(saved);
-      return saved;
-    },
-    [upsertMangaEntry]
+    (entry: MangaEntry) => withMangaMalSync(upsertMangaEntry(entry)),
+    [upsertMangaEntry, withMangaMalSync]
   );
 
   const handleStepChapterAndSync = useCallback(
@@ -700,30 +828,20 @@ export default function App() {
   );
 
   const handleTrackAniListMangaAndSync = useCallback(
-    async (media: AniListMangaMedia, options?: { readStatus?: MangaReadStatus; currentChapter?: number }) => {
-      const saved = await trackAniListManga(media, options);
-      if (malRef.current.malStatus.connected) void malRef.current.pushMangaEntryToMal(saved);
-      return saved;
-    },
-    [trackAniListManga]
+    (media: AniListMangaMedia, options?: { readStatus?: MangaReadStatus; currentChapter?: number }) =>
+      withMangaMalSync(trackAniListManga(media, options)),
+    [trackAniListManga, withMangaMalSync]
   );
 
   const handleTrackSourceMangaAndSync = useCallback(
-    async (item: MangaSearchResult, options?: { readStatus?: MangaReadStatus; currentChapter?: number }) => {
-      const saved = await trackSourceManga(item, options);
-      if (malRef.current.malStatus.connected) void malRef.current.pushMangaEntryToMal(saved);
-      return saved;
-    },
-    [trackSourceManga]
+    (item: MangaSearchResult, options?: { readStatus?: MangaReadStatus; currentChapter?: number }) =>
+      withMangaMalSync(trackSourceManga(item, options)),
+    [trackSourceManga, withMangaMalSync]
   );
 
   const handleTrackAndBindSourceAndSync = useCallback(
-    async (opts: Parameters<typeof handleTrackAndBindSource>[0]) => {
-      const saved = await handleTrackAndBindSource(opts);
-      if (malRef.current.malStatus.connected) void malRef.current.pushMangaEntryToMal(saved);
-      return saved;
-    },
-    [handleTrackAndBindSource]
+    (opts: Parameters<typeof handleTrackAndBindSource>[0]) => withMangaMalSync(handleTrackAndBindSource(opts)),
+    [handleTrackAndBindSource, withMangaMalSync]
   );
 
   const handleUpdateReadingProgressAndSync = useCallback(
@@ -823,7 +941,17 @@ export default function App() {
     e.target.value = '';
     if (!file) return;
     try {
-      const parsed = JSON.parse(await file.text()) as Array<WatchlistEntry | MangaEntry>;
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (parsed as { mhcThemePack?: number }).mhcThemePack === 1) {
+        const res = await importThemePackFromJson(rawText);
+        setImportNotice(
+          res.importedImageCount > 0
+            ? `Imported theme pack with ${res.importedImageCount} embedded image${res.importedImageCount > 1 ? 's' : ''}.`
+            : 'Imported theme pack appearance settings.'
+        );
+        return;
+      }
       if (!Array.isArray(parsed)) {
         setImportNotice('Invalid JSON format: expected an array of entries.');
         return;
@@ -851,17 +979,42 @@ export default function App() {
   const isActiveMangaReader = mediaMode === 'manga' && mangaTab === 'reader' && Boolean(mangaSession);
 
   return (
-    <div className="min-h-screen bg-[#E9EFF5] dark:bg-[#080D14] text-[#1A2430] dark:text-[#E6EEF6] pb-10">
+    <div
+      className={`relative min-h-screen text-[#1A2430] dark:text-[#E6EEF6] pb-10 ${
+        appearance.bgThemePreset !== 'default' && appearance.containerWidth !== 'full'
+          ? 'sm:px-3 sm:pt-3'
+          : ''
+      }`}
+    >
+      <div aria-hidden="true" className="mhc-bg-layer" />
+      <div aria-hidden="true" className="mhc-bg-overlay" />
       <div
-        className={`${
-          isActiveMangaReader ? 'max-w-[1760px]' : 'max-w-[1360px]'
-        } mx-auto bg-white dark:bg-[#0F1722] border-x border-b border-[#98B2CD] dark:border-[#2A4365] shadow-sm min-h-screen flex flex-col`}
+        className={`relative z-10 ${getContainerWidthClass(
+          appearance.containerWidth,
+          isActiveMangaReader
+        )} mx-auto mhc-shell-surface mhc-shell border-x ${
+          appearance.bgThemePreset !== 'default' && appearance.containerWidth !== 'full'
+            ? 'sm:border-t'
+            : ''
+        } border-b shadow-sm min-h-screen flex flex-col`}
       >
-        <header className="bg-[linear-gradient(180deg,#A8CEE9_0%,#72A8D8_48%,#5892CA_100%)] dark:bg-[linear-gradient(180deg,#2C5582_0%,#1A3657_50%,#122742_100%)] border-b border-[#3F73A6] dark:border-[#2A496B]">
+        <header
+          className={`${headerImageSrc ? 'mhc-app-header-image' : 'mhc-app-header'} ${
+            appearance.stickyHeader ? 'sticky top-0 z-30 shadow-md' : ''
+          }`}
+        >
           <div className="px-4 sm:px-5 pt-3 pb-2.5 flex flex-col md:flex-row md:items-center gap-3">
             <button
               type="button"
-              onClick={() => (mediaMode === 'manga' ? setMangaTab('library') : setActiveTab('watchlist'))}
+              onClick={() => {
+                captureOutgoingScroll();
+                if (mediaMode === 'manga') {
+                  if (mangaTab !== 'library') setMangaTab('library');
+                } else {
+                  setReturnToMangaFromTheater(false);
+                  if (activeTab !== 'watchlist') setActiveTab('watchlist');
+                }
+              }}
               className="flex items-center gap-2 shrink-0 text-left group"
             >
               <MhcLogo />
@@ -879,10 +1032,17 @@ export default function App() {
                     const val = e.target.value;
                     if (mediaMode === 'manga') {
                       setMangaSearch(val);
-                      if (mangaTab !== 'library') setMangaTab('library');
+                      if (mangaTab !== 'library') {
+                        captureOutgoingScroll();
+                        setMangaTab('library');
+                      }
                     } else {
                       setWatchlistSearch(val);
-                      if (activeTab !== 'watchlist') setActiveTab('watchlist');
+                      setReturnToMangaFromTheater(false);
+                      if (activeTab !== 'watchlist') {
+                        captureOutgoingScroll();
+                        setActiveTab('watchlist');
+                      }
                     }
                   }}
                   placeholder={mediaMode === 'manga' ? 'Filter your manga library...' : 'Filter your anime list...'}
@@ -910,85 +1070,20 @@ export default function App() {
             <div className="flex items-center justify-end gap-2 shrink-0">
               <PWAInstallButton />
 
-              <div className="relative" ref={prefsMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPrefsMenuOpen((o) => !o);
-                    setAccountMenuOpen(false);
-                  }}
-                  aria-expanded={prefsMenuOpen}
-                  aria-haspopup="menu"
-                  aria-label="Player & offline preferences"
-                  title="Player & offline preferences"
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold shadow-xs whitespace-nowrap shrink-0 ${BTN_SILVER}`}
-                >
-                  <Settings className="w-3.5 h-3.5 text-[#1E4770] dark:text-[#7CC4FA]" />
-                  <span className="hidden sm:inline">Prefs</span>
-                </button>
-                {prefsMenuOpen && (
-                  <div
-                    role="menu"
-                    className="absolute right-0 mt-1.5 w-64 bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-xs p-2.5 shadow-xl z-40 space-y-2 text-[#1A2430] dark:text-[#E6EEF6]"
-                  >
-                    <p className="text-[11px] font-bold uppercase tracking-wide text-[#355A82] dark:text-[#93ADC7] border-b border-[#D7E1EC] dark:border-[#213347] pb-1">
-                      Player &amp; Offline Settings
-                    </p>
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span>Default Audio</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void updatePreferences({ preferredLang: preferences.preferredLang === 'sub' ? 'dub' : 'sub' })
-                        }
-                        className={`px-2 py-0.5 text-xs font-bold ${BTN_SILVER}`}
-                      >
-                        {preferences.preferredLang.toUpperCase()}
-                      </button>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span>Default Quality</span>
-                      <select
-                        value={preferences.preferredQuality || 'auto'}
-                        onChange={(e) => void updatePreferences({ preferredQuality: e.target.value as VideoQuality })}
-                        aria-label="Default video quality"
-                        className={`px-1.5 py-0.5 text-xs font-bold ${INPUT_CLS}`}
-                      >
-                        <option value="auto">Auto</option>
-                        <option value="1080p">1080p</option>
-                        <option value="720p">720p</option>
-                        <option value="480p">480p</option>
-                      </select>
-                    </div>
-                    {[
-                      { key: 'autoSkipIntro' as const, label: 'Auto-skip intro' },
-                      { key: 'autoCleanOffline' as const, label: 'Auto-remove watched offline' },
-                      { key: 'autoPreloadNext' as const, label: 'Auto-preload next on Wi-Fi' },
-                    ].map((opt) => {
-                      const on = Boolean(preferences[opt.key]);
-                      return (
-                        <button
-                          key={opt.key}
-                          type="button"
-                          onClick={() => void updatePreferences({ [opt.key]: !on })}
-                          className="w-full flex items-center justify-between gap-2 py-1 text-left text-xs hover:bg-[#EDF4FB] dark:hover:bg-[#19283B] px-1 rounded-xs"
-                        >
-                          <span>{opt.label}</span>
-                          <span
-                            className={`px-1.5 py-0.5 text-[10px] font-bold border rounded-xs ${
-                              on
-                                ? 'bg-[#E8F3D4] dark:bg-[#1E2E14] text-[#1D3B06] dark:text-[#D9F99D] border-[#79AC30]'
-                                : 'bg-[#F4F8FC] dark:bg-[#131E2C] text-[#5D738A] border-[#B8C9DA] dark:border-[#2E4866]'
-                            }`}
-                          >
-                            {on ? 'ON' : 'OFF'}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setAccountMenuOpen(false);
+                  setSettingsInitialTab('appearance');
+                  setSettingsModalOpen(true);
+                }}
+                aria-label="Open layout, appearance, and player settings"
+                title="Customize layout, appearance & settings"
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold shadow-xs whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+              >
+                <Settings className="w-3.5 h-3.5 text-[#1E4770] dark:text-[#7CC4FA]" />
+                <span className="hidden sm:inline">Settings</span>
+              </button>
 
               <button
                 type="button"
@@ -1007,10 +1102,7 @@ export default function App() {
                   <>
                     <button
                       type="button"
-                      onClick={() => {
-                        setAccountMenuOpen((o) => !o);
-                        setPrefsMenuOpen(false);
-                      }}
+                      onClick={() => setAccountMenuOpen((o) => !o)}
                       aria-expanded={accountMenuOpen}
                       aria-haspopup="menu"
                       className={`px-3 py-1.5 text-xs font-bold shadow-xs whitespace-nowrap max-w-[160px] truncate ${BTN_GOLD}`}
@@ -1085,30 +1177,31 @@ export default function App() {
                 aria-label="Switch media mode"
                 className="mb-1 flex items-center p-0.5 rounded-xs bg-[#1E4770]/50 dark:bg-[#0B1624] border border-[#3B6D9E] dark:border-[#2E4F75]"
               >
-                <button
-                  type="button"
-                  onClick={() => setMediaMode('anime')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-xs transition-colors whitespace-nowrap shrink-0 ${
-                    mediaMode === 'anime'
-                      ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] shadow-xs'
-                      : 'text-[#DCE7F2] hover:text-white'
-                  }`}
-                >
-                  <Film className="w-3 h-3" />
-                  Anime
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMediaMode('manga')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-xs transition-colors whitespace-nowrap shrink-0 ${
-                    mediaMode === 'manga'
-                      ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] shadow-xs'
-                      : 'text-[#DCE7F2] hover:text-white'
-                  }`}
-                >
-                  <BookOpen className="w-3 h-3" />
-                  Manga
-                </button>
+                {(
+                  [
+                    { mode: 'anime' as const, label: 'Anime', Icon: Film },
+                    { mode: 'manga' as const, label: 'Manga', Icon: BookOpen },
+                  ] as const
+                ).map(({ mode, label, Icon }) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      if (mediaMode !== mode) {
+                        captureOutgoingScroll();
+                        setMediaMode(mode);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-xs transition-colors whitespace-nowrap shrink-0 ${
+                      mediaMode === mode
+                        ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] shadow-xs'
+                        : 'text-[#DCE7F2] hover:text-white'
+                    }`}
+                  >
+                    <Icon className="w-3 h-3" />
+                    {label}
+                  </button>
+                ))}
               </div>
 
               <nav aria-label="Primary navigation" className="flex items-end gap-1.5 text-xs font-bold">
@@ -1166,223 +1259,290 @@ export default function App() {
         </header>
 
         <main className={`flex-1 ${isActiveMangaReader ? 'p-2.5 sm:p-3.5' : 'p-4 sm:p-5'}`}>
-          {toastError && (
-            <div className="mb-4 bg-[#FEF2F2] dark:bg-rose-950/40 border border-[#FCA5A5] dark:border-rose-700/60 px-4 py-2.5 flex items-center justify-between gap-4">
-              <p className="text-xs text-[#991B1B] dark:text-rose-300">{toastError}</p>
-              <button
-                type="button"
-                onClick={clearToastError}
-                className="text-xs font-bold text-[#991B1B] dark:text-rose-300 underline whitespace-nowrap shrink-0"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {importNotice && (
-            <div className="mb-4 bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#6D9BC7] dark:border-[#34506E] px-4 py-2.5 flex items-center justify-between gap-4">
-              <p className="text-xs text-[#1E4770] dark:text-[#E6EEF6]">{importNotice}</p>
-              <button
-                type="button"
-                onClick={() => setImportNotice(null)}
-                className="text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] underline whitespace-nowrap shrink-0"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
+          {[
+            toastError
+              ? {
+                  key: 'err',
+                  text: toastError,
+                  onDismiss: clearToastError,
+                  boxCls: 'bg-[#FEF2F2] dark:bg-rose-950/40 border-[#FCA5A5] dark:border-rose-700/60',
+                  textCls: 'text-[#991B1B] dark:text-rose-300',
+                  btnCls: 'text-[#991B1B] dark:text-rose-300',
+                }
+              : null,
+            importNotice
+              ? {
+                  key: 'notice',
+                  text: importNotice,
+                  onDismiss: () => setImportNotice(null),
+                  boxCls: 'bg-[#EEF4FA] dark:bg-[#131E2C] border-[#6D9BC7] dark:border-[#34506E]',
+                  textCls: 'text-[#1E4770] dark:text-[#E6EEF6]',
+                  btnCls: 'text-[#004C99] dark:text-[#7CC4FA]',
+                }
+              : null,
+          ]
+            .filter((b): b is NonNullable<typeof b> => Boolean(b))
+            .map((b) => (
+              <div key={b.key} className={`mb-4 border px-4 py-2.5 flex items-center justify-between gap-4 ${b.boxCls}`}>
+                <p className={`text-xs ${b.textCls}`}>{b.text}</p>
+                <button
+                  type="button"
+                  onClick={b.onDismiss}
+                  className={`text-xs font-bold underline whitespace-nowrap shrink-0 ${b.btnCls}`}
+                >
+                  Dismiss
+                </button>
+              </div>
+            ))}
 
           <Suspense fallback={<ViewLoadingFallback />}>
-            {mediaMode === 'anime' && activeTab === 'watchlist' && (
-            <WatchlistView
-              entries={entries}
-              loading={loadingCloud}
-              userName={user?.displayName || ''}
-              searchQuery={watchlistSearch}
-              onSearchQueryChange={setWatchlistSearch}
-              linkedMalUsername={mal.malStatus.username || preferences.malUsername}
-              malConnected={mal.malStatus.connected}
-              malSyncing={mal.malSyncing}
-              onWatch={handleWatchEntry}
-              onStepEpisode={handleStepEpisodeAndSync}
-              onEdit={setEditingEntry}
-              onGoDiscover={handleGoDiscover}
-              onGoTheater={handleGoTheater}
-              onQuickAddByRef={handleQuickAddByRef}
-              onOpenMalSync={handleOpenMalSync}
-              onSyncMalNow={async () => {
-                const res = await mal.reconcileWithMal(false);
-                if (res) {
-                  const detail =
-                    res.mangaPulled > 0 || res.mangaPushed > 0
-                      ? ` (${res.pulled} pulled / ${res.pushed} pushed anime, ${res.mangaPulled} pulled / ${res.mangaPushed} pushed manga)`
-                      : ` (${res.pulled} pulled, ${res.pushed} pushed)`;
-                  setImportNotice(`Synced with MyAnimeList${detail}.`);
+            {shouldMountView('anime:watchlist') && (
+              <div className={mediaMode === 'anime' && activeTab === 'watchlist' ? 'block' : 'hidden'}>
+                <WatchlistView
+                  entries={entries}
+                  loading={loadingCloud}
+                  userName={user?.displayName || ''}
+                  searchQuery={watchlistSearch}
+                  onSearchQueryChange={setWatchlistSearch}
+                  linkedMalUsername={mal.malStatus.username || preferences.malUsername}
+                  malConnected={mal.malStatus.connected}
+                  malSyncing={mal.malSyncing}
+                  onWatch={handleWatchEntry}
+                  onStepEpisode={handleStepEpisodeAndSync}
+                  onEdit={setEditingEntry}
+                  onGoDiscover={handleGoDiscover}
+                  onGoTheater={handleGoTheater}
+                  onQuickAddByRef={handleQuickAddByRef}
+                  onOpenMalSync={handleOpenMalSync}
+                  onSyncMalNow={async () => {
+                    const res = await mal.reconcileWithMal(false);
+                    if (res) {
+                      const detail =
+                        res.mangaPulled > 0 || res.mangaPushed > 0
+                          ? ` (${res.pulled} pulled / ${res.pushed} pushed anime, ${res.mangaPulled} pulled / ${res.mangaPushed} pushed manga)`
+                          : ` (${res.pulled} pulled, ${res.pushed} pushed)`;
+                      setImportNotice(`Synced with MyAnimeList${detail}.`);
+                    }
+                  }}
+                />
+              </div>
+            )}
+
+            {shouldMountView('anime:discover') && (
+              <div className={mediaMode === 'anime' && activeTab === 'discover' ? 'block' : 'hidden'}>
+                <DiscoverView
+                  key="discover"
+                  mode="discover"
+                  entries={entries}
+                  entryMap={entryMap}
+                  malConnected={mal.malStatus.connected}
+                  malUsername={mal.malStatus.username || preferences.malUsername}
+                  onOpenMalSync={handleOpenMalSync}
+                  onWatchMedia={handleWatchMedia}
+                  onTrackMedia={(media) =>
+                    handleTrackAndSync(media, {
+                      watchStatus: 'plan_to_watch',
+                      currentEpisode: 0,
+                    })
+                  }
+                  onEditEntry={setEditingEntry}
+                />
+              </div>
+            )}
+
+            {shouldMountView('anime:airing') && (
+              <div className={mediaMode === 'anime' && activeTab === 'airing' ? 'block' : 'hidden'}>
+                <DiscoverView
+                  key="airing"
+                  mode="airing"
+                  entries={entries}
+                  entryMap={entryMap}
+                  malConnected={mal.malStatus.connected}
+                  malUsername={mal.malStatus.username || preferences.malUsername}
+                  onOpenMalSync={handleOpenMalSync}
+                  onWatchMedia={handleWatchMedia}
+                  onTrackMedia={(media) =>
+                    handleTrackAndSync(media, {
+                      watchStatus: 'watching',
+                      currentEpisode: 0,
+                    })
+                  }
+                  onEditEntry={setEditingEntry}
+                />
+              </div>
+            )}
+
+            {mediaMode === 'anime' && activeTab === 'theater' && (
+              <TheaterView
+                session={theaterSession}
+                entries={entries}
+                entryMap={entryMap}
+                userName={user?.displayName || ''}
+                defaultLang={preferences.preferredLang}
+                defaultAutoplay={preferences.autoplay}
+                preferences={preferences}
+                onUpdatePreferences={updatePreferences}
+                onUpdateSession={handleUpdateTheaterSession}
+                onWatchEntry={handleWatchEntry}
+                onWatchOffline={handleWatchOffline}
+                onWatchMedia={handleWatchMedia}
+                onMarkEpisodeWatched={handleMarkEpisodeWatched}
+                onSavePlaybackProgress={updatePlaybackProgress}
+                onDismissContinueWatching={dismissContinueWatching}
+                onUpdateEntry={handleUpsertAndSync}
+                onTrackMedia={(media, status) =>
+                  handleTrackAndSync(media, { watchStatus: status ?? 'watching', currentEpisode: 0 })
                 }
-              }}
-            />
-          )}
-
-          {mediaMode === 'anime' && (activeTab === 'discover' || activeTab === 'airing') && (
-            <DiscoverView
-              mode={activeTab}
-              entries={entries}
-              entryMap={entryMap}
-              onWatchMedia={handleWatchMedia}
-              onTrackMedia={(media) =>
-                handleTrackAndSync(media, {
-                  watchStatus: activeTab === 'airing' ? 'watching' : 'plan_to_watch',
-                  currentEpisode: 0,
-                })
-              }
-              onEditEntry={setEditingEntry}
-            />
-          )}
-
-          {mediaMode === 'anime' && activeTab === 'theater' && (
-            <TheaterView
-              session={theaterSession}
-              entries={entries}
-              entryMap={entryMap}
-              userName={user?.displayName || ''}
-              defaultLang={preferences.preferredLang}
-              defaultAutoplay={preferences.autoplay}
-              preferences={preferences}
-              onUpdatePreferences={updatePreferences}
-              onUpdateSession={handleUpdateTheaterSession}
-              onWatchEntry={handleWatchEntry}
-              onWatchOffline={handleWatchOffline}
-              onWatchMedia={handleWatchMedia}
-              onMarkEpisodeWatched={handleMarkEpisodeWatched}
-              onSavePlaybackProgress={updatePlaybackProgress}
-              onDismissContinueWatching={dismissContinueWatching}
-              onUpdateEntry={handleUpsertAndSync}
-              onTrackMedia={(media, status) =>
-                handleTrackAndSync(media, { watchStatus: status ?? 'watching', currentEpisode: 0 })
-              }
-              onGoDiscover={() => navigateToTab('discover')}
-              onBack={
-                streamOriginLabel
-                  ? () => {
-                      if (streamOriginTab && streamOriginTab !== 'theater') {
-                        setActiveTab(streamOriginTab);
-                        setStreamOriginTab(null);
+                onGoDiscover={() => navigateToTab('discover')}
+                onBack={
+                  returnToMangaFromTheater
+                    ? () => {
+                        captureOutgoingScroll();
+                        setReturnToMangaFromTheater(false);
+                        setMediaMode('manga');
+                        setMangaTab('reader');
                       }
-                    }
-                  : undefined
-              }
-              backLabel={streamOriginLabel}
-            />
-          )}
-
-          {mediaMode === 'manga' && mangaTab === 'library' && (
-            <MangaLibraryView
-              entries={mangaEntries}
-              loading={loadingMangaCloud}
-              userName={user?.displayName || ''}
-              searchQuery={mangaSearch}
-              onSearchQueryChange={setMangaSearch}
-              onReadEntry={handleOpenMangaEntry}
-              onStepChapter={handleStepChapterAndSync}
-              onEdit={setEditingManga}
-              onRefreshChapterTotals={() => syncMangaChapterTotals(true)}
-              syncingTotals={syncingMangaTotals}
-              onGoBrowse={() => navigateToMangaTab('browse', 'discover')}
-              onGoRepos={() => navigateToMangaTab('browse', 'repos')}
-            />
-          )}
-
-          {mediaMode === 'manga' && mangaTab === 'updates' && (
-            <MangaUpdatesView
-              mangaEntries={mangaEntries}
-              installedSources={installedSources}
-              onOpenChapter={(entry, chapter, resolved) => void handleOpenUpdateChapter(entry, chapter, resolved)}
-              onOpenEntry={handleOpenMangaEntry}
-              onSyncTotalChapters={handleUpdateMangaTotalChapters}
-              onGoBrowse={() => navigateToMangaTab('browse', 'discover')}
-            />
-          )}
-
-          {mediaMode === 'manga' && mangaTab === 'browse' && (
-            <MangaBrowseView
-              initialSubTab={browseInitialSubTab}
-              onSubTabChange={setBrowseInitialSubTab}
-              mangaEntries={mangaEntries}
-              mangaByAnilistMap={mangaByAnilistMap}
-              repos={mangaRepos}
-              installedSources={installedSources}
-              onAddOrUpdateRepo={handleAddOrUpdateRepo}
-              onRemoveRepo={handleRemoveRepo}
-              onInstallExtension={handleInstallExtension}
-              onUninstallExtension={handleUninstallExtension}
-              onOpenAniListManga={handleOpenAniListManga}
-              onTrackAniListManga={async (media) => {
-                await handleTrackAniListMangaAndSync(media, { readStatus: 'plan_to_read', currentChapter: 0 });
-              }}
-              onOpenSourceManga={handleOpenSourceManga}
-              onTrackSourceManga={async (item) => {
-                await handleTrackSourceMangaAndSync(item, { readStatus: 'plan_to_read', currentChapter: 0 });
-              }}
-              onEditEntry={setEditingManga}
-            />
-          )}
-
-          {mediaMode === 'manga' && mangaTab === 'reader' && (
-            <MangaReaderView
-              session={mangaSession}
-              entries={mangaEntries}
-              mangaEntryMap={mangaEntryMap}
-              mangaByAnilistMap={mangaByAnilistMap}
-              installedSources={installedSources}
-              userName={user?.displayName || ''}
-              onUpdateSession={(next) => {
-                if (!next) setMangaOriginTab(null);
-                setMangaSession(next);
-              }}
-              onOpenEntry={handleOpenMangaEntry}
-              onOpenRelatedAnime={(animeId) => {
-                setMediaMode('anime');
-                const trackedAnime = entryMap.get(animeId);
-                if (trackedAnime) {
-                  handleWatchEntry(trackedAnime, getNextEpisodeForEntry(trackedAnime));
-                } else {
-                  setStreamOriginTab(null);
-                  setTheaterSession({
-                    anilistId: animeId,
-                    episode: 1,
-                    lang: preferences.preferredLang,
-                    autoplay: preferences.autoplay,
-                    startSeconds: 0,
-                  });
-                  setActiveTab('theater');
+                    : streamOriginLabel
+                      ? () => {
+                          if (streamOriginTab && streamOriginTab !== 'theater') {
+                            captureOutgoingScroll();
+                            setActiveTab(streamOriginTab);
+                            setStreamOriginTab(null);
+                          }
+                        }
+                      : undefined
                 }
-              }}
-              onTrackAndBindSource={handleTrackAndBindSourceAndSync}
-              onUpdateReadingProgress={handleUpdateReadingProgressAndSync}
-              onUpdateEntry={handleUpsertMangaAndSync}
-              onStepChapter={handleStepChapterAndSync}
-              onUpdateTotalChapters={handleUpdateMangaTotalChapters}
-              onGoLibrary={() => navigateToMangaTab('library')}
-              onGoBrowse={() => navigateToMangaTab('browse', 'discover')}
-              onBack={
-                mangaOriginTab && mangaOriginTab !== 'reader'
-                  ? () => {
-                      setMangaTab(mangaOriginTab);
-                      setMangaOriginTab(null);
-                    }
-                  : undefined
-              }
-              backLabel={
-                mangaOriginTab && mangaOriginTab !== 'reader'
-                  ? MANGA_NAV_ITEMS.find((n) => n.id === mangaOriginTab)?.label || 'Back'
-                  : undefined
-              }
-            />
-          )}
+                backLabel={streamOriginLabel}
+              />
+            )}
+
+            {shouldMountView('manga:library') && (
+              <div className={mediaMode === 'manga' && mangaTab === 'library' ? 'block' : 'hidden'}>
+                <MangaLibraryView
+                  entries={mangaEntries}
+                  loading={loadingMangaCloud}
+                  userName={user?.displayName || ''}
+                  searchQuery={mangaSearch}
+                  onSearchQueryChange={setMangaSearch}
+                  onReadEntry={handleOpenMangaEntry}
+                  onStepChapter={handleStepChapterAndSync}
+                  onEdit={setEditingManga}
+                  onRefreshChapterTotals={() => syncMangaChapterTotals(true)}
+                  syncingTotals={syncingMangaTotals}
+                  onGoBrowse={() => navigateToMangaTab('browse', 'discover')}
+                  onGoRepos={() => navigateToMangaTab('browse', 'repos')}
+                />
+              </div>
+            )}
+
+            {shouldMountView('manga:updates') && (
+              <div className={mediaMode === 'manga' && mangaTab === 'updates' ? 'block' : 'hidden'}>
+                <MangaUpdatesView
+                  mangaEntries={mangaEntries}
+                  installedSources={installedSources}
+                  onOpenChapter={(entry, chapter, resolved) => void handleOpenUpdateChapter(entry, chapter, resolved)}
+                  onOpenEntry={handleOpenMangaEntry}
+                  onSyncTotalChapters={handleUpdateMangaTotalChapters}
+                  onGoBrowse={() => navigateToMangaTab('browse', 'discover')}
+                />
+              </div>
+            )}
+
+            {shouldMountView('manga:browse') && (
+              <div className={mediaMode === 'manga' && mangaTab === 'browse' ? 'block' : 'hidden'}>
+                <MangaBrowseView
+                  initialSubTab={browseInitialSubTab}
+                  onSubTabChange={setBrowseInitialSubTab}
+                  mangaEntries={mangaEntries}
+                  mangaByAnilistMap={mangaByAnilistMap}
+                  malConnected={mal.malStatus.connected}
+                  malUsername={mal.malStatus.username || preferences.malUsername}
+                  onOpenMalSync={handleOpenMalSync}
+                  repos={mangaRepos}
+                  installedSources={installedSources}
+                  onAddOrUpdateRepo={handleAddOrUpdateRepo}
+                  onRemoveRepo={handleRemoveRepo}
+                  onInstallExtension={handleInstallExtension}
+                  onUninstallExtension={handleUninstallExtension}
+                  onOpenAniListManga={handleOpenAniListManga}
+                  onTrackAniListManga={async (media) => {
+                    await handleTrackAniListMangaAndSync(media, { readStatus: 'plan_to_read', currentChapter: 0 });
+                  }}
+                  onOpenSourceManga={handleOpenSourceManga}
+                  onTrackSourceManga={async (item) => {
+                    await handleTrackSourceMangaAndSync(item, { readStatus: 'plan_to_read', currentChapter: 0 });
+                  }}
+                  onEditEntry={setEditingManga}
+                />
+              </div>
+            )}
+
+            {mediaMode === 'manga' && mangaTab === 'reader' && (
+              <MangaReaderView
+                session={mangaSession}
+                entries={mangaEntries}
+                mangaEntryMap={mangaEntryMap}
+                mangaByAnilistMap={mangaByAnilistMap}
+                installedSources={installedSources}
+                userName={user?.displayName || ''}
+                onUpdateSession={(next) => {
+                  if (!next) setMangaOriginTab(null);
+                  setMangaSession(next);
+                }}
+                onOpenEntry={handleOpenMangaEntry}
+                onOpenRelatedAnime={(animeId) => {
+                  captureOutgoingScroll('anime:theater');
+                  setMediaMode('anime');
+                  const trackedAnime = entryMap.get(animeId);
+                  if (trackedAnime) {
+                    startStream(
+                      trackedAnime.anilistId,
+                      getNextEpisodeForEntry(trackedAnime),
+                      trackedAnime.preferredLang || preferences.preferredLang,
+                      trackedAnime,
+                      undefined,
+                      true
+                    );
+                  } else {
+                    setReturnToMangaFromTheater(true);
+                    setStreamOriginTab(null);
+                    setTheaterSession({
+                      anilistId: animeId,
+                      episode: 1,
+                      lang: preferences.preferredLang,
+                      autoplay: preferences.autoplay,
+                      startSeconds: 0,
+                    });
+                    setActiveTab('theater');
+                  }
+                }}
+                onTrackAndBindSource={handleTrackAndBindSourceAndSync}
+                onUpdateReadingProgress={handleUpdateReadingProgressAndSync}
+                onUpdateEntry={handleUpsertMangaAndSync}
+                onStepChapter={handleStepChapterAndSync}
+                onUpdateTotalChapters={handleUpdateMangaTotalChapters}
+                onGoLibrary={() => navigateToMangaTab('library')}
+                onGoBrowse={() => navigateToMangaTab('browse', 'discover')}
+                onBack={
+                  mangaOriginTab && mangaOriginTab !== 'reader'
+                    ? () => {
+                        captureOutgoingScroll();
+                        setMangaTab(mangaOriginTab);
+                        setMangaOriginTab(null);
+                      }
+                    : undefined
+                }
+                backLabel={
+                  mangaOriginTab && mangaOriginTab !== 'reader'
+                    ? MANGA_NAV_ITEMS.find((n) => n.id === mangaOriginTab)?.label || 'Back'
+                    : undefined
+                }
+              />
+            )}
           </Suspense>
         </main>
 
-        <footer className="border-t border-[#C5D5E5] dark:border-[#2A425C] bg-[#F4F8FC] dark:bg-[#131E2C] px-4 sm:px-5 py-3.5">
+        <footer className="border-t border-[#C5D5E5] dark:border-[#2A425C] mhc-footer-surface px-4 sm:px-5 py-3.5">
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#4C5F73] dark:text-[#93ADC7]">
             <div className="flex items-center gap-2">
               <strong className="text-[#1E4770] dark:text-[#E6EEF6]">MHC</strong>
@@ -1472,6 +1632,23 @@ export default function App() {
             onImportEntries={importEntries}
             onImportMangaEntries={importMangaEntries}
             onSaveUsername={handleSaveMalUsername}
+          />
+        )}
+
+        {settingsModalOpen && (
+          <SettingsModal
+            open={settingsModalOpen}
+            initialTab={settingsInitialTab}
+            theme={theme}
+            onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+            preferences={preferences}
+            onUpdatePreferences={updatePreferences}
+            onOpenMalSync={handleOpenMalSync}
+            onExportJson={handleExportJson}
+            onTriggerImportJson={() => fileInputRef.current?.click()}
+            canExport={(mediaMode === 'manga' ? mangaEntries.length : entries.length) > 0}
+            malLabel={malLabel}
+            onClose={() => setSettingsModalOpen(false)}
           />
         )}
       </Suspense>

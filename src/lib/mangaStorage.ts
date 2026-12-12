@@ -14,7 +14,15 @@ import type {
   MangaReaderSession,
 } from '../types/manga';
 import { getMangaDisplayTitle, getMangaFormatLabel } from './mangaApi';
-import { clampInt, clampText, sanitizeCollections } from './storage';
+import {
+  clampInt,
+  clampText,
+  readJsonStorage,
+  removeStorageKey,
+  sanitizeCollections,
+  sanitizeGenres,
+  writeJsonStorage,
+} from './storage';
 
 const MEDIA_MODE_KEY = 'mhc_media_mode_v1';
 const LOCAL_MANGA_LIBRARY_KEY = 'mhc_local_mangalist_v1';
@@ -81,22 +89,8 @@ export const BUILTIN_MANGA_SOURCES: InstalledMangaSource[] = [
   },
 ];
 
-function readJson<T>(key: string, fallback: T): T {
-  try {
-    const raw = window.localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeJson(key: string, val: unknown): void {
-  try {
-    window.localStorage.setItem(key, JSON.stringify(val));
-  } catch {
-    // Ignore storage quota issues
-  }
-}
+const readJson = readJsonStorage;
+const writeJson = writeJsonStorage;
 
 export function loadMediaMode(): AppMediaMode {
   try {
@@ -174,10 +168,7 @@ export function sanitizeMangaEntry(entry: MangaEntry, ownerId: string): MangaEnt
     totalChapters,
     rating: clampInt(entry.rating || 0, 0, 10),
     notes: (entry.notes || '').slice(0, 1000),
-    genres: (entry.genres || [])
-      .filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
-      .slice(0, 10)
-      .map((g) => g.trim().slice(0, 60)),
+    genres: sanitizeGenres(entry.genres),
     collections: sanitizeCollections(entry.collections),
     resumeChapterId: clampText(entry.resumeChapterId || '', 240),
     resumeChapterNum: clampChapterNum(entry.resumeChapterNum ?? 0),
@@ -266,13 +257,7 @@ export function loadLocalMangaLibrary(): MangaEntry[] {
 
 export const saveLocalMangaLibrary = (entries: MangaEntry[]) => writeJson(LOCAL_MANGA_LIBRARY_KEY, entries);
 
-export function clearLocalMangaLibrary(): void {
-  try {
-    window.localStorage.removeItem(LOCAL_MANGA_LIBRARY_KEY);
-  } catch {
-    // Ignore
-  }
-}
+export const clearLocalMangaLibrary = () => removeStorageKey(LOCAL_MANGA_LIBRARY_KEY);
 
 let cachedMangaRepos: MangaRepoRecord[] | null = null;
 let cachedReadChaptersMap: Record<string, string[]> | null = null;
@@ -488,8 +473,13 @@ export function loadMangaReaderPrefs(): MangaReaderPrefs {
   };
 }
 
+export const MANGA_READER_PREFS_EVENT = 'mhc:manga-reader-prefs-changed';
+
 export function saveMangaReaderPrefs(prefs: MangaReaderPrefs): void {
   writeJson(MANGA_READER_PREFS_KEY, prefs);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(MANGA_READER_PREFS_EVENT));
+  }
 }
 
 export function loadReadChaptersMap(): Record<string, string[]> {

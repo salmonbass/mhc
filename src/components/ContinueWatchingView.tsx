@@ -1,15 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import {
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  ChevronUp,
-  Download,
-  HardDrive,
-  Play,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, HardDrive, Play, Trash2, X } from 'lucide-react';
 import {
   cancelOfflineDownload,
   cancelOfflineQueueItem,
@@ -34,6 +24,7 @@ import {
 import { BTN_GOLD, BTN_SILVER, PANEL_HEADER } from '../lib/ui';
 import type { EpisodeProgressRecord, WatchlistEntry } from '../types/anime';
 import { AnimePoster } from './AnimePoster';
+import { RecentScrollHeader } from './shared/LibraryShared';
 
 interface ContinueWatchingViewProps {
   entries: WatchlistEntry[];
@@ -303,37 +294,13 @@ export function ContinueWatchingView({
       )}
 
       <section className="border border-[#9AB0C6] dark:border-[#2E4866] bg-white dark:bg-[#0F1722]">
-        <div className={`${PANEL_HEADER} px-4 py-2 flex flex-wrap items-center justify-between gap-2`}>
-          <div className="flex items-baseline gap-2.5">
-            <h1 className="text-sm sm:text-base font-bold">
-              {firstName ? `Continue Watching for ${firstName}` : 'Continue Watching'}
-            </h1>
-            {recentlyWatchedCards.length > 0 && (
-              <span className="text-xs text-[#DCE7F2] dark:text-[#93ADC7] tabular-nums">
-                ({recentlyWatchedCards.length} recent)
-              </span>
-            )}
-          </div>
-
-          {recentlyWatchedCards.length > 0 && (
-            <div className="flex items-center gap-1.5">
-              {[
-                { dir: -520, label: 'Scroll recently watched left', Icon: ChevronLeft },
-                { dir: 520, label: 'Scroll recently watched right', Icon: ChevronRight },
-              ].map(({ dir, label, Icon }) => (
-                <button
-                  key={dir}
-                  type="button"
-                  aria-label={label}
-                  onClick={() => recentRowRef.current?.scrollBy({ left: dir, behavior: 'smooth' })}
-                  className={`p-1 ${BTN_SILVER}`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <RecentScrollHeader
+          title={firstName ? `Continue Watching for ${firstName}` : 'Continue Watching'}
+          count={recentlyWatchedCards.length}
+          scrollRef={recentRowRef}
+          leftLabel="Scroll recently watched left"
+          rightLabel="Scroll recently watched right"
+        />
 
         <div className="p-4">
           {recentlyWatchedCards.length > 0 ? (

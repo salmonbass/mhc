@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, X } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronUp, X } from 'lucide-react';
 import {
   clampChapterNum,
   dismissFromRecentlyRead,
@@ -10,6 +10,7 @@ import {
 import { BTN_GOLD, BTN_SILVER, PANEL_HEADER } from '../lib/ui';
 import type { MangaEntry } from '../types/manga';
 import { AnimePoster } from './AnimePoster';
+import { RecentScrollHeader } from './shared/LibraryShared';
 
 interface ContinueReadingViewProps {
   entries: MangaEntry[];
@@ -46,13 +47,19 @@ export function ContinueReadingView({
         if (dismissedAt > 0 && dismissedAt >= recencyMs) return null;
 
         const targetCh =
-          (item.resumeChapterNum ?? 0) > 0
-            ? item.resumeChapterNum!
-            : (recent?.chapterNumber ?? 0) > 0
-              ? recent!.chapterNumber
-              : item.totalChapters > 0
-                ? Math.min(item.totalChapters, Math.max(1, item.currentChapter + 1))
-                : Math.max(1, item.currentChapter + 1);
+          item.readStatus === 'completed'
+            ? item.currentChapter > 0
+              ? item.currentChapter
+              : recent?.chapterNumber || 1
+            : (item.resumeChapterNum ?? 0) > 0
+              ? item.resumeChapterNum!
+              : (recent?.chapterNumber ?? 0) > 0
+                ? recent!.chapterNumber
+                : item.totalChapters > 0 && item.currentChapter < item.totalChapters
+                  ? Math.min(item.totalChapters, Math.max(1, item.currentChapter + 1))
+                  : item.currentChapter > 0
+                    ? item.currentChapter
+                    : 1;
 
         const page =
           (item.resumeChapterNum ?? 0) === targetCh && (item.resumeTotalPages ?? 0) > 0
@@ -99,37 +106,13 @@ export function ContinueReadingView({
   return (
     <div className="space-y-4">
       <section className="border border-[#9AB0C6] dark:border-[#2E4866] bg-white dark:bg-[#0F1722]">
-        <div className={`${PANEL_HEADER} px-4 py-2 flex flex-wrap items-center justify-between gap-2`}>
-          <div className="flex items-baseline gap-2.5">
-            <h1 className="text-sm sm:text-base font-bold">
-              {firstName ? `Continue Reading for ${firstName}` : 'Continue Reading'}
-            </h1>
-            {recentlyReadCards.length > 0 && (
-              <span className="text-xs text-[#DCE7F2] dark:text-[#93ADC7] tabular-nums">
-                ({recentlyReadCards.length} recent)
-              </span>
-            )}
-          </div>
-
-          {recentlyReadCards.length > 0 && (
-            <div className="flex items-center gap-1.5">
-              {[
-                { dir: -520, label: 'Scroll recently read left', Icon: ChevronLeft },
-                { dir: 520, label: 'Scroll recently read right', Icon: ChevronRight },
-              ].map(({ dir, label, Icon }) => (
-                <button
-                  key={dir}
-                  type="button"
-                  aria-label={label}
-                  onClick={() => recentRowRef.current?.scrollBy({ left: dir, behavior: 'smooth' })}
-                  className={`p-1 ${BTN_SILVER}`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <RecentScrollHeader
+          title={firstName ? `Continue Reading for ${firstName}` : 'Continue Reading'}
+          count={recentlyReadCards.length}
+          scrollRef={recentRowRef}
+          leftLabel="Scroll recently read left"
+          rightLabel="Scroll recently read right"
+        />
 
         <div className="p-4">
           {recentlyReadCards.length > 0 ? (
@@ -249,12 +232,20 @@ export function ContinueReadingView({
 
           <div className="p-4 flex-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 content-start">
             {queueList.map((item) => {
-              const nextCh =
-                (item.resumeChapterNum ?? 0) > 0
-                  ? item.resumeChapterNum!
-                  : item.totalChapters > 0
-                    ? Math.min(item.totalChapters, Math.max(1, item.currentChapter + 1))
-                    : Math.max(1, item.currentChapter + 1);
+              const hasResume = Boolean(item.resumeChapterId) && (item.resumeChapterNum ?? 0) > 0;
+              const isCaughtUpKnown = item.totalChapters > 0 && item.currentChapter >= item.totalChapters;
+              const hasKnownNext = item.totalChapters > 0 && item.currentChapter < item.totalChapters;
+              const actionLabel = hasResume
+                ? `Resume Ch ${clampChapterNum(item.resumeChapterNum!)}${
+                    item.resumeTotalPages ? ` · Pg ${(item.resumePage || 0) + 1}/${item.resumeTotalPages}` : ''
+                  }`
+                : isCaughtUpKnown
+                  ? `Completed · Ch ${clampChapterNum(item.currentChapter)}`
+                  : item.currentChapter === 0
+                    ? 'Open Ch 1'
+                    : hasKnownNext
+                      ? `Read Ch ${clampChapterNum(Math.min(item.totalChapters, item.currentChapter + 1))}`
+                      : `Caught up · Ch ${clampChapterNum(item.currentChapter)}`;
               return (
                 <button
                   key={item.mangaKey}
@@ -275,11 +266,7 @@ export function ContinueReadingView({
                     </p>
                     <span className="pt-0.5 inline-flex items-center gap-1 text-xs font-bold tabular-nums text-[#B45309] dark:text-amber-400">
                       <BookOpen className="w-3 h-3" />
-                      {item.resumeChapterId && (item.resumeChapterNum ?? 0) > 0
-                        ? `Resume Ch ${clampChapterNum(item.resumeChapterNum!)}${
-                            item.resumeTotalPages ? ` · Pg ${(item.resumePage || 0) + 1}/${item.resumeTotalPages}` : ''
-                          }`
-                        : `Read Ch ${clampChapterNum(nextCh)}`}
+                      {actionLabel}
                     </span>
                   </div>
                 </button>

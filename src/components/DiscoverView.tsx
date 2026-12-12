@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Bell, ChevronLeft, ChevronRight, Play, Search, SlidersHorizontal, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bell, Play, SlidersHorizontal, Sparkles } from 'lucide-react';
 import {
   type AniEmbedReleaseItem,
   type AniListTag,
   type AnimeFilterParams,
+  type AnimeSuggestionsResult,
   type DiscoverSort,
+  type SuggestedAnimeItem,
   fetchAiringAnime,
   fetchAiringAnimeByIds,
   fetchAniListTags,
   fetchDiscoverAnime,
   fetchFilteredAnime,
+  fetchMalAnimeSuggestions,
   fetchRandomFilteredAnime,
   formatAiringCountdown,
   getDisplayTitle,
@@ -18,11 +21,19 @@ import {
   resolveAnimeFromReference,
   searchAnime,
 } from '../lib/anilist';
-import { BTN_GOLD, BTN_GREEN, BTN_SILVER, folderTabCls, INPUT_CLS, PANEL_HEADER, TAB_BAR_CLS } from '../lib/ui';
+import { getCatalogGridClass, useAppearanceSettings } from '../lib/appearance';
+import { BTN_GOLD, BTN_SILVER, folderTabCls, PANEL_HEADER, TAB_BAR_CLS } from '../lib/ui';
 import type { AniListMedia, WatchlistEntry } from '../types/anime';
 import { AnimePoster } from './AnimePoster';
 import { FilterRandomPanel } from './FilterRandomPanel';
 import { MediaActions } from './MediaActions';
+import {
+  ActiveSearchBanner,
+  CatalogSkeletonGrid,
+  DiscoverSearchBar,
+  FilterPaginationBar,
+  MalSuggestedBanner,
+} from './shared/DiscoverShared';
 
 const AIRING_TIME_FORMATTER = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
 
@@ -30,17 +41,21 @@ interface DiscoverViewProps {
   mode: 'discover' | 'airing';
   entries?: WatchlistEntry[];
   entryMap: Map<number, WatchlistEntry>;
+  malConnected?: boolean;
+  malUsername?: string;
+  onOpenMalSync?: () => void;
   onWatchMedia: (media: AniListMedia, episode?: number) => void;
   onTrackMedia: (media: AniListMedia) => Promise<void>;
   onEditEntry: (entry: WatchlistEntry) => void;
 }
 
-type DiscoverTabId = Exclude<DiscoverSort, 'ANIEMBED_RELEASES'> | 'FILTER_RANDOM';
+type DiscoverTabId = Exclude<DiscoverSort, 'ANIEMBED_RELEASES'> | 'SUGGESTED' | 'FILTER_RANDOM';
 
 const SORT_OPTIONS: Array<{ id: DiscoverTabId; label: string }> = [
   { id: 'TRENDING_DESC', label: 'Trending' },
   { id: 'POPULARITY_DESC', label: 'Most Popular' },
   { id: 'SCORE_DESC', label: 'Top Rated' },
+  { id: 'SUGGESTED', label: 'Suggested' },
   { id: 'FILTER_RANDOM', label: 'Filter & Random' },
 ];
 
@@ -55,11 +70,27 @@ const DEFAULT_FILTERS: AnimeFilterParams = {
   sort: 'POPULARITY_DESC',
 };
 
-export function DiscoverView({ mode, entries = [], entryMap, onWatchMedia, onTrackMedia, onEditEntry }: DiscoverViewProps) {
+export function DiscoverView({
+  mode,
+  entries = [],
+  entryMap,
+  malConnected = false,
+  malUsername = '',
+  onOpenMalSync,
+  onWatchMedia,
+  onTrackMedia,
+  onEditEntry,
+}: DiscoverViewProps) {
+  const { settings: appearance } = useAppearanceSettings();
   const [sort, setSort] = useState<DiscoverTabId>('TRENDING_DESC');
   const [searchInput, setSearchInput] = useState('');
   const [activeQuery, setActiveQuery] = useState('');
-  const [items, setItems] = useState<Array<AniListMedia | AniEmbedReleaseItem>>([]);
+  const [items, setItems] = useState<Array<SuggestedAnimeItem | AniEmbedReleaseItem>>([]);
+  const [suggestionMeta, setSuggestionMeta] = useState<Omit<AnimeSuggestionsResult, 'items'> | null>(null);
+  const [suggestRefreshNonce, setSuggestRefreshNonce] = useState(0);
+  const latestEntriesRef = useRef(entries);
+  latestEntriesRef.current = entries;
+  const hasEntries = entries.length > 0;
   const [trackedAiringExtras, setTrackedAiringExtras] = useState<AniListMedia[]>([]);
   const [myAiringOnly, setMyAiringOnly] = useState(false);
   const [selectedDay, setSelectedDay] = useState<number | 'all'>('all');
@@ -120,7 +151,7 @@ export function DiscoverView({ mode, entries = [], entryMap, onWatchMedia, onTra
       setLoading(true);
       setError(null);
       try {
-        let results: Array<AniListMedia | AniEmbedReleaseItem> = [];
+        let results: Array<SuggestedAnimeItem | AniEmbedReleaseItem> = [];
         if (activeQuery.trim()) {
           if (parseAnimeReference(activeQuery)) {
             const media = await resolveAnimeFromReference(activeQuery);
@@ -132,6 +163,39 @@ export function DiscoverView({ mode, entries = [], entryMap, onWatchMedia, onTra
         } else if (mode === 'airing') {
           results = await fetchAiringAnime(1, 50);
           setFilterHasNext(false);
+        } else if (sort === 'SUGGESTED') {
+          if (!malConnected && !malUsername.trim() && latestEntriesRef.current.length === 0) {
+            results = [];
+            if (!cancelled) {
+              setSuggestionMeta({
+                topGenres: [],
+                basedOnTitles: [],
+                usedMalSuggestions: false,
+                profileCount: 0,
+                malUsernameUsed: '',
+              });
+              setFilterHasNext(false);
+            }
+          } else {
+            const res = await fetchMalAnimeSuggestions({
+              entries: latestEntriesRef.current,
+              malConnected,
+              malUsername,
+              forceRefresh: suggestRefreshNonce > 0,
+              refreshCount: suggestRefreshNonce,
+            });
+            results = res.items;
+            if (!cancelled) {
+              setSuggestionMeta({
+                topGenres: res.topGenres,
+                basedOnTitles: res.basedOnTitles,
+                usedMalSuggestions: res.usedMalSuggestions,
+                profileCount: res.profileCount,
+                malUsernameUsed: res.malUsernameUsed,
+              });
+              setFilterHasNext(false);
+            }
+          }
         } else if (sort === 'FILTER_RANDOM') {
           const res = await fetchFilteredAnime(filters, filterPage, 25);
           results = res.items;
@@ -151,7 +215,7 @@ export function DiscoverView({ mode, entries = [], entryMap, onWatchMedia, onTra
     return () => {
       cancelled = true;
     };
-  }, [activeQuery, filterPage, filters, mode, sort]);
+  }, [activeQuery, filterPage, filters, hasEntries, malConnected, malUsername, mode, sort, suggestRefreshNonce]);
 
   const handleTrack = async (media: AniListMedia) => {
     setTrackingId(media.id);
@@ -302,52 +366,48 @@ export function DiscoverView({ mode, entries = [], entryMap, onWatchMedia, onTra
           </p>
         </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            setActiveQuery(searchInput.trim());
+        <DiscoverSearchBar
+          value={searchInput}
+          onChange={setSearchInput}
+          onSubmit={() => setActiveQuery(searchInput.trim())}
+          onClear={() => {
+            setSearchInput('');
+            setActiveQuery('');
           }}
-          className="flex items-center gap-1.5 bg-[#D6EBAD] dark:bg-[#1E2E14] border border-[#79AC30] dark:border-[#5D8C22] p-1 rounded-xs"
-        >
-          <div className="relative w-56 sm:w-64">
-            <Search className="w-3.5 h-3.5 text-[#5E768E] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Search title, AniList or MAL URL..."
-              aria-label="Search AniList catalog"
-              className={`w-full pl-8 pr-7 py-1.5 text-xs ${INPUT_CLS}`}
-            />
-            {searchInput && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchInput('');
-                  setActiveQuery('');
-                }}
-                aria-label="Clear search"
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#5E768E] hover:text-[#111]"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-          <button type="submit" className={`px-3.5 py-1.5 text-xs font-bold ${BTN_GREEN} whitespace-nowrap shrink-0`}>
-            Search
-          </button>
-        </form>
+          placeholder="Search title, AniList or MAL URL..."
+          ariaLabel="Search AniList catalog"
+        />
       </section>
 
       {mode === 'discover' && !activeQuery && (
         <div className={TAB_BAR_CLS}>
           {SORT_OPTIONS.map((opt) => (
             <button key={opt.id} type="button" onClick={() => setSort(opt.id)} className={`inline-flex items-center gap-1.5 ${folderTabCls(sort === opt.id)}`}>
+              {opt.id === 'SUGGESTED' && <Sparkles className="w-3 h-3" />}
               {opt.id === 'FILTER_RANDOM' && <SlidersHorizontal className="w-3 h-3" />}
               {opt.label}
             </button>
           ))}
         </div>
+      )}
+
+      {mode === 'discover' && !activeQuery && sort === 'SUGGESTED' && (
+        <MalSuggestedBanner
+          malConnected={malConnected}
+          malUsername={malUsername}
+          malUsernameUsed={suggestionMeta?.malUsernameUsed}
+          topGenres={suggestionMeta?.topGenres || []}
+          basedOnTitles={suggestionMeta?.basedOnTitles || []}
+          defaultListTitle="Suggested From Your List"
+          emptyFallbackText={
+            suggestionMeta?.usedMalSuggestions
+              ? 'Personalized directly from your MyAnimeList profile.'
+              : 'Personalized from your rated and completed MyAnimeList anime.'
+          }
+          loading={loading}
+          onOpenMalSync={onOpenMalSync}
+          onRefresh={() => setSuggestRefreshNonce((n) => n + 1)}
+        />
       )}
 
       {mode === 'discover' && !activeQuery && sort === 'FILTER_RANDOM' && (
@@ -391,24 +451,14 @@ export function DiscoverView({ mode, entries = [], entryMap, onWatchMedia, onTra
       )}
 
       {activeQuery && (
-        <div className="bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9EB6CE] dark:border-[#2E4866] px-3 py-2 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => {
-                setSearchInput('');
-                setActiveQuery('');
-              }}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold ${BTN_SILVER} whitespace-nowrap shrink-0`}
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Back to {mode === 'airing' ? 'Airing Schedule' : 'Discover'}
-            </button>
-            <span className="text-xs text-[#355A82] dark:text-[#93ADC7] truncate">
-              Results for <strong className="text-[#111111] dark:text-white">&ldquo;{activeQuery}&rdquo;</strong>
-            </span>
-          </div>
-        </div>
+        <ActiveSearchBanner
+          query={activeQuery}
+          backLabel={`Back to ${mode === 'airing' ? 'Airing Schedule' : 'Discover'}`}
+          onClear={() => {
+            setSearchInput('');
+            setActiveQuery('');
+          }}
+        />
       )}
 
       {mode === 'airing' && !activeQuery && !loading && watchlistAlerts.length > 0 && (
@@ -491,21 +541,30 @@ export function DiscoverView({ mode, entries = [], entryMap, onWatchMedia, onTra
       )}
 
       {loading ? (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
-          {Array.from({ length: 10 }).map((_, idx) => (
-            <div key={idx} className="bg-white dark:bg-[#131E2C] border border-[#C2D2E2] dark:border-[#2E4866] animate-pulse">
-              <div className="aspect-[3/4] bg-[#E2EAF2] dark:bg-[#1B2A3D]" />
-              <div className="p-3 space-y-2">
-                <div className="h-3.5 w-3/4 bg-[#E2EAF2] dark:bg-[#1B2A3D]" />
-                <div className="h-3 w-1/2 bg-[#EEF4FA] dark:bg-[#152233]" />
-              </div>
-            </div>
-          ))}
-        </div>
+        <CatalogSkeletonGrid count={10} />
       ) : gridItems.length === 0 ? (
         <div className="bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#9AB0C6] dark:border-[#2E4866] p-10 text-center space-y-3">
-          <h3 className="text-base font-bold text-[#1E4770] dark:text-[#E6EEF6]">No anime found</h3>
-          <p className="text-xs text-[#4C5F73] dark:text-[#93ADC7]">Try a different title, Romaji spelling, or paste an AniList or MyAnimeList URL.</p>
+          <h3 className="text-base font-bold text-[#1E4770] dark:text-[#E6EEF6]">
+            {mode === 'discover' && sort === 'SUGGESTED' && !activeQuery
+              ? 'No MAL suggestions ready yet'
+              : 'No anime found'}
+          </h3>
+          <p className="text-xs text-[#4C5F73] dark:text-[#93ADC7] max-w-md mx-auto">
+            {mode === 'discover' && sort === 'SUGGESTED' && !activeQuery
+              ? malConnected || malUsername
+                ? 'Your MyAnimeList profile does not have enough rated or completed anime yet. Track a few series or refresh picks.'
+                : 'Connect your MyAnimeList profile to get anime recommendations tailored to your ratings and favorite genres.'
+              : 'Try a different title, Romaji spelling, or paste an AniList or MyAnimeList URL.'}
+          </p>
+          {mode === 'discover' && sort === 'SUGGESTED' && !activeQuery && !malConnected && onOpenMalSync && (
+            <button
+              type="button"
+              onClick={onOpenMalSync}
+              className={`px-4 py-1.5 text-xs font-bold ${BTN_GOLD}`}
+            >
+              Link MyAnimeList Profile
+            </button>
+          )}
           {activeQuery && (
             <button
               type="button"
@@ -601,7 +660,7 @@ export function DiscoverView({ mode, entries = [], entryMap, onWatchMedia, onTra
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
+        <div className={getCatalogGridClass(appearance.gridDensity, 'anime')}>
           {gridItems.map((media) => {
             const title = getDisplayTitle(media);
             const tracked = entryMap.get(media.id);
@@ -633,7 +692,7 @@ export function DiscoverView({ mode, entries = [], entryMap, onWatchMedia, onTra
                           <span className="tabular-nums">{media.episodes} eps</span>
                         </>
                       ) : null}
-                      {media.averageScore ? (
+                      {appearance.showScoreBadges && media.averageScore ? (
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="tabular-nums font-bold text-[#B45309] dark:text-amber-400">{media.averageScore}%</span>
@@ -643,6 +702,14 @@ export function DiscoverView({ mode, entries = [], entryMap, onWatchMedia, onTra
                     {media.nextAiringEpisode && media.nextAiringEpisode.airingAt > 0 && (
                       <p className="mt-1 text-[11px] font-bold tabular-nums text-[#1F6B2E] dark:text-emerald-400">
                         Ep {media.nextAiringEpisode.episode} in {formatAiringCountdown(media.nextAiringEpisode.airingAt)}
+                      </p>
+                    )}
+                    {sort === 'SUGGESTED' && !activeQuery && 'suggestionReason' in media && media.suggestionReason && (
+                      <p
+                        title={media.suggestionReason}
+                        className="mt-1 text-[10px] font-medium text-[#2A6298] dark:text-[#7CC4FA] truncate"
+                      >
+                        {media.suggestionReason}
                       </p>
                     )}
                   </div>
@@ -668,27 +735,12 @@ export function DiscoverView({ mode, entries = [], entryMap, onWatchMedia, onTra
       )}
 
       {mode === 'discover' && !activeQuery && sort === 'FILTER_RANDOM' && !loading && (filterPage > 1 || filterHasNext) && (
-        <div className="flex items-center justify-between border border-[#B8C9DA] dark:border-[#2E4866] bg-[#F4F8FC] dark:bg-[#131E2C] px-4 py-2 text-xs">
-          <button
-            type="button"
-            onClick={() => setFilterPage((p) => Math.max(1, p - 1))}
-            disabled={filterPage <= 1}
-            className={`inline-flex items-center gap-1 px-3 py-1 font-bold ${BTN_SILVER} disabled:opacity-40`}
-          >
-            <ChevronLeft className="w-3.5 h-3.5" />
-            Prev Page
-          </button>
-          <span className="font-bold text-[#355A82] dark:text-[#93ADC7] tabular-nums">Page {filterPage}</span>
-          <button
-            type="button"
-            onClick={() => setFilterPage((p) => p + 1)}
-            disabled={!filterHasNext}
-            className={`inline-flex items-center gap-1 px-3 py-1 font-bold ${BTN_SILVER} disabled:opacity-40`}
-          >
-            Next Page
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <FilterPaginationBar
+          page={filterPage}
+          hasNext={filterHasNext}
+          onPrev={() => setFilterPage((p) => Math.max(1, p - 1))}
+          onNext={() => setFilterPage((p) => p + 1)}
+        />
       )}
     </div>
   );
