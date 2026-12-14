@@ -754,6 +754,8 @@ export default function App() {
       title: string;
       coverImage?: string;
       totalChapters?: number;
+      readStatus?: MangaReadStatus;
+      currentChapter?: number;
     }) => {
       const ownerId = user ? user.uid : 'local';
       let baseEntry: MangaEntry;
@@ -764,10 +766,13 @@ export default function App() {
           sourceMangaId: opts.sourceMangaId,
           sourceUrl: opts.sourceUrl,
           totalChapters: opts.entry.totalChapters || opts.totalChapters || 0,
+          ...(opts.readStatus ? { readStatus: opts.readStatus } : {}),
+          ...(typeof opts.currentChapter === 'number' ? { currentChapter: opts.currentChapter } : {}),
         };
       } else if (opts.anilistMedia) {
         baseEntry = createMangaEntryFromAniList(opts.anilistMedia, ownerId, {
-          readStatus: 'reading',
+          readStatus: opts.readStatus ?? 'reading',
+          currentChapter: opts.currentChapter ?? 0,
           sourceId: opts.sourceId,
           sourceMangaId: opts.sourceMangaId,
           sourceUrl: opts.sourceUrl,
@@ -783,7 +788,7 @@ export default function App() {
             coverImage: opts.coverImage || '',
           },
           ownerId,
-          { readStatus: 'reading' }
+          { readStatus: opts.readStatus ?? 'reading', currentChapter: opts.currentChapter ?? 0 }
         );
         if (opts.totalChapters) baseEntry.totalChapters = opts.totalChapters;
       }
@@ -979,24 +984,17 @@ export default function App() {
   const isActiveMangaReader = mediaMode === 'manga' && mangaTab === 'reader' && Boolean(mangaSession);
 
   return (
-    <div
-      className={`relative min-h-screen text-[#1A2430] dark:text-[#E6EEF6] pb-10 ${
-        appearance.bgThemePreset !== 'default' && appearance.containerWidth !== 'full'
-          ? 'sm:px-3 sm:pt-3'
-          : ''
-      }`}
-    >
-      <div aria-hidden="true" className="mhc-bg-layer" />
-      <div aria-hidden="true" className="mhc-bg-overlay" />
+    <div className="relative min-h-screen text-[#1A2430] dark:text-[#E6EEF6] pb-10">
+      {appearance.bgThemePreset !== 'default' && (
+        <div aria-hidden="true" className="mhc-bg-layer">
+          <div className="mhc-bg-overlay" />
+        </div>
+      )}
       <div
         className={`relative z-10 ${getContainerWidthClass(
           appearance.containerWidth,
           isActiveMangaReader
-        )} mx-auto mhc-shell-surface mhc-shell border-x ${
-          appearance.bgThemePreset !== 'default' && appearance.containerWidth !== 'full'
-            ? 'sm:border-t'
-            : ''
-        } border-b shadow-sm min-h-screen flex flex-col`}
+        )} mx-auto mhc-shell-surface mhc-shell border-x border-b shadow-sm min-h-screen flex flex-col`}
       >
         <header
           className={`${headerImageSrc ? 'mhc-app-header-image' : 'mhc-app-header'} ${
@@ -1024,7 +1022,7 @@ export default function App() {
             </button>
 
             <div className="flex-1 min-w-0 w-full">
-              <div className="flex items-center gap-1.5 bg-[#D6EBAD] dark:bg-[#1E2E14] border border-[#79AC30] dark:border-[#5D8C22] p-1 rounded-xs shadow-inner">
+              <div className="flex items-center gap-1.5 mhc-search-wrap p-1 rounded-xs shadow-inner">
                 <input
                   type="search"
                   value={mediaMode === 'manga' ? mangaSearch : watchlistSearch}
@@ -1194,7 +1192,7 @@ export default function App() {
                     }}
                     className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-xs transition-colors whitespace-nowrap shrink-0 ${
                       mediaMode === mode
-                        ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] shadow-xs'
+                        ? 'mhc-btn-primary shadow-xs'
                         : 'text-[#DCE7F2] hover:text-white'
                     }`}
                   >
@@ -1390,8 +1388,13 @@ export default function App() {
                 onSavePlaybackProgress={updatePlaybackProgress}
                 onDismissContinueWatching={dismissContinueWatching}
                 onUpdateEntry={handleUpsertAndSync}
-                onTrackMedia={(media, status) =>
-                  handleTrackAndSync(media, { watchStatus: status ?? 'watching', currentEpisode: 0 })
+                onStepEpisode={handleStepEpisodeAndSync}
+                onEditEntry={setEditingEntry}
+                onTrackMedia={(media, status, currentEpisode) =>
+                  handleTrackAndSync(media, {
+                    watchStatus: status ?? 'watching',
+                    currentEpisode: currentEpisode ?? 0,
+                  })
                 }
                 onGoDiscover={() => navigateToTab('discover')}
                 onBack={
@@ -1521,6 +1524,7 @@ export default function App() {
                 onUpdateEntry={handleUpsertMangaAndSync}
                 onStepChapter={handleStepChapterAndSync}
                 onUpdateTotalChapters={handleUpdateMangaTotalChapters}
+                onEditEntry={setEditingManga}
                 onGoLibrary={() => navigateToMangaTab('library')}
                 onGoBrowse={() => navigateToMangaTab('browse', 'discover')}
                 onBack={

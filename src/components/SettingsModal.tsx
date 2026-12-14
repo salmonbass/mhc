@@ -25,12 +25,14 @@ import {
   type BackgroundThemePreset,
   type ContainerWidth,
   type CornerStyle,
+  DEFAULT_APPEARANCE_SETTINGS,
   exportThemePackJson,
   type FontStyle,
   type GridDensity,
   importThemePackFromJson,
   type LibraryListLayout,
   type LibraryListSort,
+  loadAppearanceSettings,
   type MotionMode,
   type PlaybackSpeedOption,
   type ReaderBrightnessOption,
@@ -47,6 +49,7 @@ import {
 import {
   deleteImportedImageAsset,
   formatAssetBytes,
+  saveImportedImageDataUrl,
   saveImportedImageFile,
   useImportedImageAssets,
 } from '../lib/customMediaStorage';
@@ -77,14 +80,83 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
-const ACCENT_PALETTES: Array<{ id: AccentPalette; label: string; desc: string; swatchCls: string }> = [
-  { id: 'portal', label: 'Classic Portal', desc: 'Blue & Gold default', swatchCls: 'bg-gradient-to-br from-[#72A8D8] via-[#5892CA] to-[#F6A623]' },
-  { id: 'emerald', label: 'Forest Jade', desc: 'Botanical deep teal', swatchCls: 'bg-gradient-to-br from-[#56AB82] to-[#216646]' },
-  { id: 'crimson', label: 'Crimson Berry', desc: 'Warm ruby slate', swatchCls: 'bg-gradient-to-br from-[#CF6777] to-[#8D293B]' },
-  { id: 'violet', label: 'Twilight Indigo', desc: 'Deep violet chrome', swatchCls: 'bg-gradient-to-br from-[#8B82D6] to-[#4D429E]' },
-  { id: 'amber', label: 'Sunset Ochre', desc: 'Warm bronze patina', swatchCls: 'bg-gradient-to-br from-[#CF9145] to-[#8F5415]' },
-  { id: 'slate', label: 'Graphite Slate', desc: 'Minimal monochrome', swatchCls: 'bg-gradient-to-br from-[#8190A1] to-[#465466]' },
-  { id: 'custom', label: 'Custom Color', desc: 'Pick any hex color', swatchCls: 'bg-[conic-gradient(from_45deg,#ef4444,#f59e0b,#10b981,#3b82f6,#8b5cf6,#ef4444)]' },
+const ACCENT_PALETTES: Array<{
+  id: AccentPalette;
+  label: string;
+  desc: string;
+  bgCls: string;
+  btnCls: string;
+}> = [
+  {
+    id: 'portal',
+    label: 'Classic Portal',
+    desc: 'Sky Blue & Gold',
+    bgCls: 'bg-gradient-to-br from-[#A8CEE9] to-[#5892CA]',
+    btnCls: 'bg-gradient-to-b from-[#FFE27D] to-[#F6A623]',
+  },
+  {
+    id: 'ocean',
+    label: 'Oceanic Breeze',
+    desc: 'Cerulean & Aqua',
+    bgCls: 'bg-gradient-to-br from-[#4BB7D6] to-[#0E6C8C]',
+    btnCls: 'bg-gradient-to-b from-[#86F3FC] to-[#14C5DE]',
+  },
+  {
+    id: 'sakura',
+    label: 'Sakura Blossom',
+    desc: 'Rose & Petal Pink',
+    bgCls: 'bg-gradient-to-br from-[#F29EC4] to-[#BD447A]',
+    btnCls: 'bg-gradient-to-b from-[#FFD4E8] to-[#F472B6]',
+  },
+  {
+    id: 'cyber',
+    label: 'Cyber Neon',
+    desc: 'Indigo & Electric Cyan',
+    bgCls: 'bg-gradient-to-br from-[#7869F0] to-[#3523AB]',
+    btnCls: 'bg-gradient-to-b from-[#7EF6FF] to-[#06D6E6]',
+  },
+  {
+    id: 'emerald',
+    label: 'Forest Matcha',
+    desc: 'Jade & Fresh Mint',
+    bgCls: 'bg-gradient-to-br from-[#56AB82] to-[#216646]',
+    btnCls: 'bg-gradient-to-b from-[#A7F3D0] to-[#34D399]',
+  },
+  {
+    id: 'crimson',
+    label: 'Crimson Velvet',
+    desc: 'Ruby & Coral Rose',
+    bgCls: 'bg-gradient-to-br from-[#CF6777] to-[#8D293B]',
+    btnCls: 'bg-gradient-to-b from-[#FECDD3] to-[#FB7185]',
+  },
+  {
+    id: 'violet',
+    label: 'Twilight Amethyst',
+    desc: 'Plum & Lavender',
+    bgCls: 'bg-gradient-to-br from-[#8B82D6] to-[#4D429E]',
+    btnCls: 'bg-gradient-to-b from-[#DDD6FE] to-[#A78BFA]',
+  },
+  {
+    id: 'amber',
+    label: 'Sunset Horizon',
+    desc: 'Ochre & Honey Gold',
+    bgCls: 'bg-gradient-to-br from-[#CF9145] to-[#8F5415]',
+    btnCls: 'bg-gradient-to-b from-[#FDE68A] to-[#F59E0B]',
+  },
+  {
+    id: 'slate',
+    label: 'Graphite Slate',
+    desc: 'Steel Monochrome',
+    bgCls: 'bg-gradient-to-br from-[#8190A1] to-[#465466]',
+    btnCls: 'bg-gradient-to-b from-[#475569] to-[#1E293B]',
+  },
+  {
+    id: 'custom',
+    label: 'Custom Color',
+    desc: 'Pick any hex combo',
+    bgCls: 'bg-[conic-gradient(from_45deg,#ef4444,#f59e0b,#10b981,#3b82f6,#8b5cf6,#ef4444)]',
+    btnCls: 'bg-white dark:bg-[#0F1722]',
+  },
 ];
 
 const BG_THEME_PRESETS: Array<{
@@ -93,7 +165,8 @@ const BG_THEME_PRESETS: Array<{
   desc: string;
   previewCls: string;
 }> = [
-  { id: 'default', label: 'Theme Solid', desc: 'Matches palette tint', previewCls: 'bg-[#DCE8F5] dark:bg-[#0D1623]' },
+  { id: 'default', label: 'Theme Solid', desc: 'Clean solid shell', previewCls: 'bg-[#DCE8F5] dark:bg-[#0D1623]' },
+  { id: 'theme_match', label: 'Match Theme Combo', desc: 'Synced with button theme', previewCls: 'bg-gradient-to-br from-[#72A8D8] via-[#E5EEF8] to-[#F6A623] dark:from-[#1A3657] dark:via-[#0B1422] dark:to-[#D97706]' },
   { id: 'gradient_mesh', label: 'Ambient Mesh', desc: 'Soft studio glow', previewCls: 'bg-gradient-to-br from-[#C8DFF5] via-[#F2E6D0] to-[#D4ECD9] dark:from-[#162C47] dark:via-[#1C2133] dark:to-[#12332F]' },
   { id: 'grid_blueprint', label: 'Blueprint Grid', desc: 'Subtle graph lines', previewCls: 'bg-[linear-gradient(to_right,rgba(63,115,166,0.22)_1px,transparent_1px),linear-gradient(to_bottom,rgba(63,115,166,0.22)_1px,transparent_1px)] bg-[length:10px_10px] bg-[#E8F0F7] dark:bg-[#0B1420]' },
   { id: 'dots_paper', label: 'Dot Matrix', desc: 'Clean dotted backdrop', previewCls: 'bg-[radial-gradient(rgba(63,115,166,0.4)_1px,transparent_1px)] bg-[length:8px_8px] bg-[#ECF2F8] dark:bg-[#0B1420]' },
@@ -215,16 +288,17 @@ export function SettingsModal({
 
   useEffect(() => {
     if (open) {
+      const snap = loadAppearanceSettings();
       setTab(initialTab);
       setConfirmReset(false);
       setMediaNotice(null);
       setReaderPrefs(loadMangaReaderPrefs());
-      setCustomAccentInput(settings.customAccentHex);
-      setCustomBg1Input(settings.customBgHex);
-      setCustomBg2Input(settings.customBgSecondaryHex);
-      setImageUrlInput(settings.bgImageUrl || '');
+      setCustomAccentInput(snap.customAccentHex);
+      setCustomBg1Input(snap.customBgHex);
+      setCustomBg2Input(snap.customBgSecondaryHex);
+      setImageUrlInput(snap.bgImageUrl || '');
     }
-  }, [initialTab, open, settings.bgImageUrl, settings.customAccentHex, settings.customBgHex, settings.customBgSecondaryHex]);
+  }, [initialTab, open]);
 
   useEffect(() => {
     const syncReader = () => setReaderPrefs(loadMangaReaderPrefs());
@@ -320,8 +394,13 @@ export function SettingsModal({
     }
   };
 
-  const handleApplyImageUrl = (target: 'bg' | 'header') => {
-    const clean = sanitizeImageUrl(imageUrlInput);
+  const handleApplyImageUrl = async (target: 'bg' | 'header') => {
+    const rawTrimmed = imageUrlInput.trim();
+    const normalized =
+      rawTrimmed && !/^(https?:\/\/|data:)/i.test(rawTrimmed) && /^[a-z0-9.-]+\.[a-z]{2,}\//i.test(rawTrimmed)
+        ? `https://${rawTrimmed}`
+        : rawTrimmed;
+    const clean = sanitizeImageUrl(normalized);
     if (!clean) {
       setMediaNotice({
         kind: 'err',
@@ -329,6 +408,42 @@ export function SettingsModal({
       });
       return;
     }
+
+    if (clean.startsWith('data:image/')) {
+      setMediaBusy(true);
+      setMediaNotice(null);
+      try {
+        const meta = await saveImportedImageDataUrl(clean, 'Pasted Image');
+        if (target === 'header') {
+          updateSettings({
+            headerImageSource: 'asset',
+            headerImageAssetId: meta.id,
+          });
+        } else {
+          updateSettings({
+            bgThemePreset: 'custom_image',
+            bgImageSource: 'asset',
+            bgImageAssetId: meta.id,
+            ...(settings.surfaceOpacity === 100 ? { surfaceOpacity: 88 as SurfaceOpacityLevel } : {}),
+          });
+        }
+        setImageUrlInput('');
+        setMediaNotice({
+          kind: 'ok',
+          text: `Saved pasted image and applied as ${target === 'header' ? 'header banner' : 'page wallpaper'}.`,
+        });
+      } catch (err) {
+        setMediaNotice({
+          kind: 'err',
+          text: err instanceof Error ? err.message : 'Could not import pasted image data.',
+        });
+      } finally {
+        setMediaBusy(false);
+      }
+      return;
+    }
+
+    setImageUrlInput(clean);
     if (target === 'header') {
       updateSettings({
         headerImageSource: 'url',
@@ -439,7 +554,7 @@ export function SettingsModal({
                   onClick={() => setTab(id)}
                   className={`inline-flex items-center gap-2 px-3 py-2 text-xs font-bold rounded-xs whitespace-nowrap transition-colors text-left ${
                     active
-                      ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] border border-[#B5720C] shadow-xs'
+                      ? 'mhc-btn-primary shadow-xs'
                       : 'text-[#355A82] dark:text-[#93ADC7] hover:bg-[#E6F0FA] dark:hover:bg-[#19283B] border border-transparent'
                   }`}
                 >
@@ -480,8 +595,32 @@ export function SettingsModal({
                   </button>
                 </div>
 
+                <div className="flex items-center justify-between gap-3 px-3 py-2.5 bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#C6D7E8] dark:border-[#2E4866] rounded-xs">
+                  <div>
+                    <p className="text-xs font-bold">Whole-App Background &amp; Custom Images</p>
+                    <p className="text-[11px] text-[#5D738A] dark:text-[#93ADC7]">
+                      Choose patterns, custom gradients, uploaded wallpapers, or import a Theme Pack.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTab('background')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_GOLD}`}
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    Customize Background
+                  </button>
+                </div>
+
                 <div>
-                  <p className="text-xs font-bold text-[#1E4770] dark:text-[#7CC4FA] mb-2">Theme Accent Palette</p>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
+                    <p className="text-xs font-bold text-[#1E4770] dark:text-[#7CC4FA]">
+                      Color-Combo Themes (Background + Matching Buttons)
+                    </p>
+                    <span className="text-[10px] text-[#5D738A] dark:text-[#93ADC7]">
+                      Syncs headers, buttons, search bar &amp; app backdrop
+                    </span>
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                     {ACCENT_PALETTES.map((pal) => {
                       const active = settings.accentPalette === pal.id;
@@ -489,7 +628,23 @@ export function SettingsModal({
                         <button
                           key={pal.id}
                           type="button"
-                          onClick={() => patchSetting('accentPalette', pal.id)}
+                          onClick={() => {
+                            if (pal.id === 'portal') {
+                              updateSettings({
+                                accentPalette: 'portal',
+                                bgThemePreset: 'default',
+                                surfaceOpacity: 100,
+                              });
+                            } else {
+                              updateSettings({
+                                accentPalette: pal.id,
+                                bgThemePreset: 'theme_match',
+                                ...(settings.surfaceOpacity === 100
+                                  ? { surfaceOpacity: 88 as SurfaceOpacityLevel }
+                                  : {}),
+                              });
+                            }
+                          }}
                           aria-pressed={active}
                           className={`flex items-center gap-2.5 p-2.5 text-left border rounded-xs transition-colors ${
                             active
@@ -499,8 +654,12 @@ export function SettingsModal({
                         >
                           <span
                             aria-hidden="true"
-                            className={`w-7 h-7 rounded-xs border border-black/20 shrink-0 shadow-inner ${pal.swatchCls}`}
-                          />
+                            className={`relative w-8 h-8 rounded-xs border border-black/20 shrink-0 shadow-inner overflow-hidden ${pal.bgCls}`}
+                          >
+                            <span
+                              className={`absolute bottom-1 right-1 w-3.5 h-3.5 rounded-xs border border-black/30 shadow-xs ${pal.btnCls}`}
+                            />
+                          </span>
                           <div className="min-w-0">
                             <p className="text-xs font-bold truncate">{pal.label}</p>
                             <p className="text-[10px] text-[#5D738A] dark:text-[#93ADC7] truncate">{pal.desc}</p>
@@ -630,7 +789,9 @@ export function SettingsModal({
                 )}
 
                 <div>
-                  <p className="text-xs font-bold text-[#1E4770] dark:text-[#7CC4FA] mb-2">Page Background Theme</p>
+                  <p className="text-xs font-bold text-[#1E4770] dark:text-[#7CC4FA] mb-2">
+                    Full-App Background Theme
+                  </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                     {BG_THEME_PRESETS.map((preset) => {
                       const active = settings.bgThemePreset === preset.id;
@@ -847,14 +1008,16 @@ export function SettingsModal({
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleApplyImageUrl('bg')}
+                        disabled={mediaBusy}
+                        onClick={() => void handleApplyImageUrl('bg')}
                         className={`px-2.5 py-1.5 text-xs font-bold whitespace-nowrap ${BTN_SILVER}`}
                       >
                         Set Wallpaper
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleApplyImageUrl('header')}
+                        disabled={mediaBusy}
+                        onClick={() => void handleApplyImageUrl('header')}
                         className={`px-2.5 py-1.5 text-xs font-bold whitespace-nowrap ${BTN_SILVER}`}
                       >
                         Set Header
@@ -955,11 +1118,11 @@ export function SettingsModal({
 
                 <div className="space-y-2.5 pt-1">
                   <p className="text-xs font-bold text-[#1E4770] dark:text-[#7CC4FA]">
-                    Surface Translucency &amp; Wallpaper Framing
+                    Portal Surface Opacity &amp; Wallpaper Framing
                   </p>
                   <SegmentedSettingRow<SurfaceOpacityLevel>
-                    label="Portal Shell Opacity"
-                    hint="Lower opacity lets your chosen background theme or wallpaper show right through the page"
+                    label="Portal Shell &amp; Card Opacity"
+                    hint="Lower opacity lets your whole-app background shine cleanly behind panels and cards"
                     value={settings.surfaceOpacity}
                     onChange={(v) => patchSetting('surfaceOpacity', v)}
                     options={[
@@ -1424,6 +1587,10 @@ export function SettingsModal({
                         type="button"
                         onClick={() => {
                           resetSettings();
+                          setCustomAccentInput(DEFAULT_APPEARANCE_SETTINGS.customAccentHex);
+                          setCustomBg1Input(DEFAULT_APPEARANCE_SETTINGS.customBgHex);
+                          setCustomBg2Input(DEFAULT_APPEARANCE_SETTINGS.customBgSecondaryHex);
+                          setImageUrlInput('');
                           setConfirmReset(false);
                         }}
                         className="px-3 py-1.5 text-xs font-bold bg-[#FEF2F2] dark:bg-rose-950/50 border border-[#DC2626] text-[#991B1B] dark:text-rose-300 rounded-xs"

@@ -241,7 +241,7 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch, onWa
                     onClick={() => setPreferredLang(lang)}
                     className={`py-1 text-xs font-bold transition-colors ${
                       preferredLang === lang
-                        ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] border border-[#B5720C]'
+                        ? 'mhc-seg-active'
                         : 'text-[#355A82] dark:text-[#93ADC7]'
                     }`}
                   >

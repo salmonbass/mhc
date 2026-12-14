@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, CheckCircle2, RefreshCw } from 'lucide-react';
+import { useAppearanceSettings } from '../lib/appearance';
 import { computeTotalChaptersFromDetail, resolveBestMangaSeriesWithChapters } from '../lib/mangaApi';
 import { loadReadChaptersMap } from '../lib/mangaStorage';
 import { BTN_GOLD, BTN_SILVER, PANEL_HEADER } from '../lib/ui';
 import type { InstalledMangaSource, MangaChapterItem, MangaEntry } from '../types/manga';
 import { AnimePoster } from './AnimePoster';
+import { MediaDisplayStage } from './shared/MediaDisplayStage';
 
 interface ResolvedSourceUpdate {
   mangaKey: string;
@@ -41,6 +43,7 @@ export function MangaUpdatesView({
   onSyncTotalChapters,
   onGoBrowse,
 }: MangaUpdatesViewProps) {
+  const { settings: appearance } = useAppearanceSettings();
   const [scope, setScope] = useState<'reading' | 'active'>('reading');
   const [onlyUnread, setOnlyUnread] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -223,7 +226,7 @@ export function MangaUpdatesView({
                 onClick={() => setScope(opt.id)}
                 className={`px-2.5 py-1 text-xs font-bold whitespace-nowrap ${
                   scope === opt.id
-                    ? 'bg-[#FFE27D] text-[#2F1D00]'
+                    ? 'mhc-seg-active'
                     : 'text-[#355A82] dark:text-[#93ADC7] hover:bg-[#EAF3FC] dark:hover:bg-[#19283B]'
                 }`}
               >
@@ -252,35 +255,60 @@ export function MangaUpdatesView({
         </div>
       </div>
 
-      {targetEntries.length === 0 ? (
-        <div className="p-10 text-center space-y-3">
-          <p className="text-sm font-bold text-[#1E4770] dark:text-[#E6EEF6]">No active manga to check yet</p>
-          <p className="text-xs text-[#5D738A] dark:text-[#93ADC7] max-w-md mx-auto">
-            Add series to Reading or Plan to Read in your Manga Library, and recent chapter releases from your sources will appear here.
-          </p>
-          <button type="button" onClick={onGoBrowse} className={`px-4 py-2 text-xs font-bold ${BTN_GOLD}`}>
-            Browse Manga
-          </button>
-        </div>
-      ) : feedRows.length === 0 ? (
-        <div className="p-10 text-center space-y-2">
-          <p className="text-xs text-[#5D738A] dark:text-[#93ADC7]">
-            {checking
-              ? 'Scanning sources for recent chapters...'
-              : onlyUnread
-                ? 'You are all caught up on unread chapters.'
-                : 'No chapter feed loaded yet. Click Check Updates to fetch recent chapters.'}
-          </p>
-        </div>
-      ) : (
-        <div className="divide-y divide-[#D7E1EC] dark:divide-[#213347]">
-          {feedRows.map(({ entry, chapter, unread, resolved }, idx) => (
+      <MediaDisplayStage
+        className={appearance.bgThemePreset !== 'default' && feedRows.length > 0 ? 'p-2.5 sm:p-3' : ''}
+      >
+        {targetEntries.length === 0 ? (
+          <div className="p-6 sm:p-10">
             <div
-              key={`${entry.mangaKey}:${chapter.id}`}
-              className={`px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-[#EAF3FC] dark:hover:bg-[#19283B] ${
-                idx % 2 === 0 ? 'bg-white dark:bg-[#0F1722]' : 'bg-[#F6FAFE] dark:bg-[#121C2A]'
-              }`}
+              className={
+                appearance.bgThemePreset !== 'default'
+                  ? 'mhc-stage-card bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#9AB0C6] dark:border-[#2E4866] p-6 max-w-lg mx-auto text-center space-y-3'
+                  : 'text-center space-y-3'
+              }
             >
+              <p className="text-sm font-bold text-[#1E4770] dark:text-[#E6EEF6]">No active manga to check yet</p>
+              <p className="text-xs text-[#5D738A] dark:text-[#93ADC7] max-w-md mx-auto">
+                Add series to Reading or Plan to Read in your Manga Library, and recent chapter releases from your sources will appear here.
+              </p>
+              <button type="button" onClick={onGoBrowse} className={`px-4 py-2 text-xs font-bold ${BTN_GOLD}`}>
+                Browse Manga
+              </button>
+            </div>
+          </div>
+        ) : feedRows.length === 0 ? (
+          <div className="p-6 sm:p-10">
+            <div
+              className={
+                appearance.bgThemePreset !== 'default'
+                  ? 'mhc-stage-card bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#9AB0C6] dark:border-[#2E4866] p-6 max-w-lg mx-auto text-center space-y-2'
+                  : 'text-center space-y-2'
+              }
+            >
+              <p className="text-xs text-[#5D738A] dark:text-[#93ADC7]">
+                {checking
+                  ? 'Scanning sources for recent chapters...'
+                  : onlyUnread
+                    ? 'You are all caught up on unread chapters.'
+                    : 'No chapter feed loaded yet. Click Check Updates to fetch recent chapters.'}
+              </p>
+            </div>
+          </div>
+        ) : (
+          <div
+            className={`divide-y divide-[#D7E1EC] dark:divide-[#213347] ${
+              appearance.bgThemePreset !== 'default' ? 'border border-[#9AB0C6] dark:border-[#2E4866]' : ''
+            }`}
+          >
+            {feedRows.map(({ entry, chapter, unread, resolved }, idx) => (
+              <div
+                key={`${entry.mangaKey}:${chapter.id}`}
+                className={`px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-[#EAF3FC] dark:hover:bg-[#19283B] ${
+                  idx % 2 === 0
+                    ? 'mhc-stage-row bg-white dark:bg-[#0F1722]'
+                    : 'mhc-stage-row mhc-stage-row-alt bg-[#F6FAFE] dark:bg-[#121C2A]'
+                }`}
+              >
               <div className="flex items-center gap-3 min-w-0 flex-1">
                 <button
                   type="button"
@@ -330,8 +358,9 @@ export function MangaUpdatesView({
               </div>
             </div>
           ))}
-        </div>
-      )}
+          </div>
+        )}
+      </MediaDisplayStage>
     </section>
   );
 }

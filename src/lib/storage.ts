@@ -32,7 +32,8 @@ export const WATCH_STATUS_LABELS: Record<WatchStatus, string> = {
   dropped: 'Dropped',
 };
 
-const VALID_STATUSES: WatchStatus[] = ['watching', 'plan_to_watch', 'completed', 'on_hold', 'dropped'];
+export const WATCH_STATUS_OPTIONS: WatchStatus[] = ['watching', 'plan_to_watch', 'completed', 'on_hold', 'dropped'];
+const VALID_STATUSES = WATCH_STATUS_OPTIONS;
 
 export const clampText = (value: string, maxLen: number): string => value.trim().slice(0, maxLen);
 

@@ -263,7 +263,7 @@ export const MangaChapterGuidePanel = memo(function MangaChapterGuidePanel({
                   title={`${ch.title}${ch.uploadedAt ? ` · ${ch.uploadedAt}` : ''}`}
                   className={`py-1.5 text-xs font-bold tabular-nums border rounded-xs transition-colors ${
                     isActive
-                      ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] border-[#B5720C] text-[#2F1D00]'
+                      ? 'mhc-seg-active'
                       : isRead
                         ? 'bg-[#E8F3D4] dark:bg-[#1E2E14] text-[#1D3B06] dark:text-[#D9F99D] border-[#79AC30] dark:border-[#5D8C22]'
                         : 'bg-[#F4F8FC] dark:bg-[#131E2C] text-[#1E4770] dark:text-[#C7DAEE] border-[#B8C9DA] dark:border-[#2E4866] hover:border-[#4982B8]'

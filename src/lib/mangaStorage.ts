@@ -42,7 +42,8 @@ export const MANGA_STATUS_LABELS: Record<MangaReadStatus, string> = {
   dropped: 'Dropped',
 };
 
-const VALID_MANGA_STATUSES: MangaReadStatus[] = ['reading', 'plan_to_read', 'completed', 'on_hold', 'dropped'];
+export const MANGA_STATUS_OPTIONS: MangaReadStatus[] = ['reading', 'plan_to_read', 'completed', 'on_hold', 'dropped'];
+const VALID_MANGA_STATUSES = MANGA_STATUS_OPTIONS;
 
 export const BUILTIN_MANGA_SOURCES: InstalledMangaSource[] = [
   {

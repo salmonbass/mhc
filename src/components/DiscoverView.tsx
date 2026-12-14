@@ -34,6 +34,7 @@ import {
   FilterPaginationBar,
   MalSuggestedBanner,
 } from './shared/DiscoverShared';
+import { MediaDisplayStage } from './shared/MediaDisplayStage';
 
 const AIRING_TIME_FORMATTER = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
 
@@ -541,43 +542,47 @@ export function DiscoverView({
       )}
 
       {loading ? (
-        <CatalogSkeletonGrid count={10} />
+        <MediaDisplayStage framedWhenActive>
+          <CatalogSkeletonGrid count={10} />
+        </MediaDisplayStage>
       ) : gridItems.length === 0 ? (
-        <div className="bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#9AB0C6] dark:border-[#2E4866] p-10 text-center space-y-3">
-          <h3 className="text-base font-bold text-[#1E4770] dark:text-[#E6EEF6]">
-            {mode === 'discover' && sort === 'SUGGESTED' && !activeQuery
-              ? 'No MAL suggestions ready yet'
-              : 'No anime found'}
-          </h3>
-          <p className="text-xs text-[#4C5F73] dark:text-[#93ADC7] max-w-md mx-auto">
-            {mode === 'discover' && sort === 'SUGGESTED' && !activeQuery
-              ? malConnected || malUsername
-                ? 'Your MyAnimeList profile does not have enough rated or completed anime yet. Track a few series or refresh picks.'
-                : 'Connect your MyAnimeList profile to get anime recommendations tailored to your ratings and favorite genres.'
-              : 'Try a different title, Romaji spelling, or paste an AniList or MyAnimeList URL.'}
-          </p>
-          {mode === 'discover' && sort === 'SUGGESTED' && !activeQuery && !malConnected && onOpenMalSync && (
-            <button
-              type="button"
-              onClick={onOpenMalSync}
-              className={`px-4 py-1.5 text-xs font-bold ${BTN_GOLD}`}
-            >
-              Link MyAnimeList Profile
-            </button>
-          )}
-          {activeQuery && (
-            <button
-              type="button"
-              onClick={() => {
-                setSearchInput('');
-                setActiveQuery('');
-              }}
-              className={`px-4 py-1.5 text-xs font-bold ${BTN_SILVER}`}
-            >
-              Reset search
-            </button>
-          )}
-        </div>
+        <MediaDisplayStage framedWhenActive>
+          <div className="mhc-stage-card bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#9AB0C6] dark:border-[#2E4866] p-10 text-center space-y-3">
+            <h3 className="text-base font-bold text-[#1E4770] dark:text-[#E6EEF6]">
+              {mode === 'discover' && sort === 'SUGGESTED' && !activeQuery
+                ? 'No MAL suggestions ready yet'
+                : 'No anime found'}
+            </h3>
+            <p className="text-xs text-[#4C5F73] dark:text-[#93ADC7] max-w-md mx-auto">
+              {mode === 'discover' && sort === 'SUGGESTED' && !activeQuery
+                ? malConnected || malUsername
+                  ? 'Your MyAnimeList profile does not have enough rated or completed anime yet. Track a few series or refresh picks.'
+                  : 'Connect your MyAnimeList profile to get anime recommendations tailored to your ratings and favorite genres.'
+                : 'Try a different title, Romaji spelling, or paste an AniList or MyAnimeList URL.'}
+            </p>
+            {mode === 'discover' && sort === 'SUGGESTED' && !activeQuery && !malConnected && onOpenMalSync && (
+              <button
+                type="button"
+                onClick={onOpenMalSync}
+                className={`px-4 py-1.5 text-xs font-bold ${BTN_GOLD}`}
+              >
+                Link MyAnimeList Profile
+              </button>
+            )}
+            {activeQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput('');
+                  setActiveQuery('');
+                }}
+                className={`px-4 py-1.5 text-xs font-bold ${BTN_SILVER}`}
+              >
+                Reset search
+              </button>
+            )}
+          </div>
+        </MediaDisplayStage>
       ) : mode === 'airing' && !activeQuery ? (
         <div className="space-y-3.5">
           {visibleAiringGroups.map((group) => (
@@ -591,76 +596,81 @@ export function DiscoverView({
               {group.items.length === 0 ? (
                 <div className="p-4 text-xs text-[#4C5F73] dark:text-[#93ADC7] bg-white dark:bg-[#0F1722]">No scheduled releases found for this day.</div>
               ) : (
-                <div className="p-2.5 bg-white dark:bg-[#0F1722] grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                  {group.items.map((media) => {
-                    const title = getDisplayTitle(media);
-                    const tracked = entryMap.get(media.id);
-                    const nextEp = resolveTargetEpisode(media, tracked);
-                    const airingAt = media.nextAiringEpisode?.airingAt || 0;
-                    const timeText = airingAt ? AIRING_TIME_FORMATTER.format(new Date(airingAt * 1000)) : '';
-                    return (
-                      <div
-                        key={media.id}
-                        className={`p-2 flex items-center gap-2.5 transition-colors ${
-                          tracked
-                            ? 'bg-[#F3FAE6] dark:bg-[#172510] border border-[#79AC30] dark:border-[#5D8C22]'
-                            : 'bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#B8C9DA] dark:border-[#2B435F] hover:border-[#4982B8] dark:hover:border-[#5D9AD4]'
-                        }`}
-                      >
-                        <button type="button" onClick={() => onWatchMedia(media, nextEp)} className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0">
-                          <AnimePoster src={media.coverImage.large || media.coverImage.extraLarge || ''} alt={title} className="w-10 h-14" />
-                        </button>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <button type="button" onClick={() => onWatchMedia(media, nextEp)} className="text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] hover:underline truncate text-left flex-1">
-                              {title}
-                            </button>
-                            {tracked && (
-                              <span className="px-1 py-0.5 text-[9px] font-bold bg-[#E8F3D4] dark:bg-[#1E2E14] border border-[#79AC30] dark:border-[#5D8C22] text-[#1D3B06] dark:text-[#D9F99D] rounded-xs shrink-0">
-                                In List
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-[#4C5F73] dark:text-[#93ADC7] flex flex-wrap items-center gap-x-1.5">
-                            {media.nextAiringEpisode && (
-                              <span className="font-bold text-[#1F6B2E] dark:text-emerald-400 tabular-nums">Ep {media.nextAiringEpisode.episode}</span>
-                            )}
-                            {timeText && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="tabular-nums">{timeText}</span>
-                              </>
-                            )}
-                            {airingAt > 0 && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="tabular-nums text-[#B45309] dark:text-amber-400 font-bold">in {formatAiringCountdown(airingAt)}</span>
-                              </>
-                            )}
-                          </div>
-                          <div className="mt-1.5 flex items-center gap-1.5">
-                            <MediaActions
-                              media={media}
-                              tracked={tracked}
-                              nextEp={nextEp}
-                              tracking={trackingId === media.id}
-                              size="xs"
-                              onWatch={() => onWatchMedia(media, nextEp)}
-                              onTrack={() => void handleTrack(media)}
-                              onEdit={onEditEntry}
-                            />
+                <MediaDisplayStage
+                  className={`p-2.5 ${appearance.bgThemePreset === 'default' ? 'bg-white dark:bg-[#0F1722]' : ''}`}
+                >
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {group.items.map((media) => {
+                      const title = getDisplayTitle(media);
+                      const tracked = entryMap.get(media.id);
+                      const nextEp = resolveTargetEpisode(media, tracked);
+                      const airingAt = media.nextAiringEpisode?.airingAt || 0;
+                      const timeText = airingAt ? AIRING_TIME_FORMATTER.format(new Date(airingAt * 1000)) : '';
+                      return (
+                        <div
+                          key={media.id}
+                          className={`p-2 flex items-center gap-2.5 transition-colors ${
+                            tracked
+                              ? 'bg-[#F3FAE6] dark:bg-[#172510] border border-[#79AC30] dark:border-[#5D8C22]'
+                              : 'mhc-stage-card bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#B8C9DA] dark:border-[#2B435F] hover:border-[#4982B8] dark:hover:border-[#5D9AD4]'
+                          }`}
+                        >
+                          <button type="button" onClick={() => onWatchMedia(media, nextEp)} className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0">
+                            <AnimePoster src={media.coverImage.large || media.coverImage.extraLarge || ''} alt={title} className="w-10 h-14" />
+                          </button>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <button type="button" onClick={() => onWatchMedia(media, nextEp)} className="text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] hover:underline truncate text-left flex-1">
+                                {title}
+                              </button>
+                              {tracked && (
+                                <span className="px-1 py-0.5 text-[9px] font-bold bg-[#E8F3D4] dark:bg-[#1E2E14] border border-[#79AC30] dark:border-[#5D8C22] text-[#1D3B06] dark:text-[#D9F99D] rounded-xs shrink-0">
+                                  In List
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-[#4C5F73] dark:text-[#93ADC7] flex flex-wrap items-center gap-x-1.5">
+                              {media.nextAiringEpisode && (
+                                <span className="font-bold text-[#1F6B2E] dark:text-emerald-400 tabular-nums">Ep {media.nextAiringEpisode.episode}</span>
+                              )}
+                              {timeText && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="tabular-nums">{timeText}</span>
+                                </>
+                              )}
+                              {airingAt > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="tabular-nums text-[#B45309] dark:text-amber-400 font-bold">in {formatAiringCountdown(airingAt)}</span>
+                                </>
+                              )}
+                            </div>
+                            <div className="mt-1.5 flex items-center gap-1.5">
+                              <MediaActions
+                                media={media}
+                                tracked={tracked}
+                                nextEp={nextEp}
+                                tracking={trackingId === media.id}
+                                size="xs"
+                                onWatch={() => onWatchMedia(media, nextEp)}
+                                onTrack={() => void handleTrack(media)}
+                                onEdit={onEditEntry}
+                              />
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                </MediaDisplayStage>
               )}
             </section>
           ))}
         </div>
       ) : (
-        <div className={getCatalogGridClass(appearance.gridDensity, 'anime')}>
+        <MediaDisplayStage framedWhenActive>
+          <div className={getCatalogGridClass(appearance.gridDensity, 'anime')}>
           {gridItems.map((media) => {
             const title = getDisplayTitle(media);
             const tracked = entryMap.get(media.id);
@@ -732,6 +742,7 @@ export function DiscoverView({
             );
           })}
         </div>
+      </MediaDisplayStage>
       )}
 
       {mode === 'discover' && !activeQuery && sort === 'FILTER_RANDOM' && !loading && (filterPage > 1 || filterHasNext) && (

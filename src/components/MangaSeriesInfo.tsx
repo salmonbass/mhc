@@ -73,7 +73,7 @@ export const MangaSeriesInfo = memo(function MangaSeriesInfo({
               onClick={() => onSelectSourceMatch(match)}
               className={`px-2 py-0.5 border rounded-xs truncate max-w-[200px] ${
                 match.sourceMangaId === activeSourceMangaId
-                  ? 'bg-[#FFE27D] text-[#2F1D00] border-[#B5720C] font-bold'
+                  ? 'mhc-seg-active font-bold'
                   : 'bg-white dark:bg-[#0F1722] border-[#B8C9DA] dark:border-[#2E4866] text-[#004C99] dark:text-[#7CC4FA] hover:border-[#4982B8]'
               }`}
             >

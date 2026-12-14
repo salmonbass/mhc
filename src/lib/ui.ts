@@ -1,11 +1,8 @@
-export const BTN_GOLD =
-  'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#FBBF24_0%,#D97706_100%)] border border-[#B5720C] dark:border-[#92400E] text-[#2F1D00] dark:text-[#1C0F00] rounded-xs hover:brightness-105';
+export const BTN_GOLD = 'mhc-btn-primary rounded-xs hover:brightness-105';
 
-export const BTN_SILVER =
-  'bg-[linear-gradient(180deg,#FFFFFF_0%,#D9E4F0_100%)] dark:bg-[linear-gradient(180deg,#263547_0%,#192433_100%)] border border-[#8CA2B8] dark:border-[#3E5571] text-[#1E3A56] dark:text-[#D8E6F5] rounded-xs hover:brightness-105';
+export const BTN_SILVER = 'mhc-btn-secondary rounded-xs hover:brightness-105';
 
-export const BTN_GREEN =
-  'bg-[linear-gradient(180deg,#F5FBE8_0%,#CCE39E_100%)] dark:bg-[linear-gradient(180deg,#4D7C1C_0%,#345811_100%)] border border-[#72A22D] dark:border-[#6FA32F] text-[#1D3B06] dark:text-[#ECFCCB] rounded-xs hover:brightness-105';
+export const BTN_GREEN = 'mhc-btn-accent rounded-xs hover:brightness-105';
 
 export const BTN_TRACKED =
   'bg-[#EEF7F0] dark:bg-[#11241B] text-[#14532D] dark:text-emerald-300 border border-[#6EB884] dark:border-[#2F754B] rounded-xs';
@@ -25,9 +22,7 @@ export const SEG_GROUP =
 
 export const segBtn = (active: boolean) =>
   `px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-    active
-      ? 'bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] text-[#2F1D00] border border-[#B5720C]'
-      : 'text-[#355A82] dark:text-[#93ADC7]'
+    active ? 'mhc-seg-active' : 'text-[#355A82] dark:text-[#93ADC7]'
   }`;
 
 export function folderTabCls(active: boolean): string {

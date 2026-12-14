@@ -10,6 +10,7 @@ import {
   List,
   Maximize2,
   Minimize2,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -34,6 +35,7 @@ import {
   loadReadChaptersMap,
   MANGA_READER_PREFS_EVENT,
   MANGA_STATUS_LABELS,
+  MANGA_STATUS_OPTIONS,
   MANGA_ZOOM_PRESETS,
   type MangaZoomPreset,
   makeMangaKey,
@@ -60,6 +62,7 @@ import type {
 import { ContinueReadingView } from './ContinueReadingView';
 import { MangaChapterGuidePanel } from './MangaChapterGuidePanel';
 import { MangaSeriesInfo } from './MangaSeriesInfo';
+import { TheaterQuickTrackBar } from './shared/TheaterQuickTrackBar';
 
 interface MangaReaderViewProps {
   session: MangaReaderSession | null;
@@ -80,6 +83,8 @@ interface MangaReaderViewProps {
     title: string;
     coverImage?: string;
     totalChapters?: number;
+    readStatus?: MangaReadStatus;
+    currentChapter?: number;
   }) => Promise<MangaEntry>;
   onUpdateReadingProgress: (
     mangaKey: string,
@@ -92,13 +97,12 @@ interface MangaReaderViewProps {
   onUpdateEntry: (updated: MangaEntry) => Promise<unknown>;
   onStepChapter: (mangaKey: string, nextChapter: number) => Promise<void>;
   onUpdateTotalChapters: (mangaKey: string, totalChapters: number) => Promise<void>;
+  onEditEntry?: (entry: MangaEntry) => void;
   onGoLibrary: () => void;
   onGoBrowse: () => void;
   onBack?: () => void;
   backLabel?: string;
 }
-
-const READ_STATUSES: MangaReadStatus[] = ['reading', 'plan_to_read', 'completed', 'on_hold', 'dropped'];
 
 const READING_MODE_OPTIONS: Array<{ value: MangaReadingMode; label: string }> = [
   { value: 'vertical', label: 'Vertical' },
@@ -139,6 +143,7 @@ export function MangaReaderView({
   onUpdateEntry,
   onStepChapter,
   onUpdateTotalChapters,
+  onEditEntry,
   onGoLibrary,
   onGoBrowse,
   onBack,
@@ -1062,7 +1067,7 @@ export function MangaReaderView({
     [installedSources, onUpdateSession, session]
   );
 
-  const handleAddToLibrary = async () => {
+  const handleAddToLibrary = async (readStatus: MangaReadStatus = 'reading', initialChapter?: number) => {
     if (!session) return;
     await onTrackAndBindSource({
       anilistMedia: loadedMedia ?? session.anilistMedia,
@@ -1077,6 +1082,8 @@ export function MangaReaderView({
         loadedMedia?.coverImage.large ||
         session.coverImage,
       totalChapters: effectiveTotalChapters || undefined,
+      readStatus,
+      currentChapter: initialChapter,
     });
   };
 
@@ -1252,6 +1259,9 @@ export function MangaReaderView({
         entries={entries}
         userName={userName}
         onOpenEntry={onOpenEntry}
+        onUpdateEntry={onUpdateEntry}
+        onStepChapter={onStepChapter}
+        onEditEntry={onEditEntry}
         onGoLibrary={onGoLibrary}
         onGoBrowse={onGoBrowse}
       />
@@ -1303,6 +1313,19 @@ export function MangaReaderView({
     } else if (currentEntry && currentEntry.readStatus !== 'completed') {
       await handleSetReadStatus('completed');
     }
+  };
+
+  const handleMangaChapterCommit = async (nextChapter: number) => {
+    if (!currentEntry) return;
+    const effectiveTotal = Math.max(currentEntry.totalChapters, effectiveTotalChapters);
+    const clamped = clampChapterNum(effectiveTotal > 0 ? Math.min(effectiveTotal, nextChapter) : nextChapter);
+    const nextStatus = resolveMangaStatusForChapter(currentEntry.readStatus, clamped, effectiveTotal);
+    await onUpdateEntry({
+      ...currentEntry,
+      totalChapters: effectiveTotal,
+      currentChapter: clamped,
+      readStatus: nextStatus,
+    });
   };
 
   const scrollToChapters = () => {
@@ -1451,14 +1474,46 @@ export function MangaReaderView({
               {activeChapterNumber > 0 ? `Chapter ${clampChapterNum(activeChapterNumber)}` : 'Chapters'}
               {effectiveTotalChapters > 0 ? ` / ${effectiveTotalChapters}` : ''}
             </span>
-            {currentEntry && (
+            {currentEntry ? (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="font-bold text-[#1F6B2E] dark:text-emerald-400">
-                  {MANGA_STATUS_LABELS[currentEntry.readStatus]}
-                </span>
+                <select
+                  value={currentEntry.readStatus}
+                  onChange={(e) => void handleSetReadStatus(e.target.value as MangaReadStatus)}
+                  aria-label="Manga read status"
+                  className={`px-2 py-0.5 text-[11px] font-bold text-[#1F6B2E] dark:text-emerald-400 ${INPUT_CLS}`}
+                >
+                  {MANGA_STATUS_OPTIONS.map((s) => (
+                    <option key={s} value={s}>
+                      {MANGA_STATUS_LABELS[s]}
+                    </option>
+                  ))}
+                </select>
+                {onEditEntry && (
+                  <button
+                    type="button"
+                    onClick={() => onEditEntry(currentEntry)}
+                    title="Edit status, chapters, score, shelves, or notes"
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap ${BTN_SILVER}`}
+                  >
+                    <Pencil className="w-3 h-3 text-[#004C99] dark:text-[#7CC4FA]" />
+                    Edit
+                  </button>
+                )}
               </>
-            )}
+            ) : (loadedMedia || seriesDetail) ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => void handleAddToLibrary('reading', activeChapterNumber > 0 ? clampChapterNum(activeChapterNumber) : 0)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap ${BTN_GOLD}`}
+                >
+                  <Plus className="w-3 h-3" />
+                  Track Reading
+                </button>
+              </>
+            ) : null}
           </div>
 
           <h1 className="mt-1 text-xl sm:text-2xl font-bold text-[#111111] dark:text-white truncate">
@@ -1652,6 +1707,21 @@ export function MangaReaderView({
                   </select>
 
                   {renderFitAndZoomSelects('Image fit mode', 'Fullscreen page zoom', true)}
+
+                  {currentEntry && (
+                    <select
+                      value={currentEntry.readStatus}
+                      onChange={(e) => void handleSetReadStatus(e.target.value as MangaReadStatus)}
+                      aria-label="Fullscreen read status"
+                      className={`px-2 py-1 text-xs font-bold ${INPUT_CLS}`}
+                    >
+                      {MANGA_STATUS_OPTIONS.map((s) => (
+                        <option key={s} value={s}>
+                          {MANGA_STATUS_LABELS[s]}
+                        </option>
+                      ))}
+                    </select>
+                  )}
 
                   {renderMarkReadButton(true)}
 
@@ -1992,30 +2062,6 @@ export function MangaReaderView({
               </form>
             )}
 
-            {currentEntry ? (
-              <select
-                value={currentEntry.readStatus}
-                onChange={(e) => void handleSetReadStatus(e.target.value as MangaReadStatus)}
-                aria-label="Library read status"
-                className={`px-2.5 py-1.5 text-xs font-bold ${INPUT_CLS}`}
-              >
-                {READ_STATUSES.map((s) => (
-                  <option key={s} value={s}>
-                    {MANGA_STATUS_LABELS[s]}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void handleAddToLibrary()}
-                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Save to Library
-              </button>
-            )}
-
             <button
               type="button"
               onClick={() => void handleMarkReadAndNext()}
@@ -2029,6 +2075,43 @@ export function MangaReaderView({
             </button>
           </div>
         </div>
+
+        <TheaterQuickTrackBar
+          tracked={Boolean(currentEntry)}
+          unitLabel="Ch"
+          progressLabel="Read"
+          activeNumber={activeChapterNumber > 0 ? clampChapterNum(activeChapterNumber) : 0}
+          status={currentEntry?.readStatus ?? 'reading'}
+          statusOptions={MANGA_STATUS_OPTIONS.map((s) => ({ value: s, label: MANGA_STATUS_LABELS[s] }))}
+          onStatusChange={(next) => handleSetReadStatus(next as MangaReadStatus)}
+          progressValue={currentEntry ? clampChapterNum(currentEntry.currentChapter) : 0}
+          totalUnits={Math.max(currentEntry?.totalChapters ?? 0, effectiveTotalChapters)}
+          allowDecimalProgress
+          onCommitProgress={(nextCh) => handleMangaChapterCommit(nextCh)}
+          rating={currentEntry?.rating ?? 0}
+          onRatingChange={(rating) => (currentEntry ? onUpdateEntry({ ...currentEntry, rating }) : undefined)}
+          collections={currentEntry?.collections}
+          hasNotes={Boolean(currentEntry?.notes?.trim())}
+          onEditDetails={currentEntry && onEditEntry ? () => onEditEntry(currentEntry) : undefined}
+          quickTrackDisabled={!loadedMedia && !seriesDetail}
+          quickTrackActions={[
+            {
+              label: activeChapterNumber > 0 ? `Reading (Ch ${clampChapterNum(activeChapterNumber)})` : 'Reading',
+              status: 'reading',
+              progress: activeChapterNumber > 0 ? clampChapterNum(activeChapterNumber) : 0,
+              primary: true,
+            },
+            { label: 'Plan to Read', status: 'plan_to_read', progress: 0 },
+            {
+              label: 'Completed',
+              status: 'completed',
+              progress: effectiveTotalChapters > 0 ? effectiveTotalChapters : clampChapterNum(activeChapterNumber),
+            },
+          ]}
+          onQuickTrack={(status, progress) =>
+            handleAddToLibrary(status as MangaReadStatus, progress)
+          }
+        />
       </section>
 
       {/* 3. Chapter Picker / Guide Panel (mirrors EpisodeGuidePanel) */}

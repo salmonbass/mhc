@@ -56,14 +56,17 @@ function measureImageDimensions(blob: Blob): Promise<{ width?: number; height?: 
   return new Promise((resolve) => {
     const url = URL.createObjectURL(blob);
     const img = new Image();
-    img.onload = () => {
-      resolve({ width: img.naturalWidth || undefined, height: img.naturalHeight || undefined });
+    let settled = false;
+    const finish = (dims: { width?: number; height?: number }) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
       URL.revokeObjectURL(url);
+      resolve(dims);
     };
-    img.onerror = () => {
-      resolve({});
-      URL.revokeObjectURL(url);
-    };
+    const timer = window.setTimeout(() => finish({}), 2500);
+    img.onload = () => finish({ width: img.naturalWidth || undefined, height: img.naturalHeight || undefined });
+    img.onerror = () => finish({});
     img.src = url;
   });
 }

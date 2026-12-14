@@ -260,9 +260,9 @@ export function MediaFilterShell({
       )}
 
       {randomPick && (
-        <div className="border-t-2 border-[#D99B26] dark:border-amber-500/60 bg-[#FFFDF2] dark:bg-[#171A12]">
-          <div className="bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[linear-gradient(180deg,#92400E_0%,#78350F_100%)] px-3.5 py-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-[#D99B26] dark:border-amber-700">
-            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#2F1D00] dark:text-[#FEF3C7]">
+        <div className="border-t-2 border-[var(--mhc-btn-primary-border)] bg-[#FFFDF8] dark:bg-[#131E2C]">
+          <div className="mhc-btn-primary border-x-0 border-t-0 px-3.5 py-1.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold">
               <Shuffle className="w-3.5 h-3.5" />
               Random Match for Your Parameters
             </span>
@@ -271,7 +271,7 @@ export function MediaFilterShell({
                 type="button"
                 onClick={onFindRandom}
                 disabled={randomLoading}
-                className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-bold bg-white/90 dark:bg-[#1C1917] border border-[#B5720C] text-[#2F1D00] dark:text-[#FDE68A] rounded-xs hover:brightness-105"
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-bold mhc-btn-secondary rounded-xs hover:brightness-105"
               >
                 <Shuffle className={`w-3 h-3 ${randomLoading ? 'animate-spin' : ''}`} />
                 Roll Another
@@ -280,7 +280,7 @@ export function MediaFilterShell({
                 type="button"
                 onClick={onDismissRandom}
                 aria-label="Close random pick"
-                className="text-[11px] font-bold text-[#2F1D00] dark:text-[#FDE68A] underline"
+                className="text-[11px] font-bold underline"
               >
                 Dismiss
               </button>

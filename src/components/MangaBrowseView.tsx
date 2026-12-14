@@ -63,6 +63,7 @@ import {
   FilterPaginationBar,
   MalSuggestedBanner,
 } from './shared/DiscoverShared';
+import { MediaDisplayStage } from './shared/MediaDisplayStage';
 
 export type MangaBrowseSubTab = 'discover' | 'sources' | 'repos';
 type DiscoverTabId = Exclude<MangaDiscoverSort, 'UPDATED_AT_DESC'> | 'SUGGESTED' | 'FILTER_RANDOM';
@@ -615,161 +616,167 @@ export function MangaBrowseView({
           )}
 
           {discoverLoading ? (
-            <CatalogSkeletonGrid count={12} compact />
+            <MediaDisplayStage framedWhenActive>
+              <CatalogSkeletonGrid count={12} compact />
+            </MediaDisplayStage>
           ) : gridItems.length === 0 ? (
-            <div className="bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#9AB0C6] dark:border-[#2E4866] p-8 text-center space-y-2.5">
-              <h3 className="text-sm font-bold text-[#1E4770] dark:text-[#E6EEF6]">
-                {sort === 'SUGGESTED' && !activeQuery ? 'No MAL manga suggestions ready yet' : 'No manga found'}
-              </h3>
-              <p className="text-xs text-[#4C5F73] dark:text-[#93ADC7] max-w-md mx-auto">
-                {sort === 'SUGGESTED' && !activeQuery
-                  ? malConnected || malUsername
-                    ? 'Your MyAnimeList manga list does not have enough rated or completed series yet. Track a few titles or refresh picks.'
-                    : 'Connect your MyAnimeList profile to get manga recommendations tailored to your ratings and favorite genres.'
-                  : 'Try a different title, Romaji spelling, or paste an AniList or MyAnimeList manga URL.'}
-              </p>
-              {sort === 'SUGGESTED' && !activeQuery && !malConnected && onOpenMalSync && (
-                <button
-                  type="button"
-                  onClick={onOpenMalSync}
-                  className={`px-3.5 py-1 text-xs font-bold ${BTN_GOLD}`}
-                >
-                  Link MyAnimeList Profile
-                </button>
-              )}
-              {activeQuery && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchInput('');
-                    setActiveQuery('');
-                  }}
-                  className={`px-3.5 py-1 text-xs font-bold ${BTN_SILVER}`}
-                >
-                  Reset search
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className={getCatalogGridClass(appearance.gridDensity, 'manga')}>
-              {gridItems.map((media) => {
-                const title = getMangaDisplayTitle(media);
-                const tracked = mangaByAnilistMap.get(media.id);
-                const cover = media.coverImage.extraLarge || media.coverImage.large || media.coverImage.medium || '';
-                const knownTotal = tracked?.totalChapters || media.chapters || 0;
-                const isDoneOrCaughtUp = Boolean(
-                  tracked &&
-                    (tracked.readStatus === 'completed' ||
-                      (knownTotal > 0 && tracked.currentChapter >= knownTotal) ||
-                      (knownTotal === 0 && tracked.currentChapter > 0))
-                );
-                const nextCh = tracked && !isDoneOrCaughtUp ? tracked.currentChapter + 1 : 0;
-                const hoverAction =
-                  tracked?.readStatus === 'completed'
-                    ? 'Completed · Chapters'
-                    : isDoneOrCaughtUp
-                      ? 'Open Chapters'
-                      : tracked && nextCh > 0
-                        ? `Read Ch ${nextCh}`
-                        : 'Read Manga';
-                const btnAction =
-                  tracked?.readStatus === 'completed'
-                    ? 'Completed'
-                    : isDoneOrCaughtUp
-                      ? 'Chapters'
-                      : tracked && nextCh > 1
-                        ? `Ch ${nextCh}`
-                        : 'Read';
-                return (
-                  <article
-                    key={media.id}
-                    className="bg-white dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] flex flex-col hover:border-[#4982B8] dark:hover:border-[#5D9AD4] transition-colors"
+            <MediaDisplayStage framedWhenActive>
+              <div className="mhc-stage-card bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#9AB0C6] dark:border-[#2E4866] p-8 text-center space-y-2.5">
+                <h3 className="text-sm font-bold text-[#1E4770] dark:text-[#E6EEF6]">
+                  {sort === 'SUGGESTED' && !activeQuery ? 'No MAL manga suggestions ready yet' : 'No manga found'}
+                </h3>
+                <p className="text-xs text-[#4C5F73] dark:text-[#93ADC7] max-w-md mx-auto">
+                  {sort === 'SUGGESTED' && !activeQuery
+                    ? malConnected || malUsername
+                      ? 'Your MyAnimeList manga list does not have enough rated or completed series yet. Track a few titles or refresh picks.'
+                      : 'Connect your MyAnimeList profile to get manga recommendations tailored to your ratings and favorite genres.'
+                    : 'Try a different title, Romaji spelling, or paste an AniList or MyAnimeList manga URL.'}
+                </p>
+                {sort === 'SUGGESTED' && !activeQuery && !malConnected && onOpenMalSync && (
+                  <button
+                    type="button"
+                    onClick={onOpenMalSync}
+                    className={`px-3.5 py-1 text-xs font-bold ${BTN_GOLD}`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => onOpenAniListManga(media)}
-                      className="group relative aspect-[3/4] w-full overflow-hidden text-left border-b border-[#D7E1EC] dark:border-[#213347]"
+                    Link MyAnimeList Profile
+                  </button>
+                )}
+                {activeQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchInput('');
+                      setActiveQuery('');
+                    }}
+                    className={`px-3.5 py-1 text-xs font-bold ${BTN_SILVER}`}
+                  >
+                    Reset search
+                  </button>
+                )}
+              </div>
+            </MediaDisplayStage>
+          ) : (
+            <MediaDisplayStage framedWhenActive>
+              <div className={getCatalogGridClass(appearance.gridDensity, 'manga')}>
+                {gridItems.map((media) => {
+                  const title = getMangaDisplayTitle(media);
+                  const tracked = mangaByAnilistMap.get(media.id);
+                  const cover = media.coverImage.extraLarge || media.coverImage.large || media.coverImage.medium || '';
+                  const knownTotal = tracked?.totalChapters || media.chapters || 0;
+                  const isDoneOrCaughtUp = Boolean(
+                    tracked &&
+                      (tracked.readStatus === 'completed' ||
+                        (knownTotal > 0 && tracked.currentChapter >= knownTotal) ||
+                        (knownTotal === 0 && tracked.currentChapter > 0))
+                  );
+                  const nextCh = tracked && !isDoneOrCaughtUp ? tracked.currentChapter + 1 : 0;
+                  const hoverAction =
+                    tracked?.readStatus === 'completed'
+                      ? 'Completed · Chapters'
+                      : isDoneOrCaughtUp
+                        ? 'Open Chapters'
+                        : tracked && nextCh > 0
+                          ? `Read Ch ${nextCh}`
+                          : 'Read Manga';
+                  const btnAction =
+                    tracked?.readStatus === 'completed'
+                      ? 'Completed'
+                      : isDoneOrCaughtUp
+                        ? 'Chapters'
+                        : tracked && nextCh > 1
+                          ? `Ch ${nextCh}`
+                          : 'Read';
+                  return (
+                    <article
+                      key={media.id}
+                      className="bg-white dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] flex flex-col hover:border-[#4982B8] dark:hover:border-[#5D9AD4] transition-colors"
                     >
-                      <AnimePoster
-                        src={cover}
-                        alt={title}
-                        className="w-full h-full transition-transform duration-300 group-hover:scale-[1.03]"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2">
-                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#FFE27D]">
-                          <BookOpen className="w-3 h-3" />
-                          {hoverAction}
-                        </span>
-                      </div>
-                    </button>
-
-                    <div className="p-2 flex-1 flex flex-col justify-between gap-1.5">
-                      <div>
-                        <h3 className="text-[11px] sm:text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] line-clamp-2 leading-tight">
-                          {title}
-                        </h3>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[10px] text-[#4C5F73] dark:text-[#93ADC7]">
-                          <span>{getMangaFormatLabel(media)}</span>
-                          {media.chapters ? (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="tabular-nums">{media.chapters} ch</span>
-                            </>
-                          ) : null}
-                          {appearance.showScoreBadges && media.averageScore ? (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="tabular-nums font-bold text-[#B45309] dark:text-amber-400">
-                                {media.averageScore}%
-                              </span>
-                            </>
-                          ) : null}
+                      <button
+                        type="button"
+                        onClick={() => onOpenAniListManga(media)}
+                        className="group relative aspect-[3/4] w-full overflow-hidden text-left border-b border-[#D7E1EC] dark:border-[#213347]"
+                      >
+                        <AnimePoster
+                          src={cover}
+                          alt={title}
+                          className="w-full h-full transition-transform duration-300 group-hover:scale-[1.03]"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#FFE27D]">
+                            <BookOpen className="w-3 h-3" />
+                            {hoverAction}
+                          </span>
                         </div>
-                        {sort === 'SUGGESTED' && !activeQuery && media.suggestionReason && (
-                          <p
-                            title={media.suggestionReason}
-                            className="mt-0.5 text-[10px] font-medium text-[#2A6298] dark:text-[#7CC4FA] truncate"
-                          >
-                            {media.suggestionReason}
-                          </p>
-                        )}
-                      </div>
+                      </button>
 
-                      <div className="flex items-center gap-1 pt-0.5">
-                        <button
-                          type="button"
-                          onClick={() => onOpenAniListManga(media)}
-                          className={`flex-1 justify-center inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] sm:text-[11px] font-bold ${BTN_GOLD} whitespace-nowrap`}
-                        >
-                          <BookOpen className="w-2.5 h-2.5" />
-                          {btnAction}
-                        </button>
-                        {tracked ? (
+                      <div className="p-2 flex-1 flex flex-col justify-between gap-1.5">
+                        <div>
+                          <h3 className="text-[11px] sm:text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] line-clamp-2 leading-tight">
+                            {title}
+                          </h3>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[10px] text-[#4C5F73] dark:text-[#93ADC7]">
+                            <span>{getMangaFormatLabel(media)}</span>
+                            {media.chapters ? (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="tabular-nums">{media.chapters} ch</span>
+                              </>
+                            ) : null}
+                            {appearance.showScoreBadges && media.averageScore ? (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="tabular-nums font-bold text-[#B45309] dark:text-amber-400">
+                                  {media.averageScore}%
+                                </span>
+                              </>
+                            ) : null}
+                          </div>
+                          {sort === 'SUGGESTED' && !activeQuery && media.suggestionReason && (
+                            <p
+                              title={media.suggestionReason}
+                              className="mt-0.5 text-[10px] font-medium text-[#2A6298] dark:text-[#7CC4FA] truncate"
+                            >
+                              {media.suggestionReason}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1 pt-0.5">
                           <button
                             type="button"
-                            onClick={() => onEditEntry(tracked)}
-                            title="Edit library entry"
-                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] sm:text-[11px] font-bold ${BTN_TRACKED} whitespace-nowrap shrink-0 tabular-nums`}
+                            onClick={() => onOpenAniListManga(media)}
+                            className={`flex-1 justify-center inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] sm:text-[11px] font-bold ${BTN_GOLD} whitespace-nowrap`}
                           >
-                            Ch {tracked.currentChapter}
+                            <BookOpen className="w-2.5 h-2.5" />
+                            {btnAction}
                           </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={trackingId === media.id}
-                            onClick={() => void handleTrack(media)}
-                            title="Add to library"
-                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] sm:text-[11px] font-bold ${BTN_SILVER} whitespace-nowrap shrink-0`}
-                          >
-                            {trackingId === media.id ? '...' : '+ Track'}
-                          </button>
-                        )}
+                          {tracked ? (
+                            <button
+                              type="button"
+                              onClick={() => onEditEntry(tracked)}
+                              title="Edit library entry"
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] sm:text-[11px] font-bold ${BTN_TRACKED} whitespace-nowrap shrink-0 tabular-nums`}
+                            >
+                              Ch {tracked.currentChapter}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={trackingId === media.id}
+                              onClick={() => void handleTrack(media)}
+                              title="Add to library"
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] sm:text-[11px] font-bold ${BTN_SILVER} whitespace-nowrap shrink-0`}
+                            >
+                              {trackingId === media.id ? '...' : '+ Track'}
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </MediaDisplayStage>
           )}
 
           {!activeQuery && sort !== 'FILTER_RANDOM' && sort !== 'SUGGESTED' && !discoverLoading && discoverHasNext && (
@@ -813,7 +820,7 @@ export function MangaBrowseView({
                   onClick={() => setActiveSourceKey(srcKey)}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-xs border whitespace-nowrap shrink-0 transition-colors ${
                     active
-                      ? 'bg-[#FFE27D] text-[#2F1D00] border-[#B5720C]'
+                      ? 'mhc-seg-active'
                       : 'bg-white/15 text-white border-white/25 hover:bg-white/25'
                   }`}
                 >
@@ -840,7 +847,7 @@ export function MangaBrowseView({
             </button>
           </div>
 
-          <div className="p-3">
+          <MediaDisplayStage className="p-3">
             {sourceError && (
               <div className="mb-3 p-2.5 text-xs bg-[#FEF2F2] dark:bg-rose-950/30 border border-[#FCA5A5] text-[#991B1B] dark:text-rose-300 flex items-center justify-between gap-3">
                 <span>{sourceError}</span>
@@ -862,7 +869,7 @@ export function MangaBrowseView({
             {sourceLoading ? (
               <CatalogSkeletonGrid count={12} compact />
             ) : sourceItems.length === 0 ? (
-              <div className="py-10 text-center space-y-2">
+              <div className="mhc-stage-card bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#9AB0C6] dark:border-[#2E4866] py-10 text-center space-y-2">
                 <p className="text-xs text-[#5D738A] dark:text-[#93ADC7]">
                   No titles returned from {activeSource?.name || 'this source'}. Try another query or switch source.
                 </p>
@@ -931,7 +938,7 @@ export function MangaBrowseView({
                 })}
               </div>
             )}
-          </div>
+          </MediaDisplayStage>
         </section>
       )}
 

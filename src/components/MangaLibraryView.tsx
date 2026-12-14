@@ -6,6 +6,7 @@ import { BTN_GOLD, BTN_SILVER, INPUT_CLS, PANEL_HEADER } from '../lib/ui';
 import type { MangaEntry, MangaReadStatus } from '../types/manga';
 import { AnimePoster } from './AnimePoster';
 import { LibraryStatsGrid, LibraryStatusTabs } from './shared/LibraryShared';
+import { MediaDisplayStage } from './shared/MediaDisplayStage';
 
 interface MangaLibraryViewProps {
   entries: MangaEntry[];
@@ -60,7 +61,10 @@ const MangaLibraryRow = memo(function MangaLibraryRow({
   onEdit: (entry: MangaEntry) => void;
   onSelectCollection: (tag: string) => void;
 }) {
-  const rowBg = idx % 2 === 0 ? 'bg-white dark:bg-[#0F1722]' : 'bg-[#F6FAFE] dark:bg-[#121C2A]';
+  const rowBg =
+    idx % 2 === 0
+      ? 'bg-white dark:bg-[#0F1722] mhc-stage-row'
+      : 'bg-[#F6FAFE] dark:bg-[#121C2A] mhc-stage-row mhc-stage-row-alt';
   const progressPct =
     item.totalChapters > 0
       ? Math.min(100, Math.round((item.currentChapter / item.totalChapters) * 100))
@@ -169,7 +173,7 @@ const MangaLibraryRow = memo(function MangaLibraryRow({
         {!condensed && showProgressBars && (
           <div className="w-20 hidden xl:block bg-white dark:bg-[#090E14] border border-[#9FB4C9] dark:border-[#34506E] h-2.5 p-[1px] shrink-0">
             <div
-              className="h-full bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[#F6A623]"
+              className="h-full mhc-progress-fill"
               style={{ width: `${progressPct}%` }}
             />
           </div>
@@ -513,7 +517,7 @@ export function MangaLibraryView({
                     title={`${label} view`}
                     className={`p-1.5 transition-colors ${
                       layout === id
-                        ? 'bg-[#FFE27D] text-[#2F1D00]'
+                        ? 'mhc-seg-active'
                         : 'text-[#355A82] dark:text-[#93ADC7] hover:bg-[#EAF3FC] dark:hover:bg-[#19283B]'
                     }`}
                   >
@@ -562,90 +566,106 @@ export function MangaLibraryView({
           )}
 
           {loading && entries.length === 0 ? (
-            <div className="p-8 text-center text-xs text-[#5D738A] dark:text-[#93ADC7]">Loading your manga library...</div>
-          ) : filteredEntries.length === 0 ? (
-            <div className="p-10 text-center space-y-3">
-              <p className="text-sm font-bold text-[#1E4770] dark:text-[#E6EEF6]">
-                {entries.length === 0 ? 'Your Manga Library is empty' : 'No manga match these filters'}
-              </p>
-              <p className="text-xs text-[#5D738A] dark:text-[#93ADC7] max-w-md mx-auto">
-                {entries.length === 0
-                  ? 'Add manga from Browse or install Tachimanga/Keiyoushi repositories in Extensions & Repos to start reading.'
-                  : 'Try clearing your search or switching to All shelves.'}
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <button type="button" onClick={onGoBrowse} className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold ${BTN_GOLD}`}>
-                  <Plus className="w-3.5 h-3.5" />
-                  Browse Manga
-                </button>
-                <button type="button" onClick={onGoRepos} className={`px-4 py-2 text-xs font-bold ${BTN_SILVER}`}>
-                  Manage Repositories
-                </button>
+            <MediaDisplayStage className="p-8">
+              <div className="mhc-stage-card bg-white/90 dark:bg-[#0F1722]/90 border border-[#C5D5E5] dark:border-[#2A425C] p-6 text-center text-xs text-[#5D738A] dark:text-[#93ADC7]">
+                Loading your manga library...
               </div>
-            </div>
-          ) : layout === 'boxes' ? (
-            <div className={`p-4 ${getCatalogGridClass(appearance.gridDensity, 'boxes')}`}>
-              {filteredEntries.map((item) => (
-                <div
-                  key={item.mangaKey}
-                  className="bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] flex flex-col justify-between overflow-hidden"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onReadEntry(item)}
-                    className="relative aspect-[3/4] w-full bg-[#0B111A] overflow-hidden group text-left"
-                  >
-                    <AnimePoster
-                      src={item.coverImage}
-                      alt={item.title}
-                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent flex flex-col justify-end p-2.5">
-                      <p className="text-xs font-bold text-white line-clamp-2 leading-snug">{item.title}</p>
-                      <p className="mt-0.5 text-[11px] font-bold text-[#FFE27D] tabular-nums">
-                        Ch {item.currentChapter}
-                        {item.totalChapters > 0 ? ` / ${item.totalChapters}` : ''}
-                      </p>
-                    </div>
+            </MediaDisplayStage>
+          ) : filteredEntries.length === 0 ? (
+            <MediaDisplayStage className="p-6 sm:p-10">
+              <div className="mhc-stage-card bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#9AB0C6] dark:border-[#2E4866] p-8 text-center space-y-3">
+                <p className="text-sm font-bold text-[#1E4770] dark:text-[#E6EEF6]">
+                  {entries.length === 0 ? 'Your Manga Library is empty' : 'No manga match these filters'}
+                </p>
+                <p className="text-xs text-[#5D738A] dark:text-[#93ADC7] max-w-md mx-auto">
+                  {entries.length === 0
+                    ? 'Add manga from Browse or install Tachimanga/Keiyoushi repositories in Extensions & Repos to start reading.'
+                    : 'Try clearing your search or switching to All shelves.'}
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button type="button" onClick={onGoBrowse} className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold ${BTN_GOLD}`}>
+                    <Plus className="w-3.5 h-3.5" />
+                    Browse Manga
                   </button>
-                  <div className="p-2 flex items-center justify-between gap-1.5 border-t border-[#D7E1EC] dark:border-[#213347]">
-                    <span className="text-[11px] text-[#4C5F73] dark:text-[#93ADC7] truncate">{item.sourceId}</span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {appearance.showScoreBadges && item.rating > 0 && (
-                        <span className="text-[11px] font-bold text-[#B45309] dark:text-amber-400 tabular-nums">
-                          {item.rating}/10
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => onEdit(item)}
-                        className={`px-2 py-0.5 text-[11px] font-bold shrink-0 ${BTN_SILVER}`}
-                      >
-                        Edit
-                      </button>
-                    </div>
-                  </div>
+                  <button type="button" onClick={onGoRepos} className={`px-4 py-2 text-xs font-bold ${BTN_SILVER}`}>
+                    Manage Repositories
+                  </button>
                 </div>
-              ))}
-            </div>
+              </div>
+            </MediaDisplayStage>
+          ) : layout === 'boxes' ? (
+            <MediaDisplayStage className="p-4">
+              <div className={getCatalogGridClass(appearance.gridDensity, 'boxes')}>
+                {filteredEntries.map((item) => (
+                  <article
+                    key={item.mangaKey}
+                    className="bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] flex flex-col justify-between overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onReadEntry(item)}
+                      className="relative aspect-[3/4] w-full bg-[#0B111A] overflow-hidden group text-left"
+                    >
+                      <AnimePoster
+                        src={item.coverImage}
+                        alt={item.title}
+                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent flex flex-col justify-end p-2.5">
+                        <p className="text-xs font-bold text-white line-clamp-2 leading-snug">{item.title}</p>
+                        <p className="mt-0.5 text-[11px] font-bold text-[#FFE27D] tabular-nums">
+                          Ch {item.currentChapter}
+                          {item.totalChapters > 0 ? ` / ${item.totalChapters}` : ''}
+                        </p>
+                      </div>
+                    </button>
+                    <div className="p-2 flex items-center justify-between gap-1.5 border-t border-[#D7E1EC] dark:border-[#213347]">
+                      <span className="text-[11px] text-[#4C5F73] dark:text-[#93ADC7] truncate">{item.sourceId}</span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {appearance.showScoreBadges && item.rating > 0 && (
+                          <span className="text-[11px] font-bold text-[#B45309] dark:text-amber-400 tabular-nums">
+                            {item.rating}/10
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onEdit(item)}
+                          className={`px-2 py-0.5 text-[11px] font-bold shrink-0 ${BTN_SILVER}`}
+                        >
+                          Edit
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </MediaDisplayStage>
           ) : (
-            <div className="divide-y divide-[#D7E1EC] dark:divide-[#213347]">
-              {filteredEntries.map((item, idx) => (
-                <MangaLibraryRow
-                  key={item.mangaKey}
-                  item={item}
-                  idx={idx}
-                  condensed={layout === 'condensed'}
-                  showAltTitles={appearance.showAltTitles}
-                  showProgressBars={appearance.showProgressBars}
-                  showNotesAndShelves={appearance.showNotesAndShelves}
-                  onRead={onReadEntry}
-                  onStepChapter={onStepChapter}
-                  onEdit={onEdit}
-                  onSelectCollection={handleSelectCollection}
-                />
-              ))}
-            </div>
+            <MediaDisplayStage className={appearance.bgThemePreset !== 'default' ? 'p-2.5 sm:p-3' : ''}>
+              <div
+                className={`divide-y divide-[#D7E1EC] dark:divide-[#213347] ${
+                  appearance.bgThemePreset !== 'default'
+                    ? 'border border-[#9AB0C6] dark:border-[#2E4866]'
+                    : ''
+                }`}
+              >
+                {filteredEntries.map((item, idx) => (
+                  <MangaLibraryRow
+                    key={item.mangaKey}
+                    item={item}
+                    idx={idx}
+                    condensed={layout === 'condensed'}
+                    showAltTitles={appearance.showAltTitles}
+                    showProgressBars={appearance.showProgressBars}
+                    showNotesAndShelves={appearance.showNotesAndShelves}
+                    onRead={onReadEntry}
+                    onStepChapter={onStepChapter}
+                    onEdit={onEdit}
+                    onSelectCollection={handleSelectCollection}
+                  />
+                ))}
+              </div>
+            </MediaDisplayStage>
           )}
             </section>
           </div>

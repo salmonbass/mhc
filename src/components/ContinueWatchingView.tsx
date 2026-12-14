@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Download, HardDrive, Play, Trash2, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, HardDrive, Pencil, Play, Trash2, X } from 'lucide-react';
 import {
   cancelOfflineDownload,
   cancelOfflineQueueItem,
@@ -20,11 +20,14 @@ import {
   loadEpisodeProgressMap,
   loadRecentlyWatchedMap,
   WATCH_STATUS_LABELS,
+  WATCH_STATUS_OPTIONS,
 } from '../lib/storage';
-import { BTN_GOLD, BTN_SILVER, PANEL_HEADER } from '../lib/ui';
-import type { EpisodeProgressRecord, WatchlistEntry } from '../types/anime';
+import { useAppearanceSettings } from '../lib/appearance';
+import { BTN_GOLD, BTN_SILVER, INPUT_CLS, PANEL_HEADER } from '../lib/ui';
+import type { EpisodeProgressRecord, WatchStatus, WatchlistEntry } from '../types/anime';
 import { AnimePoster } from './AnimePoster';
 import { RecentScrollHeader } from './shared/LibraryShared';
+import { MediaDisplayStage } from './shared/MediaDisplayStage';
 
 interface ContinueWatchingViewProps {
   entries: WatchlistEntry[];
@@ -32,6 +35,9 @@ interface ContinueWatchingViewProps {
   onWatchEntry: (entry: WatchlistEntry, episode: number) => void;
   onWatchOffline?: (meta: OfflineEpisodeMeta) => void;
   onDismissContinueWatching?: (anilistId: number, recencyMs?: number) => Promise<void>;
+  onUpdateEntry?: (entry: WatchlistEntry) => Promise<void>;
+  onStepEpisode?: (anilistId: number, nextEpisode: number) => Promise<void>;
+  onEditEntry?: (entry: WatchlistEntry) => void;
   onGoDiscover: () => void;
 }
 
@@ -41,8 +47,12 @@ export function ContinueWatchingView({
   onWatchEntry,
   onWatchOffline,
   onDismissContinueWatching,
+  onUpdateEntry,
+  onStepEpisode,
+  onEditEntry,
   onGoDiscover,
 }: ContinueWatchingViewProps) {
+  const { settings: appearance } = useAppearanceSettings();
   const [expandContinue, setExpandContinue] = useState(false);
   const [dismissedTick, setDismissedTick] = useState(0);
   const recentRowRef = useRef<HTMLDivElement | null>(null);
@@ -152,7 +162,7 @@ export function ContinueWatchingView({
             </div>
           </div>
 
-          <div className="p-4 space-y-3">
+          <MediaDisplayStage className="p-4 space-y-3">
             {downloadTasks.length > 0 && (
               <div className="space-y-2">
                 {downloadTasks.map((task) => {
@@ -169,7 +179,7 @@ export function ContinueWatchingView({
                   return (
                     <div
                       key={task.key}
-                      className="bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] px-3 py-2 flex items-center justify-between gap-3"
+                      className="mhc-stage-card bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] px-3 py-2 flex items-center justify-between gap-3"
                     >
                       <div className="min-w-0 flex-1">
                         <p className="text-xs font-bold text-[#1E4770] dark:text-[#7CC4FA] truncate">
@@ -177,7 +187,7 @@ export function ContinueWatchingView({
                         </p>
                         <div className="mt-1 h-1.5 w-full bg-white dark:bg-[#0B111A] border border-[#9FB4C9]/80 dark:border-[#34506E] overflow-hidden">
                           <div
-                            className="h-full bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] transition-all"
+                            className="h-full mhc-progress-fill transition-all"
                             style={{ width: `${task.phase === 'resolving' ? 8 : Math.max(10, pct)}%` }}
                           />
                         </div>
@@ -203,7 +213,7 @@ export function ContinueWatchingView({
                 {downloadQueue.map((qItem) => (
                   <div
                     key={qItem.key}
-                    className="bg-[#F6FAFE] dark:bg-[#131E2C]/70 border border-dashed border-[#9FB4C9] dark:border-[#2E4866] px-3 py-1.5 flex items-center justify-between gap-3"
+                    className="mhc-stage-card bg-[#F6FAFE] dark:bg-[#131E2C]/70 border border-dashed border-[#9FB4C9] dark:border-[#2E4866] px-3 py-1.5 flex items-center justify-between gap-3"
                   >
                     <p className="text-xs text-[#4C5F73] dark:text-[#93ADC7] truncate">
                       <span className="font-bold text-[#1E4770] dark:text-[#7CC4FA]">Queued:</span>{' '}
@@ -228,7 +238,7 @@ export function ContinueWatchingView({
                   return (
                     <div
                       key={ep.key}
-                      className="bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] p-3 flex items-center gap-3"
+                      className="mhc-stage-card bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] p-3 flex items-center gap-3"
                     >
                       <button
                         type="button"
@@ -289,7 +299,7 @@ export function ContinueWatchingView({
                 })}
               </div>
             )}
-          </div>
+          </MediaDisplayStage>
         </section>
       )}
 
@@ -302,26 +312,43 @@ export function ContinueWatchingView({
           rightLabel="Scroll recently watched right"
         />
 
-        <div className="p-4">
+        <MediaDisplayStage className="p-4">
           {recentlyWatchedCards.length > 0 ? (
             <div ref={recentRowRef} className="flex gap-3.5 overflow-x-auto pb-1 scroll-smooth">
               {recentlyWatchedCards.map(({ item, nextEp, savedSec, savedDur, progressPct, recencyMs }) => (
-                <div key={item.anilistId} className="relative w-[224px] sm:w-[252px] shrink-0 group">
-                  <button
-                    type="button"
-                    aria-label={`Remove ${item.title} from Continue Watching`}
-                    title="Clear from Continue Watching (keeps episode progress)"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      dismissFromRecentlyWatched(item.anilistId, recencyMs);
-                      setDismissedTick((t) => t + 1);
-                      void onDismissContinueWatching?.(item.anilistId, recencyMs);
-                    }}
-                    className="absolute top-1.5 right-1.5 z-10 w-7 h-7 flex items-center justify-center bg-black/80 hover:bg-[#B91C1C] text-white border border-white/45 rounded-xs opacity-90 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 focus-visible:opacity-100 transition-all shadow-xs touch-manipulation"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                <div key={item.anilistId} className="mhc-stage-tile relative w-[224px] sm:w-[252px] shrink-0 group">
+                  <div className="absolute top-1.5 right-1.5 z-10 flex items-center gap-1 opacity-90 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100 transition-all">
+                    {onEditEntry && (
+                      <button
+                        type="button"
+                        aria-label={`Edit ${item.title}`}
+                        title="Edit status, episodes, score, or notes"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onEditEntry(item);
+                        }}
+                        className="w-7 h-7 flex items-center justify-center bg-black/80 hover:bg-[#1E4770] text-white border border-white/45 rounded-xs shadow-xs touch-manipulation"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`Remove ${item.title} from Continue Watching`}
+                      title="Clear from Continue Watching (keeps episode progress)"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        dismissFromRecentlyWatched(item.anilistId, recencyMs);
+                        setDismissedTick((t) => t + 1);
+                        void onDismissContinueWatching?.(item.anilistId, recencyMs);
+                      }}
+                      className="w-7 h-7 flex items-center justify-center bg-black/80 hover:bg-[#B91C1C] text-white border border-white/45 rounded-xs shadow-xs touch-manipulation"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
 
                   <button
                     type="button"
@@ -352,7 +379,7 @@ export function ContinueWatchingView({
 
                     <div className="mt-2 mx-2.5 h-1.5 bg-[#E2EAF3] dark:bg-[#1E2B3A] border border-[#9FB4C9]/80 dark:border-[#34506E] overflow-hidden">
                       <div
-                        className="h-full bg-[linear-gradient(180deg,#FFE27D_0%,#F6A623_100%)] dark:bg-[#F6A623]"
+                        className="h-full mhc-progress-fill"
                         style={{ width: `${progressPct}%` }}
                       />
                     </div>
@@ -374,11 +401,17 @@ export function ContinueWatchingView({
               ))}
             </div>
           ) : (
-            <div className="py-5 text-center text-xs text-[#5D738A] dark:text-[#93ADC7]">
+            <div
+              className={
+                appearance.bgThemePreset !== 'default'
+                  ? 'mhc-stage-card bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#C5D5E5] dark:border-[#2A425C] py-5 px-4 max-w-lg mx-auto text-center text-xs text-[#5D738A] dark:text-[#93ADC7]'
+                  : 'py-5 text-center text-xs text-[#5D738A] dark:text-[#93ADC7]'
+              }
+            >
               No episodes watched on the site yet. Start watching from your queue below or Discover to populate this row.
             </div>
           )}
-        </div>
+        </MediaDisplayStage>
       </section>
 
       {allContinue.length > 0 ? (
@@ -412,38 +445,103 @@ export function ContinueWatchingView({
             </div>
           </div>
 
-          <div className="p-4 flex-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 content-start">
-            {continueList.map((item) => {
-              const nextEp = getNextEpisodeForEntry(item);
-              const savedSec = getSavedEpisodeSeconds(item.anilistId, nextEp, item);
-              return (
-                <button
-                  key={item.anilistId}
-                  type="button"
-                  onClick={() => onWatchEntry(item, nextEp)}
-                  className="bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] p-3.5 flex items-center gap-3.5 text-left hover:border-[#4982B8] dark:hover:border-[#5D9AD4] hover:bg-[#EAF3FC] dark:hover:bg-[#182638] transition-colors"
-                >
-                  <div className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0">
-                    <AnimePoster src={item.coverImage} alt={item.title} className="w-14 h-20" />
+          <MediaDisplayStage className="p-4 flex-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 content-start">
+              {continueList.map((item) => {
+                const nextEp = getNextEpisodeForEntry(item);
+                const savedSec = getSavedEpisodeSeconds(item.anilistId, nextEp, item);
+                const canStep = item.totalEpisodes === 0 || item.currentEpisode < item.totalEpisodes;
+                return (
+                  <div
+                    key={item.anilistId}
+                    className="mhc-stage-card bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] p-3 flex flex-col justify-between gap-2.5 hover:border-[#4982B8] dark:hover:border-[#5D9AD4] transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onWatchEntry(item, nextEp)}
+                      className="w-full flex items-center gap-3.5 text-left focus:outline-none group"
+                    >
+                      <div className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0">
+                        <AnimePoster src={item.coverImage} alt={item.title} className="w-14 h-20" />
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <h2 className="text-xs sm:text-sm font-bold text-[#004C99] dark:text-[#7CC4FA] group-hover:underline line-clamp-2 leading-snug">
+                          {item.title}
+                        </h2>
+                        <p className="text-[11px] text-[#4C5F73] dark:text-[#93ADC7] tabular-nums">
+                          {WATCH_STATUS_LABELS[item.watchStatus]} · Watched {item.currentEpisode}
+                          {item.totalEpisodes > 0 ? ` / ${item.totalEpisodes}` : ''}
+                        </p>
+                        <span className="pt-0.5 inline-flex items-center gap-1 text-xs font-bold tabular-nums text-[#B45309] dark:text-amber-400">
+                          <Play className="w-3 h-3 fill-current" />
+                          Resume Ep {nextEp}
+                          {savedSec >= 5 ? ` · ${formatTimestamp(savedSec)}` : ''}
+                        </span>
+                      </div>
+                    </button>
+
+                    {(onUpdateEntry || onStepEpisode || onEditEntry) && (
+                      <div className="pt-2 border-t border-[#D7E1EC] dark:border-[#213347] flex items-center justify-between gap-1.5">
+                        {onUpdateEntry ? (
+                          <select
+                            value={item.watchStatus}
+                            onChange={(e) => {
+                              const nextStatus = e.target.value as WatchStatus;
+                              const nextEpCount =
+                                nextStatus === 'completed' && item.totalEpisodes > 0
+                                  ? Math.max(item.currentEpisode, item.totalEpisodes)
+                                  : item.currentEpisode;
+                              void onUpdateEntry({
+                                ...item,
+                                watchStatus: nextStatus,
+                                currentEpisode: nextEpCount,
+                              });
+                            }}
+                            aria-label={`Change status for ${item.title}`}
+                            className={`min-w-0 flex-1 px-2 py-1 text-[11px] font-bold ${INPUT_CLS}`}
+                          >
+                            {WATCH_STATUS_OPTIONS.map((s) => (
+                              <option key={s} value={s}>
+                                {WATCH_STATUS_LABELS[s]}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span />
+                        )}
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          {onStepEpisode && (
+                            <button
+                              type="button"
+                              disabled={!canStep}
+                              onClick={() => void onStepEpisode(item.anilistId, item.currentEpisode + 1)}
+                              title="Mark next episode watched"
+                              className={`px-2 py-1 text-[11px] font-bold tabular-nums disabled:opacity-35 ${BTN_SILVER}`}
+                            >
+                              +1 Ep
+                            </button>
+                          )}
+                          {onEditEntry && (
+                            <button
+                              type="button"
+                              onClick={() => onEditEntry(item)}
+                              aria-label={`Edit ${item.title}`}
+                              title="Edit status, episodes, score, shelves, or notes"
+                              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold ${BTN_SILVER}`}
+                            >
+                              <Pencil className="w-3 h-3 text-[#004C99] dark:text-[#7CC4FA]" />
+                              Edit
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <h2 className="text-xs sm:text-sm font-bold text-[#004C99] dark:text-[#7CC4FA] line-clamp-2 leading-snug">
-                      {item.title}
-                    </h2>
-                    <p className="text-[11px] text-[#4C5F73] dark:text-[#93ADC7] tabular-nums">
-                      {WATCH_STATUS_LABELS[item.watchStatus]} · Watched {item.currentEpisode}
-                      {item.totalEpisodes > 0 ? ` / ${item.totalEpisodes}` : ''}
-                    </p>
-                    <span className="pt-0.5 inline-flex items-center gap-1 text-xs font-bold tabular-nums text-[#B45309] dark:text-amber-400">
-                      <Play className="w-3 h-3 fill-current" />
-                      Resume Ep {nextEp}
-                      {savedSec >= 5 ? ` · ${formatTimestamp(savedSec)}` : ''}
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          </MediaDisplayStage>
 
           {canExpand && (
             <div className="px-4 py-2.5 bg-[#F4F8FC] dark:bg-[#131E2C] border-t border-[#D7E1EC] dark:border-[#213347] flex justify-center">
@@ -459,16 +557,26 @@ export function ContinueWatchingView({
           )}
         </section>
       ) : (
-        <section className="border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C] min-h-[320px] p-10 flex flex-col items-center justify-center text-center space-y-3">
-          <h2 className="text-lg font-bold text-[#1E4770] dark:text-[#E6EEF6]">
-            No shows in Continue Watching Queue
-          </h2>
-          <p className="text-xs sm:text-sm text-[#4C5F73] dark:text-[#93ADC7] max-w-md">
-            Add an anime as Watching or Plan to Watch from Discover or your Watchlist to queue it here.
-          </p>
-          <button type="button" onClick={onGoDiscover} className={`px-4 py-2 text-xs font-bold ${BTN_GOLD}`}>
-            Browse Catalog
-          </button>
+        <section className="border border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C]">
+          <MediaDisplayStage className="min-h-[320px] p-10 flex flex-col items-center justify-center">
+            <div
+              className={
+                appearance.bgThemePreset !== 'default'
+                  ? 'mhc-stage-card bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#9AB0C6] dark:border-[#2E4866] p-6 max-w-lg flex flex-col items-center text-center space-y-3'
+                  : 'flex flex-col items-center text-center space-y-3'
+              }
+            >
+              <h2 className="text-lg font-bold text-[#1E4770] dark:text-[#E6EEF6]">
+                No shows in Continue Watching Queue
+              </h2>
+              <p className="text-xs sm:text-sm text-[#4C5F73] dark:text-[#93ADC7] max-w-md">
+                Add an anime as Watching or Plan to Watch from Discover or your Watchlist to queue it here.
+              </p>
+              <button type="button" onClick={onGoDiscover} className={`px-4 py-2 text-xs font-bold ${BTN_GOLD}`}>
+                Browse Catalog
+              </button>
+            </div>
+          </MediaDisplayStage>
         </section>
       )}
     </div>

@@ -46,7 +46,7 @@ export function LibraryStatusTabs<T extends string>({
           aria-pressed={activeTab === tab.id}
           className={`px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 rounded-t-xs border border-b-0 transition-colors ${
             activeTab === tab.id
-              ? 'bg-[#FFE27D] text-[#2F1D00] border-[#B5720C]'
+              ? 'mhc-seg-active'
               : 'bg-[#EEF4FA] dark:bg-[#131E2C] text-[#1E4770] dark:text-[#93ADC7] border-[#9AB0C6] dark:border-[#2E4866] hover:bg-white dark:hover:bg-[#19283B]'
           }`}
         >

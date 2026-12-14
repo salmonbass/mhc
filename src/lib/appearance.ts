@@ -8,9 +8,20 @@ import {
   saveImportedImageDataUrl,
 } from './customMediaStorage';
 
-export type AccentPalette = 'portal' | 'emerald' | 'crimson' | 'violet' | 'amber' | 'slate' | 'custom';
+export type AccentPalette =
+  | 'portal'
+  | 'ocean'
+  | 'sakura'
+  | 'cyber'
+  | 'emerald'
+  | 'crimson'
+  | 'violet'
+  | 'amber'
+  | 'slate'
+  | 'custom';
 export type BackgroundThemePreset =
   | 'default'
+  | 'theme_match'
   | 'gradient_mesh'
   | 'grid_blueprint'
   | 'dots_paper'
@@ -146,9 +157,21 @@ export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
   readerPreloadChapters: true,
 };
 
-const VALID_ACCENTS: readonly AccentPalette[] = ['portal', 'emerald', 'crimson', 'violet', 'amber', 'slate', 'custom'];
+const VALID_ACCENTS: readonly AccentPalette[] = [
+  'portal',
+  'ocean',
+  'sakura',
+  'cyber',
+  'emerald',
+  'crimson',
+  'violet',
+  'amber',
+  'slate',
+  'custom',
+];
 const VALID_BG_PRESETS: readonly BackgroundThemePreset[] = [
   'default',
+  'theme_match',
   'gradient_mesh',
   'grid_blueprint',
   'dots_paper',
@@ -192,10 +215,12 @@ export function sanitizeHexColor(val: unknown, fallback: string): string {
 
 export function sanitizeImageUrl(val: unknown): string {
   if (typeof val !== 'string') return '';
-  const trimmed = val.trim().slice(0, 4000);
+  const trimmed = val.trim();
   if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (/^data:image\/(png|jpeg|jpg|webp|gif|avif);base64,/i.test(trimmed)) return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed.slice(0, 4000);
+  if (/^data:image\/(png|jpeg|jpg|webp|gif|avif)(?:;charset=[^;]+)?;base64,/i.test(trimmed)) {
+    return trimmed.slice(0, 250_000);
+  }
   return '';
 }
 
@@ -308,6 +333,10 @@ export function loadAppearanceSettings(): AppearanceSettings {
   }
 }
 
+if (typeof document !== 'undefined') {
+  applyAppearanceToDom(loadAppearanceSettings());
+}
+
 function toSafeCssUrlValue(url: string): string {
   const trimmed = url.trim();
   if (!trimmed) return 'none';
@@ -323,6 +352,16 @@ export function syncResolvedThemeImagesToDom(bgUrl: string, headerUrl: string): 
   const root = document.documentElement;
   root.style.setProperty('--mhc-bg-image-url', toSafeCssUrlValue(bgUrl));
   root.style.setProperty('--mhc-header-image-url', toSafeCssUrlValue(headerUrl));
+}
+
+function getContrastTextHex(hex: string): string {
+  const clean = hex.replace('#', '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return '#FFFFFF';
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return lum > 0.56 ? '#141B24' : '#FFFFFF';
 }
 
 export function applyAppearanceToDom(settings: AppearanceSettings): void {
@@ -341,6 +380,7 @@ export function applyAppearanceToDom(settings: AppearanceSettings): void {
   root.setAttribute('data-surface-opacity', String(settings.surfaceOpacity));
 
   root.style.setProperty('--mhc-custom-accent', settings.customAccentHex);
+  root.style.setProperty('--mhc-custom-btn-text', getContrastTextHex(settings.customAccentHex));
   root.style.setProperty('--mhc-custom-bg-1', settings.customBgHex);
   root.style.setProperty('--mhc-custom-bg-2', settings.customBgSecondaryHex);
 }

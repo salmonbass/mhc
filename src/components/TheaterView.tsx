@@ -10,6 +10,7 @@ import {
   ExternalLink,
   FastForward,
   HardDrive,
+  Pencil,
   Play,
   Plus,
   RotateCcw,
@@ -47,7 +48,9 @@ import {
   getNextEpisodeForEntry,
   getSavedEpisodeSeconds,
   recordRecentlyWatched,
+  resolveStatusForEpisode,
   WATCH_STATUS_LABELS,
+  WATCH_STATUS_OPTIONS,
 } from '../lib/storage';
 import { type PlaybackSpeedOption, useAppearanceSettings } from '../lib/appearance';
 import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS, SEG_GROUP, segBtn } from '../lib/ui';
@@ -66,6 +69,7 @@ import type {
 import { AnimePoster } from './AnimePoster';
 import { ContinueWatchingView } from './ContinueWatchingView';
 import { EpisodeGuidePanel } from './EpisodeGuidePanel';
+import { TheaterQuickTrackBar } from './shared/TheaterQuickTrackBar';
 import { TheaterSeriesInfo } from './TheaterSeriesInfo';
 
 interface TheaterViewProps {
@@ -91,7 +95,9 @@ interface TheaterViewProps {
   ) => Promise<void>;
   onDismissContinueWatching?: (anilistId: number, recencyMs?: number) => Promise<void>;
   onUpdateEntry: (entry: WatchlistEntry) => Promise<void>;
-  onTrackMedia: (media: AniListMedia, status?: WatchStatus) => Promise<void>;
+  onStepEpisode?: (anilistId: number, nextEpisode: number) => Promise<void>;
+  onEditEntry?: (entry: WatchlistEntry) => void;
+  onTrackMedia: (media: AniListMedia, status?: WatchStatus, currentEpisode?: number) => Promise<void>;
   onGoDiscover: () => void;
   onBack?: () => void;
   backLabel?: string;
@@ -119,6 +125,8 @@ export function TheaterView({
   onSavePlaybackProgress,
   onDismissContinueWatching,
   onUpdateEntry,
+  onStepEpisode,
+  onEditEntry,
   onTrackMedia,
   onGoDiscover,
   onBack,
@@ -861,10 +869,41 @@ export function TheaterView({
         onWatchEntry={onWatchEntry}
         onWatchOffline={onWatchOffline}
         onDismissContinueWatching={onDismissContinueWatching}
+        onUpdateEntry={onUpdateEntry}
+        onStepEpisode={onStepEpisode}
+        onEditEntry={onEditEntry}
         onGoDiscover={onGoDiscover}
       />
     );
   }
+
+  const handleTheaterStatusChange = async (nextStatus: WatchStatus) => {
+    if (!tracked) return;
+    const effectiveTotal = tracked.totalEpisodes || totalEpisodes;
+    const nextEpisode =
+      nextStatus === 'completed' && effectiveTotal > 0
+        ? Math.max(tracked.currentEpisode, effectiveTotal)
+        : tracked.currentEpisode;
+    await onUpdateEntry({
+      ...tracked,
+      totalEpisodes: effectiveTotal,
+      watchStatus: nextStatus,
+      currentEpisode: nextEpisode,
+    });
+  };
+
+  const handleTheaterEpisodeCommit = async (nextEpisode: number) => {
+    if (!tracked) return;
+    const effectiveTotal = tracked.totalEpisodes || totalEpisodes;
+    const clamped = effectiveTotal > 0 ? Math.min(effectiveTotal, Math.max(0, nextEpisode)) : Math.max(0, nextEpisode);
+    const nextStatus = resolveStatusForEpisode(tracked.watchStatus, clamped, effectiveTotal);
+    await onUpdateEntry({
+      ...tracked,
+      totalEpisodes: effectiveTotal,
+      currentEpisode: clamped,
+      watchStatus: nextStatus,
+    });
+  };
 
   const handleMarkWatchedAndNext = async () => {
     setUpNextSeconds(null);
@@ -1118,14 +1157,46 @@ export function TheaterView({
               Episode {session.episode}
               {totalEpisodes > 0 ? ` / ${totalEpisodes}` : ''}
             </span>
-            {tracked && (
+            {tracked ? (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="font-bold text-[#1F6B2E] dark:text-emerald-400">
-                  {WATCH_STATUS_LABELS[tracked.watchStatus]}
-                </span>
+                <select
+                  value={tracked.watchStatus}
+                  onChange={(e) => void handleTheaterStatusChange(e.target.value as WatchStatus)}
+                  aria-label="Anime watch status"
+                  className={`px-2 py-0.5 text-[11px] font-bold text-[#1F6B2E] dark:text-emerald-400 ${INPUT_CLS}`}
+                >
+                  {WATCH_STATUS_OPTIONS.map((s) => (
+                    <option key={s} value={s}>
+                      {WATCH_STATUS_LABELS[s]}
+                    </option>
+                  ))}
+                </select>
+                {onEditEntry && (
+                  <button
+                    type="button"
+                    onClick={() => onEditEntry(tracked)}
+                    title="Edit status, episodes, score, shelves, or notes"
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap ${BTN_SILVER}`}
+                  >
+                    <Pencil className="w-3 h-3 text-[#004C99] dark:text-[#7CC4FA]" />
+                    Edit
+                  </button>
+                )}
               </>
-            )}
+            ) : loadedMedia ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => void onTrackMedia(loadedMedia, 'watching', session.episode)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap ${BTN_GOLD}`}
+                >
+                  <Plus className="w-3 h-3" />
+                  Track Watching
+                </button>
+              </>
+            ) : null}
           </div>
           <h1 className="mt-1 text-xl sm:text-2xl font-bold text-[#111111] dark:text-white truncate">
             {loadingMedia && !activeTitle ? 'Loading title...' : activeTitle}
@@ -1687,17 +1758,6 @@ export function TheaterView({
               </button>
             </form>
 
-            {!tracked && loadedMedia && (
-              <button
-                type="button"
-                onClick={() => void onTrackMedia(loadedMedia, 'plan_to_watch')}
-                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Save to Watchlist
-              </button>
-            )}
-
             <button
               type="button"
               onClick={() => void handleMarkWatchedAndNext()}
@@ -1710,6 +1770,37 @@ export function TheaterView({
             </button>
           </div>
         </div>
+
+        <TheaterQuickTrackBar
+          tracked={Boolean(tracked)}
+          unitLabel="Ep"
+          progressLabel="Watched"
+          activeNumber={session.episode}
+          status={tracked?.watchStatus ?? 'watching'}
+          statusOptions={WATCH_STATUS_OPTIONS.map((s) => ({ value: s, label: WATCH_STATUS_LABELS[s] }))}
+          onStatusChange={(next) => handleTheaterStatusChange(next as WatchStatus)}
+          progressValue={tracked?.currentEpisode ?? 0}
+          totalUnits={tracked?.totalEpisodes || totalEpisodes}
+          onCommitProgress={(nextEp) => handleTheaterEpisodeCommit(nextEp)}
+          rating={tracked?.rating ?? 0}
+          onRatingChange={(rating) => (tracked ? onUpdateEntry({ ...tracked, rating }) : undefined)}
+          collections={tracked?.collections}
+          hasNotes={Boolean(tracked?.notes?.trim())}
+          onEditDetails={tracked && onEditEntry ? () => onEditEntry(tracked) : undefined}
+          quickTrackDisabled={!loadedMedia}
+          quickTrackActions={[
+            { label: `Watching (Ep ${session.episode})`, status: 'watching', progress: session.episode, primary: true },
+            { label: 'Plan to Watch', status: 'plan_to_watch', progress: 0 },
+            {
+              label: 'Completed',
+              status: 'completed',
+              progress: totalEpisodes > 0 ? totalEpisodes : session.episode,
+            },
+          ]}
+          onQuickTrack={(status, progress) =>
+            loadedMedia ? onTrackMedia(loadedMedia, status as WatchStatus, progress) : undefined
+          }
+        />
       </section>
 
       {/* Episode Picker */}
