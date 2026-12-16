@@ -190,6 +190,7 @@ export function MangaReaderView({
   const syncedSourceBindingRef = useRef<string>('');
   const pageFallbackTriedRef = useRef<Record<string, string[]>>({});
   const preloadedPagesRef = useRef<{ key: string; pages: MangaPageImage[]; warning?: string } | null>(null);
+  const warmedPageUrlsRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const lastReloadNonceRef = useRef<number>(0);
   const syncedTotalKeyRef = useRef<string>('');
   const syncedCompletedKeyRef = useRef<string>('');
@@ -730,27 +731,47 @@ export function MangaReaderView({
     session?.mangaKey,
   ]);
 
-  // Preload all pages of the active chapter at once (prioritizing startPage outward)
+  // Reset per-chapter warmed page cache when switching chapters
+  useEffect(() => {
+    return () => {
+      for (const img of warmedPageUrlsRef.current.values()) {
+        if (!img.complete) img.src = '';
+      }
+      warmedPageUrlsRef.current.clear();
+    };
+  }, [session?.chapterId]);
+
+  // Preload a sliding lookahead window around currentPage without aborting overlapping pages
   useEffect(() => {
     if (!session?.chapterId || pages.length === 0) return;
-    const anchor = Math.max(0, Math.min(pages.length - 1, sessionRef.current?.startPage || 0));
-    const ordered = [
-      ...pages.slice(anchor),
-      ...pages.slice(0, anchor).reverse(),
-    ];
-    const imgs: HTMLImageElement[] = ordered.map((p) => {
+    const lookahead = appearance.dataSaverMode ? 2 : 4;
+    const anchor = Math.max(0, Math.min(pages.length - 1, currentPage));
+    const windowUrls = new Set<string>();
+    for (let offset = 0; offset <= lookahead; offset += 1) {
+      const u = pages[anchor + offset]?.url;
+      if (u) windowUrls.add(u);
+    }
+    if (anchor - 1 >= 0 && pages[anchor - 1]?.url) {
+      windowUrls.add(pages[anchor - 1].url);
+    }
+
+    const activeImgs = warmedPageUrlsRef.current;
+    for (const [u, img] of activeImgs.entries()) {
+      if (!windowUrls.has(u) && !img.complete) {
+        img.src = '';
+        activeImgs.delete(u);
+      }
+    }
+
+    for (const u of windowUrls) {
+      if (activeImgs.has(u)) continue;
       const img = new Image();
       img.referrerPolicy = 'no-referrer';
       img.decoding = 'async';
-      img.src = p.url;
-      return img;
-    });
-    return () => {
-      for (const img of imgs) {
-        img.src = '';
-      }
-    };
-  }, [pages, session?.chapterId]);
+      img.src = u;
+      activeImgs.set(u, img);
+    }
+  }, [appearance.dataSaverMode, currentPage, pages, session?.chapterId]);
 
   const activeChapterIdx = useMemo(() => {
     if (!session?.chapterId) return -1;
@@ -763,10 +784,19 @@ export function MangaReaderView({
       ? chaptersAsc[activeChapterIdx + 1]
       : null;
 
-  // Preload the next 2 chapters' page lists + images in the background once the active chapter loads
+  // Gently preload the single upcoming chapter when explicitly enabled (paused under Data Saver)
   useEffect(() => {
-    if (!appearance.readerPreloadChapters || !session?.chapterId || pagesLoading || pages.length === 0 || activeChapterIdx < 0) return;
-    const upcoming = chaptersAsc.slice(activeChapterIdx + 1, activeChapterIdx + 3);
+    if (
+      !appearance.readerPreloadChapters ||
+      appearance.dataSaverMode ||
+      !session?.chapterId ||
+      pagesLoading ||
+      pages.length === 0 ||
+      activeChapterIdx < 0
+    ) {
+      return;
+    }
+    const upcoming = chaptersAsc.slice(activeChapterIdx + 1, activeChapterIdx + 2);
     if (upcoming.length === 0) return;
 
     const activeSrcId = session.sourceId || 'weebcentral';
@@ -796,8 +826,8 @@ export function MangaReaderView({
       });
 
     async function runPreload() {
-      // Wait briefly so active chapter images get first priority
-      await new Promise((r) => window.setTimeout(r, 300));
+      // Wait so active chapter pages finish loading first
+      await new Promise((r) => window.setTimeout(r, 1000));
       for (let i = 0; i < upcoming.length; i += 1) {
         if (cancelled) return;
         const ch = upcoming[i];
@@ -807,9 +837,9 @@ export function MangaReaderView({
           if (cancelled || res.sourceBlocked || !res.pages?.length) continue;
 
           const urls = res.pages.map((p) => p.url);
-          for (let offset = 0; offset < urls.length; offset += 8) {
+          for (let offset = 0; offset < urls.length; offset += 4) {
             if (cancelled) return;
-            await warmImageBatch(urls.slice(offset, offset + 8));
+            await warmImageBatch(urls.slice(offset, offset + 4));
           }
         } catch {
           // Background preload errors are non-fatal
@@ -827,6 +857,7 @@ export function MangaReaderView({
     };
   }, [
     activeChapterIdx,
+    appearance.dataSaverMode,
     appearance.readerPreloadChapters,
     chaptersAsc,
     effectiveBaseUrl,
@@ -1864,7 +1895,7 @@ export function MangaReaderView({
                       <img
                         src={p.url}
                         alt={`Page ${idx + 1}`}
-                        loading="eager"
+                        loading={Math.abs(idx - currentPage) <= 3 ? 'eager' : 'lazy'}
                         decoding="async"
                         referrerPolicy="no-referrer"
                         className={`${imgFitCls} bg-[#111822] select-none ${

@@ -26,6 +26,7 @@ import {
   type ContainerWidth,
   type CornerStyle,
   DEFAULT_APPEARANCE_SETTINGS,
+  type DefaultPlayerMode,
   exportThemePackJson,
   type FontStyle,
   type GridDensity,
@@ -1314,6 +1315,28 @@ export function SettingsModal({
 
             {tab === 'player' && (
               <div className="space-y-3">
+                <SegmentedSettingRow<DefaultPlayerMode>
+                  label="Default Anime Player"
+                  hint="Embed streams directly from third-party hosts (saves Render server bandwidth). Direct proxies ad-free HLS."
+                  value={settings.defaultPlayerMode}
+                  onChange={(mode) => patchSetting('defaultPlayerMode', mode)}
+                  options={[
+                    { value: 'embed', label: 'Embed (Low Data)' },
+                    { value: 'direct', label: 'Direct (Ad-Free)' },
+                  ]}
+                />
+
+                <SettingToggleRow
+                  label="Data Saver Mode"
+                  hint={
+                    settings.dataSaverMode
+                      ? 'Active: Caps Direct & Offline streams at 720p and pauses background preloads'
+                      : 'Cap Direct & Offline downloads at 720p and pause automatic next-episode/chapter preloads'
+                  }
+                  checked={settings.dataSaverMode}
+                  onToggle={() => patchSetting('dataSaverMode', !settings.dataSaverMode)}
+                />
+
                 <SegmentedSettingRow<'sub' | 'dub'>
                   label="Default Audio Track"
                   hint="Synced to your account when signed in"
@@ -1327,6 +1350,14 @@ export function SettingsModal({
 
                 <SegmentedSettingRow<VideoQuality>
                   label="Default Stream & Download Quality"
+                  hint={
+                    settings.dataSaverMode &&
+                    (preferences.preferredQuality === 'auto' ||
+                      preferences.preferredQuality === '1080p' ||
+                      !preferences.preferredQuality)
+                      ? 'Capped at 720p while Data Saver Mode is ON'
+                      : undefined
+                  }
                   value={preferences.preferredQuality || 'auto'}
                   onChange={(q) => void onUpdatePreferences({ preferredQuality: q })}
                   options={[
@@ -1381,6 +1412,7 @@ export function SettingsModal({
                 />
                 <SettingToggleRow
                   label="Auto-Preload Next Episode on Wi-Fi"
+                  hint={settings.dataSaverMode ? 'Paused automatically while Data Saver Mode is ON' : undefined}
                   checked={Boolean(preferences.autoPreloadNext)}
                   onToggle={() => void onUpdatePreferences({ autoPreloadNext: !preferences.autoPreloadNext })}
                 />
@@ -1472,8 +1504,12 @@ export function SettingsModal({
                   onToggle={() => patchReaderPrefs({ hideFullscreenOverlay: !readerPrefs.hideFullscreenOverlay })}
                 />
                 <SettingToggleRow
-                  label="Background Preload Next 2 Chapters"
-                  hint="Disable on metered cellular connections to save data"
+                  label="Background Preload Next Chapter"
+                  hint={
+                    settings.dataSaverMode
+                      ? 'Paused automatically while Data Saver Mode is ON'
+                      : 'Prefetch the next chapter in the background for instant page turns (uses extra server data)'
+                  }
                   checked={settings.readerPreloadChapters}
                   onToggle={() => patchSetting('readerPreloadChapters', !settings.readerPreloadChapters)}
                 />

@@ -136,6 +136,10 @@ export function TheaterView({
   const { settings: appearance, updateSettings: updateAppearance } = useAppearanceSettings();
   const { episodes: offlineEpisodes, tasks: downloadTasks, queue: downloadQueue, downloadError } = useOfflineLibrary();
   const preferredQuality: VideoQuality = preferences?.preferredQuality || 'auto';
+  const effectiveQuality: VideoQuality =
+    appearance.dataSaverMode && (preferredQuality === 'auto' || preferredQuality === '1080p')
+      ? '720p'
+      : preferredQuality;
   const autoSkipIntro = Boolean(preferences?.autoSkipIntro);
   const autoPreloadNext = Boolean(preferences?.autoPreloadNext);
   const upNextCountdownRef = useRef(appearance.upNextCountdownSec);
@@ -152,7 +156,7 @@ export function TheaterView({
   const [autoSavedSeconds, setAutoSavedSeconds] = useState(session?.startSeconds || 0);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [playerMode, setPlayerMode] = useState<'direct' | 'embed' | 'offline'>(
-    session?.preferOffline ? 'offline' : 'direct'
+    session?.preferOffline ? 'offline' : appearance.defaultPlayerMode
   );
   const [directStream, setDirectStream] = useState<StreamSourcesResponse | null>(null);
   const [loadingDirect, setLoadingDirect] = useState(false);
@@ -261,7 +265,7 @@ export function TheaterView({
   }, [activeChapters, videoCurrentTime]);
 
   const streamIdentity = session
-    ? `${session.anilistId}:${session.episode}:${session.lang}:${session.server || 'auto'}:${preferredQuality}:${reloadNonce}`
+    ? `${session.anilistId}:${session.episode}:${session.lang}:${session.server || 'auto'}:${effectiveQuality}:${reloadNonce}`
     : '';
 
   const postBridgeCommand = (name: 'seek' | 'getState', requestId: string, data?: Record<string, unknown>) => {
@@ -311,7 +315,7 @@ export function TheaterView({
     setUpNextSeconds(null);
     setUpNextCancelledForEp(null);
     clearOfflineDownloadError();
-    setPlayerMode(session.preferOffline || !isOnline ? 'offline' : 'direct');
+    setPlayerMode(session.preferOffline || !isOnline ? 'offline' : appearance.defaultPlayerMode);
     setDirectStream(null);
     setDirectFailed(false);
     didInitialSeekRef.current = false;
@@ -347,11 +351,12 @@ export function TheaterView({
         .finally(() => { if (!cancelled) setLoadingMedia(false); });
     }
 
-    const warmupTimer = isOnline
-      ? window.setTimeout(() => {
-          if (!cancelled) void checkAniEmbedAvailability(session.anilistId, session.episode + 1).catch(() => {});
-        }, 1500)
-      : undefined;
+    const warmupTimer =
+      isOnline && !appearance.dataSaverMode
+        ? window.setTimeout(() => {
+            if (!cancelled) void checkAniEmbedAvailability(session.anilistId, session.episode + 1).catch(() => {});
+          }, 1500)
+        : undefined;
 
     return () => {
       cancelled = true;
@@ -421,7 +426,7 @@ export function TheaterView({
       episode: session.episode,
       lang: session.lang,
       server: session.server,
-      quality: preferredQuality,
+      quality: effectiveQuality,
       signal: controller.signal,
     })
       .then((res) => {
@@ -442,9 +447,9 @@ export function TheaterView({
       controller.abort();
     };
   }, [
+    effectiveQuality,
     isOnline,
     playerMode,
-    preferredQuality,
     reloadNonce,
     session?.anilistId,
     session?.episode,
@@ -599,9 +604,9 @@ export function TheaterView({
     setVideoCurrentTime(currentChapter.end);
   }, [autoSkipIntro, currentChapter, session]);
 
-  // Auto-preload next episode on Wi-Fi when enabled
+  // Auto-preload next episode on Wi-Fi when enabled (suppressed under Data Saver)
   useEffect(() => {
-    if (!autoPreloadNext || !session || !isOnline || !isWifiFriendlyForPreload()) return;
+    if (!autoPreloadNext || appearance.dataSaverMode || !session || !isOnline || !isWifiFriendlyForPreload()) return;
     const totalEps = loadedMedia?.episodes ?? tracked?.totalEpisodes ?? activeOfflineMeta?.totalEpisodes ?? 0;
     const nextEp = session.episode + 1;
     if (totalEps > 0 && nextEp > totalEps) return;
@@ -617,10 +622,11 @@ export function TheaterView({
     return () => window.clearTimeout(timer);
   }, [
     activeOfflineMeta?.totalEpisodes,
+    appearance.dataSaverMode,
     autoPreloadNext,
+    effectiveQuality,
     isOnline,
     loadedMedia,
-    preferredQuality,
     session?.anilistId,
     session?.episode,
     session?.lang,
@@ -775,7 +781,7 @@ export function TheaterView({
     episode: ep,
     lang: session!.lang,
     server: session!.server,
-    quality: preferredQuality,
+    quality: effectiveQuality,
     title: activeTitle,
     coverImage: loadedMedia?.coverImage.extraLarge || loadedMedia?.coverImage.large || tracked?.coverImage || '',
     bannerImage: loadedMedia?.bannerImage || tracked?.bannerImage || '',
@@ -1135,7 +1141,9 @@ export function TheaterView({
                 ? 'Offline Player'
                 : usingDirectPlayer
                   ? `Direct Stream${directStream?.quality ? ` (${directStream.quality})` : ''}`
-                  : 'AniEmbed Fallback'}
+                  : directFailed
+                    ? 'AniEmbed Fallback'
+                    : 'Embed Player (Low Data)'}
             </span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">AniList #{session.anilistId}</span>
@@ -1214,6 +1222,16 @@ export function TheaterView({
               <button
                 type="button"
                 onClick={() => {
+                  setPlayerMode('embed');
+                  onUpdateSession({ ...session, preferOffline: false, startSeconds: currentSeconds });
+                }}
+                className={segBtn(!usingOfflinePlayer && (playerMode === 'embed' || directFailed))}
+              >
+                Embed
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   setDirectFailed(false);
                   setPlayerMode('direct');
                   onUpdateSession({ ...session, preferOffline: false, startSeconds: currentSeconds });
@@ -1221,16 +1239,6 @@ export function TheaterView({
                 className={segBtn(!usingOfflinePlayer && playerMode === 'direct' && !directFailed)}
               >
                 Direct
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPlayerMode('embed');
-                  onUpdateSession({ ...session, preferOffline: false, startSeconds: currentSeconds });
-                }}
-                className={segBtn(!usingOfflinePlayer && (playerMode === 'embed' || directFailed))}
-              >
-                Embed
               </button>
               {activeOfflineMeta && (
                 <button
@@ -1449,7 +1457,7 @@ export function TheaterView({
                 <div className="w-full h-full flex flex-col items-center justify-center gap-3 text-center p-6">
                   <div className="w-7 h-7 border-2 border-[#7CC4FA] border-t-transparent rounded-full animate-spin" />
                   <p className="text-xs font-bold text-white/85">
-                    Loading ad-free direct stream ({preferredQuality === 'auto' ? 'Auto' : preferredQuality})...
+                    Loading ad-free direct stream ({effectiveQuality === 'auto' ? 'Auto' : effectiveQuality})...
                   </p>
                   <button
                     type="button"

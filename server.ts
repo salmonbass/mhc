@@ -1,3 +1,4 @@
+import compression from 'compression';
 import 'dotenv/config';
 import crypto from 'crypto';
 import express from 'express';
@@ -5,6 +6,8 @@ import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
+import { Readable, Transform } from 'stream';
+import type { ReadableStream as NodeWebReadableStream } from 'stream/web';
 import { fileURLToPath } from 'url';
 import zlib from 'zlib';
 
@@ -745,33 +748,26 @@ function renderOAuthCallbackHtml(
 
 const app = express();
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '2mb' }));
-app.use('/api', (req, res, next) => {
-  const acceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
-  if (!acceptsGzip) {
-    next();
-    return;
-  }
-  const origJson = res.json.bind(res);
-  res.json = ((body: unknown) => {
-    if (res.headersSent) return res;
-    const raw = JSON.stringify(body);
-    if (typeof raw !== 'string' || raw.length < 2048) return origJson(body);
-    zlib.gzip(Buffer.from(raw, 'utf8'), (err, gz) => {
-      if (res.headersSent) return;
-      if (err) {
-        origJson(body);
-        return;
+app.use(
+  compression({
+    threshold: 1024,
+    filter: (req, res) => {
+      if (req.headers['x-no-compression']) return false;
+      const ct = String(res.getHeader('Content-Type') || '').toLowerCase();
+      if (
+        ct.startsWith('video/') ||
+        ct.startsWith('audio/') ||
+        (ct.startsWith('image/') && !ct.includes('svg')) ||
+        ct.includes('application/octet-stream')
+      ) {
+        return false;
       }
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Content-Encoding', 'gzip');
-      res.setHeader('Vary', 'Accept-Encoding');
-      res.send(gz);
-    });
-    return res;
-  }) as typeof res.json;
-  next();
-});
+      if (ct.includes('mpegurl') || ct.includes('text/vtt')) return true;
+      return compression.filter(req, res);
+    },
+  })
+);
+app.use(express.json({ limit: '2mb' }));
 
 // --- MyAnimeList OAuth 2.0 (PKCE) & Two-Way Sync Routes ---
 
@@ -1858,6 +1854,7 @@ app.get('/api/episodes/meta', async (req, res) => {
   const cacheKey = String(anilistId);
   const cached = episodeGuideCache.get(cacheKey);
   if (cached) {
+    res.setHeader('Cache-Control', 'public, max-age=1800');
     res.json(cached);
     return;
   }
@@ -1900,6 +1897,7 @@ app.get('/api/episodes/meta', async (req, res) => {
     episodes,
   };
   episodeGuideCache.set(cacheKey, payload, 30 * 60 * 1000);
+  res.setHeader('Cache-Control', 'public, max-age=1800');
   res.json(payload);
 });
 
@@ -1908,6 +1906,7 @@ app.get('/api/aniembed/releases', async (req, res) => {
   const cacheKey = `page:${page}`;
   const cached = aniembedReleasesCache.get(cacheKey);
   if (cached) {
+    res.setHeader('Cache-Control', 'public, max-age=60');
     res.json(cached);
     return;
   }
@@ -1946,6 +1945,7 @@ app.get('/api/aniembed/releases', async (req, res) => {
 
     const releasePayload = { page: recent?.page ?? page, hasNextPage: Boolean(recent?.hasNextPage), results };
     aniembedReleasesCache.set(cacheKey, releasePayload, 90 * 1000);
+    res.setHeader('Cache-Control', 'public, max-age=60');
     res.json(releasePayload);
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Unable to reach AniEmbed releases.', results: [] });
@@ -2589,26 +2589,74 @@ app.get('/api/manga/image', async (req, res) => {
   });
   if (!asset) return;
 
+  const etag = `"mi-${crypto.createHash('sha1').update(asset.safeUrl).digest('base64url').slice(0, 16)}"`;
+  if (req.headers['if-none-match'] === etag) {
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+    res.status(304).end();
+    return;
+  }
+
+  const maxBytes = 20 * 1024 * 1024;
   try {
-    const result = await fetchSizedBuffer(
-      asset.safeUrl,
-      { ...asset.headers, Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8' },
-      18000,
-      20 * 1024 * 1024,
-      'Manga page exceeded size limit.'
-    );
-    if (result.status !== 200 || !result.buf) {
-      return void res.status(result.status).json({ error: result.error?.replace('Upstream', 'Upstream image') || 'Image fetch failed.' });
+    const upstream = await fetch(asset.safeUrl, {
+      signal: AbortSignal.timeout(18000),
+      headers: { ...asset.headers, Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8' },
+    });
+    if (!upstream.ok) {
+      return void res.status(502).json({ error: `Upstream image returned ${upstream.status}` });
     }
-    const ct = result.contentType || '';
+    const contentLen = Number(upstream.headers.get('content-length') || 0);
+    if (contentLen > maxBytes) {
+      return void res.status(413).json({ error: 'Manga page exceeded size limit.' });
+    }
+    const ct = (upstream.headers.get('content-type') || '').toLowerCase();
     if (ct && !ct.startsWith('image/') && !ct.includes('octet-stream')) {
       return void res.status(415).json({ error: 'Upstream asset is not an image.' });
     }
+
     res.setHeader('Content-Type', ct.startsWith('image/') ? ct : 'image/jpeg');
-    res.setHeader('Cache-Control', 'private, max-age=3600');
-    res.send(result.buf);
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+    if (contentLen > 0) {
+      res.setHeader('Content-Length', String(contentLen));
+    }
+
+    if (!upstream.body) {
+      res.status(502).json({ error: 'Empty image stream.' });
+      return;
+    }
+
+    let streamedBytes = 0;
+    const sizeGuard = new Transform({
+      transform(chunk, _encoding, cb) {
+        streamedBytes += (chunk as Buffer).length;
+        if (streamedBytes > maxBytes) {
+          cb(new Error('Manga page exceeded size limit.'));
+          return;
+        }
+        cb(null, chunk);
+      },
+    });
+
+    const nodeStream = Readable.fromWeb(upstream.body as unknown as NodeWebReadableStream<Uint8Array>);
+    res.on('close', () => {
+      nodeStream.destroy();
+      sizeGuard.destroy();
+    });
+    nodeStream.on('error', () => {
+      if (!res.headersSent) res.status(502).json({ error: 'Image stream interrupted.' });
+      else res.destroy();
+    });
+    sizeGuard.on('error', () => {
+      nodeStream.destroy();
+      res.destroy();
+    });
+    nodeStream.pipe(sizeGuard).pipe(res);
   } catch (err) {
-    res.status(502).json({ error: err instanceof Error ? err.message : 'Image fetch failed.' });
+    if (!res.headersSent) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Image fetch failed.' });
+    }
   }
 });
 
@@ -2626,10 +2674,19 @@ app.get('/api/manga/cover', async (req, res) => {
   }
 
   const coverKey = `${safeUrl}|${safeRef}`;
+  const etag = `"mc-${crypto.createHash('sha1').update(coverKey).digest('base64url').slice(0, 16)}"`;
+  if (req.headers['if-none-match'] === etag) {
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+    res.status(304).end();
+    return;
+  }
+
   const cached = mangaCoverCache.get(coverKey);
   if (cached) {
     res.setHeader('Content-Type', cached.ct);
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
     res.send(cached.buf);
     return;
   }
@@ -2661,7 +2718,8 @@ app.get('/api/manga/cover', async (req, res) => {
       return;
     }
     res.setHeader('Content-Type', fetched.ct);
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
     res.send(fetched.buf);
   } catch {
     res.status(502).send('Cover fetch timed out.');

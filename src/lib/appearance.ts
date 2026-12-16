@@ -50,6 +50,7 @@ export type StartupMangaTab = Exclude<MangaNavTab, 'reader'>;
 export type PlaybackSpeedOption = 0.75 | 1 | 1.25 | 1.5 | 2;
 export type UpNextCountdownOption = 0 | 3 | 5 | 10;
 export type ReaderBrightnessOption = 100 | 85 | 70;
+export type DefaultPlayerMode = 'embed' | 'direct';
 
 export interface AppearanceSettings {
   // Appearance & Theme
@@ -97,6 +98,8 @@ export interface AppearanceSettings {
   defaultListSort: LibraryListSort;
 
   // Extended Player & Reader
+  defaultPlayerMode: DefaultPlayerMode;
+  dataSaverMode: boolean;
   playbackRate: PlaybackSpeedOption;
   upNextCountdownSec: UpNextCountdownOption;
   showTheaterSeriesInfo: boolean;
@@ -149,12 +152,14 @@ export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
   defaultMangaLayout: 'standard',
   defaultListSort: 'updated',
 
+  defaultPlayerMode: 'embed',
+  dataSaverMode: false,
   playbackRate: 1,
   upNextCountdownSec: 5,
   showTheaterSeriesInfo: true,
   readerBrightness: 100,
   readerWarmTint: false,
-  readerPreloadChapters: true,
+  readerPreloadChapters: false,
 };
 
 const VALID_ACCENTS: readonly AccentPalette[] = [
@@ -200,6 +205,7 @@ const VALID_MANGA_TABS: readonly StartupMangaTab[] = ['library', 'browse', 'upda
 const VALID_SPEEDS: readonly PlaybackSpeedOption[] = [0.75, 1, 1.25, 1.5, 2];
 const VALID_COUNTDOWNS: readonly UpNextCountdownOption[] = [0, 3, 5, 10];
 const VALID_BRIGHTNESS: readonly ReaderBrightnessOption[] = [100, 85, 70];
+const VALID_PLAYER_MODES: readonly DefaultPlayerMode[] = ['embed', 'direct'];
 
 function pickValid<T>(val: unknown, allowed: readonly T[], fallback: T): T {
   return allowed.includes(val as T) ? (val as T) : fallback;
@@ -298,6 +304,12 @@ export function sanitizeAppearanceSettings(raw: Partial<AppearanceSettings> | nu
     defaultMangaLayout: pickValid(obj.defaultMangaLayout, VALID_LAYOUTS, DEFAULT_APPEARANCE_SETTINGS.defaultMangaLayout),
     defaultListSort: pickValid(obj.defaultListSort, VALID_SORTS, DEFAULT_APPEARANCE_SETTINGS.defaultListSort),
 
+    defaultPlayerMode: pickValid(
+      obj.defaultPlayerMode,
+      VALID_PLAYER_MODES,
+      DEFAULT_APPEARANCE_SETTINGS.defaultPlayerMode
+    ),
+    dataSaverMode: bool('dataSaverMode', DEFAULT_APPEARANCE_SETTINGS.dataSaverMode),
     playbackRate: pickValid(Number(obj.playbackRate), VALID_SPEEDS, DEFAULT_APPEARANCE_SETTINGS.playbackRate),
     upNextCountdownSec: pickValid(
       Number(obj.upNextCountdownSec),
