@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, Pencil, Plus, Star, Tag } from 'lucide-react';
-import { BTN_GOLD, BTN_SILVER, INPUT_CLS } from '../../lib/ui';
+import { BTN_GOLD, BTN_SILVER, INPUT_CLS, TAP_BTN, TAP_ICON_BTN } from '../../lib/ui';
 
 export interface QuickTrackStatusOption {
   value: string;
@@ -85,7 +85,7 @@ export function TheaterQuickTrackBar({
 
   if (!tracked) {
     return (
-      <div className="bg-[#F7FAFD] dark:bg-[#0F1722] border-t border-[#C5D5E5] dark:border-[#2A425C] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+      <div className="bg-[#F7FAFD] dark:bg-[#0F1722] border-t border-[#C5D5E5] dark:border-[#2A425C] px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2 text-xs text-[#355A82] dark:text-[#93ADC7]">
           <Plus className="w-3.5 h-3.5 text-[#1E4770] dark:text-[#7CC4FA] shrink-0" />
           <span className="font-bold">Not in your library yet — quick add while watching:</span>
@@ -97,7 +97,7 @@ export function TheaterQuickTrackBar({
               type="button"
               disabled={quickTrackDisabled}
               onClick={() => void onQuickTrack?.(action.status, action.progress)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold whitespace-nowrap shrink-0 disabled:opacity-40 ${
+              className={`inline-flex items-center gap-1 px-3 sm:px-2.5 py-1.5 sm:py-1 ${TAP_BTN} text-xs font-bold whitespace-nowrap shrink-0 disabled:opacity-40 ${
                 action.primary ? BTN_GOLD : BTN_SILVER
               }`}
             >
@@ -116,8 +116,8 @@ export function TheaterQuickTrackBar({
     activeNumber > 0 && Math.abs(activeNumber - progressValue) > 0.001 && (totalUnits === 0 || activeNumber <= totalUnits);
 
   return (
-    <div className="bg-[#F7FAFD] dark:bg-[#0F1722] border-t border-[#C5D5E5] dark:border-[#2A425C] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-      <div className="flex flex-wrap items-center gap-2.5">
+    <div className="bg-[#F7FAFD] dark:bg-[#0F1722] border-t border-[#C5D5E5] dark:border-[#2A425C] px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+      <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
         <div className="flex items-center gap-1.5">
           <span className="text-[11px] font-bold text-[#355A82] dark:text-[#93ADC7] whitespace-nowrap">Status:</span>
           <select
@@ -126,7 +126,7 @@ export function TheaterQuickTrackBar({
               void Promise.resolve(onStatusChange(e.target.value)).then(flashSaved);
             }}
             aria-label="Library status"
-            className={`px-2 py-1 text-xs font-bold ${INPUT_CLS}`}
+            className={`px-2 py-1 ${TAP_BTN} text-xs font-bold ${INPUT_CLS}`}
           >
             {statusOptions.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -151,7 +151,7 @@ export function TheaterQuickTrackBar({
             disabled={progressValue <= 0}
             onClick={() => void commitDraft(Math.max(0, progressValue - stepAmount))}
             aria-label={`Decrease ${progressLabel.toLowerCase()} count`}
-            className={`px-2 py-1 text-xs font-bold disabled:opacity-35 ${BTN_SILVER}`}
+            className={`${TAP_ICON_BTN} px-2.5 sm:px-2 py-1 text-xs font-bold disabled:opacity-35 ${BTN_SILVER}`}
           >
             -
           </button>
@@ -170,14 +170,14 @@ export function TheaterQuickTrackBar({
               void commitDraft(Number(draft));
             }}
             aria-label={`${progressLabel} ${unitLabel.toLowerCase()} count`}
-            className={`w-16 px-1.5 py-1 text-xs font-bold tabular-nums text-center ${INPUT_CLS}`}
+            className={`w-16 px-1.5 py-1 ${TAP_BTN} text-xs font-bold tabular-nums text-center ${INPUT_CLS}`}
           />
           <button
             type="button"
             disabled={totalUnits > 0 && progressValue >= totalUnits}
             onClick={() => void commitDraft(progressValue + stepAmount)}
             aria-label={`Increase ${progressLabel.toLowerCase()} count`}
-            className={`px-2 py-1 text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] disabled:opacity-35 ${BTN_SILVER}`}
+            className={`${TAP_ICON_BTN} px-2.5 sm:px-2 py-1 text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] disabled:opacity-35 ${BTN_SILVER}`}
           >
             +
           </button>
@@ -193,7 +193,7 @@ export function TheaterQuickTrackBar({
             type="button"
             onClick={() => void commitDraft(activeNumber)}
             title={`Set ${progressLabel.toLowerCase()} count to ${unitLabel} ${activeNumber}`}
-            className={`px-2 py-1 text-[11px] font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+            className={`px-2.5 sm:px-2 py-1 ${TAP_BTN} text-[11px] font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
           >
             Set {unitLabel} {activeNumber}
           </button>
@@ -207,7 +207,7 @@ export function TheaterQuickTrackBar({
               void Promise.resolve(onRatingChange(Number(e.target.value))).then(flashSaved);
             }}
             aria-label="Personal score"
-            className={`px-2 py-1 text-xs font-bold tabular-nums text-[#B45309] dark:text-amber-400 ${INPUT_CLS}`}
+            className={`px-2 py-1 ${TAP_BTN} text-xs font-bold tabular-nums text-[#B45309] dark:text-amber-400 ${INPUT_CLS}`}
           >
             <option value={0}>Unrated</option>
             {[10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map((n) => (
@@ -248,7 +248,7 @@ export function TheaterQuickTrackBar({
           <button
             type="button"
             onClick={onEditDetails}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+            className={`inline-flex items-center gap-1.5 px-3 sm:px-2.5 py-1.5 sm:py-1 ${TAP_BTN} text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
           >
             <Pencil className="w-3 h-3 text-[#004C99] dark:text-[#7CC4FA]" />
             {hasNotes || (collections && collections.length > 0) ? 'Edit / Notes & Shelves' : 'Edit Entry'}

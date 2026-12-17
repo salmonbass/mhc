@@ -53,7 +53,7 @@ import {
   WATCH_STATUS_OPTIONS,
 } from '../lib/storage';
 import { type PlaybackSpeedOption, useAppearanceSettings } from '../lib/appearance';
-import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS, SEG_GROUP, segBtn } from '../lib/ui';
+import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS, SEG_GROUP, TAP_BTN, TAP_ICON_BTN, segBtn } from '../lib/ui';
 import type {
   AniEmbedCheckResult,
   AniListMedia,
@@ -1058,7 +1058,7 @@ export function TheaterView({
         <button
           type="button"
           onClick={() => void handleMarkWatchedAndNext()}
-          className={`flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-bold ${BTN_GOLD}`}
+          className={`flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_GOLD}`}
         >
           <Play className="w-3 h-3 fill-current" />
           Play Now
@@ -1069,7 +1069,7 @@ export function TheaterView({
             setUpNextCancelledForEp(session.episode);
             setUpNextSeconds(null);
           }}
-          className={`px-2.5 py-1.5 text-xs font-bold ${BTN_SILVER}`}
+          className={`px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}
         >
           Cancel
         </button>
@@ -1083,7 +1083,7 @@ export function TheaterView({
         <button
           type="button"
           onClick={handleSkipChapter}
-          className={`absolute bottom-14 right-4 z-20 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold shadow-lg ${BTN_GOLD}`}
+          className={`absolute bottom-14 right-4 z-20 inline-flex items-center gap-1.5 px-3.5 py-2 ${TAP_BTN} text-xs font-bold shadow-lg ${BTN_GOLD}`}
         >
           <FastForward className="w-3.5 h-3.5" />
           Skip {currentChapter.title}
@@ -1118,7 +1118,7 @@ export function TheaterView({
             <button
               type="button"
               onClick={() => onUpdateSession(null)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold shadow-xs whitespace-nowrap ${BTN_SILVER}`}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 ${TAP_BTN} text-xs font-bold shadow-xs whitespace-nowrap ${BTN_SILVER}`}
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Theater Menu
@@ -1127,7 +1127,7 @@ export function TheaterView({
               <button
                 type="button"
                 onClick={onBack}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] text-[#004C99] dark:text-[#7CC4FA] rounded-xs hover:brightness-105 whitespace-nowrap"
+                className={`inline-flex items-center gap-1 px-2.5 py-1 ${TAP_BTN} text-xs font-bold bg-[#EEF4FA] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] text-[#004C99] dark:text-[#7CC4FA] rounded-xs hover:brightness-105 whitespace-nowrap`}
               >
                 <ArrowLeft className="w-3 h-3" />
                 Back to {backLabel}
@@ -1172,7 +1172,7 @@ export function TheaterView({
                   value={tracked.watchStatus}
                   onChange={(e) => void handleTheaterStatusChange(e.target.value as WatchStatus)}
                   aria-label="Anime watch status"
-                  className={`px-2 py-0.5 text-[11px] font-bold text-[#1F6B2E] dark:text-emerald-400 ${INPUT_CLS}`}
+                  className={`px-2.5 py-1 sm:px-2 sm:py-0.5 min-h-[40px] sm:min-h-0 text-[11px] font-bold text-[#1F6B2E] dark:text-emerald-400 ${INPUT_CLS}`}
                 >
                   {WATCH_STATUS_OPTIONS.map((s) => (
                     <option key={s} value={s}>
@@ -1185,7 +1185,7 @@ export function TheaterView({
                     type="button"
                     onClick={() => onEditEntry(tracked)}
                     title="Edit status, episodes, score, shelves, or notes"
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap ${BTN_SILVER}`}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 sm:px-2 sm:py-0.5 min-h-[40px] sm:min-h-0 text-[11px] font-bold whitespace-nowrap ${BTN_SILVER}`}
                   >
                     <Pencil className="w-3 h-3 text-[#004C99] dark:text-[#7CC4FA]" />
                     Edit
@@ -1198,7 +1198,7 @@ export function TheaterView({
                 <button
                   type="button"
                   onClick={() => void onTrackMedia(loadedMedia, 'watching', session.episode)}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap ${BTN_GOLD}`}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 sm:px-2 sm:py-0.5 min-h-[40px] sm:min-h-0 text-[11px] font-bold whitespace-nowrap ${BTN_GOLD}`}
                 >
                   <Plus className="w-3 h-3" />
                   Track Watching
@@ -1263,7 +1263,7 @@ export function TheaterView({
               }
               aria-label="Playback speed"
               title="Video playback speed"
-              className={`px-2 py-1.5 text-xs font-bold tabular-nums ${INPUT_CLS}`}
+              className={`px-2 py-1.5 min-h-[40px] sm:min-h-0 text-xs font-bold tabular-nums ${INPUT_CLS}`}
             >
               {[0.75, 1, 1.25, 1.5, 2].map((rate) => (
                 <option key={rate} value={rate}>
@@ -1281,7 +1281,7 @@ export function TheaterView({
                 void onUpdatePreferences?.({ preferredQuality: nextQuality });
               }}
               aria-label="Preferred stream and download quality"
-              className={`px-2 py-1.5 text-xs font-bold ${INPUT_CLS}`}
+              className={`px-2 py-1.5 min-h-[40px] sm:min-h-0 text-xs font-bold ${INPUT_CLS}`}
             >
               {QUALITY_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -1337,7 +1337,7 @@ export function TheaterView({
           <button
             type="button"
             onClick={() => onUpdateSession({ ...session, autoplay: !session.autoplay })}
-            className={`px-3 py-1.5 text-xs font-bold border rounded-xs whitespace-nowrap shrink-0 ${
+            className={`px-3 py-1.5 ${TAP_BTN} text-xs font-bold border rounded-xs whitespace-nowrap shrink-0 ${
               session.autoplay
                 ? 'bg-[#E8F3D4] dark:bg-[#1E2E14] text-[#1D3B06] dark:text-[#D9F99D] border-[#79AC30] dark:border-[#5D8C22]'
                 : BTN_SILVER
@@ -1355,7 +1355,7 @@ export function TheaterView({
                   setReloadNonce((n) => n + 1);
                 }}
                 title="Reload stream"
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 Reload
@@ -1365,7 +1365,7 @@ export function TheaterView({
                 href={`https://aniembed.se/e/${session.anilistId}/${session.episode}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 text-[#004C99] dark:text-[#7CC4FA] ${BTN_SILVER}`}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold whitespace-nowrap shrink-0 text-[#004C99] dark:text-[#7CC4FA] ${BTN_SILVER}`}
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 aniembed.se
@@ -1437,7 +1437,7 @@ export function TheaterView({
                     key={m.key}
                     type="button"
                     onClick={() => onWatchOffline?.(m)}
-                    className={`px-4 py-2 text-xs font-bold ${BTN_GOLD}`}
+                    className={`px-4 py-2 ${TAP_BTN} text-xs font-bold ${BTN_GOLD}`}
                   >
                     Play Downloaded Ep {m.episode} ({m.lang.toUpperCase()})
                   </button>
@@ -1445,7 +1445,7 @@ export function TheaterView({
                 <button
                   type="button"
                   onClick={() => onUpdateSession(null)}
-                  className={`px-4 py-2 text-xs font-bold ${BTN_SILVER}`}
+                  className={`px-4 py-2 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}
                 >
                   Back to Offline Library
                 </button>
@@ -1462,7 +1462,7 @@ export function TheaterView({
                   <button
                     type="button"
                     onClick={() => setPlayerMode('embed')}
-                    className="text-xs font-bold text-[#FFE27D] underline"
+                    className={`${TAP_BTN} text-xs font-bold text-[#FFE27D] underline`}
                   >
                     Switch to Embed player instead
                   </button>
@@ -1515,7 +1515,7 @@ export function TheaterView({
                   <button
                     type="button"
                     onClick={() => handleSelectEpisode(session.episode - 1)}
-                    className={`px-4 py-2 text-xs font-bold ${BTN_GOLD}`}
+                    className={`px-4 py-2 ${TAP_BTN} text-xs font-bold ${BTN_GOLD}`}
                   >
                     Try Episode {session.episode - 1}
                   </button>
@@ -1524,18 +1524,18 @@ export function TheaterView({
                   <button
                     type="button"
                     onClick={() => handleSelectEpisode(1)}
-                    className={`px-4 py-2 text-xs font-bold ${BTN_SILVER}`}
+                    className={`px-4 py-2 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}
                   >
                     Try Episode 1
                   </button>
                 )}
-                <button type="button" onClick={onGoDiscover} className={`px-4 py-2 text-xs font-bold ${BTN_SILVER}`}>
+                <button type="button" onClick={onGoDiscover} className={`px-4 py-2 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}>
                   Browse Live on AniEmbed
                 </button>
                 <button
                   type="button"
                   onClick={() => setForceLoadIframe(true)}
-                  className="px-4 py-2 text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] underline"
+                  className={`px-4 py-2 ${TAP_BTN} text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] underline`}
                 >
                   Load player anyway
                 </button>
@@ -1592,13 +1592,13 @@ export function TheaterView({
         )}
 
         {/* Watch Progress & Batch Offline Bar */}
-        <div className="bg-[#EEF4FA] dark:bg-[#131E2C] border-t border-[#9EB6CE] dark:border-[#2E4866] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="bg-[#EEF4FA] dark:bg-[#131E2C] border-t border-[#9EB6CE] dark:border-[#2E4866] px-3 sm:px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => handleSelectEpisode(session.episode - 1)}
               disabled={session.episode <= 1}
-              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold disabled:opacity-35 whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 ${TAP_BTN} text-xs font-bold disabled:opacity-35 whitespace-nowrap shrink-0 ${BTN_SILVER}`}
             >
               <ChevronLeft className="w-3.5 h-3.5" />
               Prev Ep
@@ -1611,7 +1611,7 @@ export function TheaterView({
               type="button"
               onClick={() => handleSelectEpisode(session.episode + 1)}
               disabled={totalEpisodes > 0 && session.episode >= totalEpisodes}
-              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold disabled:opacity-35 whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 ${TAP_BTN} text-xs font-bold disabled:opacity-35 whitespace-nowrap shrink-0 ${BTN_SILVER}`}
             >
               Next Ep
               <ChevronRight className="w-3.5 h-3.5" />
@@ -1633,13 +1633,13 @@ export function TheaterView({
                   onClick={() => cancelOfflineDownload(activeDownloadTask.key)}
                   aria-label="Cancel download"
                   title="Cancel download"
-                  className="p-0.5 hover:text-[#B91C1C]"
+                  className="min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 inline-flex items-center justify-center p-0.5 hover:text-[#B91C1C]"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
             ) : activeOfflineMeta ? (
-              <div className="inline-flex items-center gap-1.5">
+              <div className="inline-flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setPlayerMode((m) => (m === 'offline' && isOnline ? 'direct' : 'offline'))}
@@ -1648,7 +1648,7 @@ export function TheaterView({
                       ? `Playing saved offline MP4 (${formatByteSize(activeOfflineMeta.byteSize)})`
                       : `Switch to saved offline MP4 (${formatByteSize(activeOfflineMeta.byteSize)})`
                   }
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold whitespace-nowrap shrink-0 ${
                     usingOfflinePlayer ? BTN_GREEN : BTN_SILVER
                   }`}
                 >
@@ -1659,7 +1659,7 @@ export function TheaterView({
                   type="button"
                   onClick={() => void exportOfflineMp4File(activeOfflineMeta)}
                   title="Save MP4 video file to your device"
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
                 >
                   <Download className="w-3.5 h-3.5" />
                   Save .mp4
@@ -1672,7 +1672,7 @@ export function TheaterView({
                   }}
                   title="Delete offline copy from device"
                   aria-label="Delete offline episode"
-                  className={`p-1.5 text-[#991B1B] dark:text-rose-400 whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                  className={`p-1.5 ${TAP_ICON_BTN} text-[#991B1B] dark:text-rose-400 whitespace-nowrap shrink-0 ${BTN_SILVER}`}
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -1683,7 +1683,7 @@ export function TheaterView({
                 onClick={() => void handleStartDownload()}
                 disabled={!isOnline}
                 title="Download episode to watch offline without internet or ads"
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold disabled:opacity-40 whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold disabled:opacity-40 whitespace-nowrap shrink-0 ${BTN_SILVER}`}
               >
                 <Download className="w-3.5 h-3.5 text-[#004C99] dark:text-[#7CC4FA]" />
                 Download Ep
@@ -1700,7 +1700,7 @@ export function TheaterView({
                       type="button"
                       onClick={() => void handleBatchDownload(count)}
                       title={`Queue current and next ${count - 1} episodes for offline download`}
-                      className={`px-2 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                      className={`px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
                     >
                       + Next {count}
                     </button>
@@ -1715,7 +1715,7 @@ export function TheaterView({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
             {autoSavedSeconds >= 5 && (
               <div className="inline-flex items-center gap-1.5 text-[11px] font-bold tabular-nums text-[#1F6B2E] dark:text-emerald-400">
                 <span>Saved {formatTimestamp(autoSavedSeconds)}</span>
@@ -1730,7 +1730,7 @@ export function TheaterView({
                     onUpdateSession({ ...session, startSeconds: 0 });
                   }}
                   title="Reset episode progress to 0:00"
-                  className="text-[#004C99] dark:text-[#7CC4FA] underline"
+                  className="min-h-[36px] sm:min-h-0 px-1 text-[#004C99] dark:text-[#7CC4FA] underline"
                 >
                   Reset
                 </button>
@@ -1759,9 +1759,9 @@ export function TheaterView({
                 min={0}
                 value={startAtInput}
                 onChange={(e) => setStartAtInput(e.target.value)}
-                className={`w-20 px-2 py-1 text-xs font-bold tabular-nums ${INPUT_CLS}`}
+                className={`w-20 px-2 py-1 ${TAP_BTN} text-xs font-bold tabular-nums ${INPUT_CLS}`}
               />
-              <button type="submit" className={`px-2.5 py-1 text-xs font-bold ${BTN_SILVER}`}>
+              <button type="submit" className={`px-3 py-1 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}>
                 Seek
               </button>
             </form>
@@ -1769,7 +1769,7 @@ export function TheaterView({
             <button
               type="button"
               onClick={() => void handleMarkWatchedAndNext()}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_GOLD}`}
+              className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 ${TAP_BTN} w-full sm:w-auto text-xs font-bold whitespace-nowrap shrink-0 ${BTN_GOLD}`}
             >
               <Check className="w-3.5 h-3.5" />
               {totalEpisodes > 0 && session.episode >= totalEpisodes

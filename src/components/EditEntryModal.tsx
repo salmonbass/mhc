@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Film, Play, Plus, Tag, Trash2, X } from 'lucide-react';
 import { fetchAnimeById, getConnectedAnimeRelations, type ConnectedAnimeRelation } from '../lib/anilist';
 import { getNextEpisodeForEntry, sanitizeCollections, WATCH_STATUS_LABELS } from '../lib/storage';
-import { BTN_GOLD, BTN_SILVER, INPUT_CLS, MODAL_HEADER } from '../lib/ui';
+import { BTN_GOLD, BTN_SILVER, INPUT_CLS, MODAL_HEADER, MODAL_WRAP, TAP_BTN, TAP_ICON_BTN } from '../lib/ui';
 import type { AudioTrack, WatchStatus, WatchlistEntry } from '../types/anime';
 import { AnimePoster } from './AnimePoster';
 
@@ -117,9 +117,9 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch, onWa
   const nextToWatch = getNextEpisodeForEntry({ ...entry, currentEpisode });
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4" onClick={onClose}>
+    <div className={MODAL_WRAP} onClick={onClose}>
       <div
-        className="w-full max-w-xl max-h-[90vh] flex flex-col bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-sm overflow-hidden shadow-2xl"
+        className="w-full max-w-xl max-h-[92dvh] sm:max-h-[90vh] flex flex-col bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-t-lg sm:rounded-sm overflow-hidden shadow-2xl"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -153,12 +153,12 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch, onWa
               </p>
             </div>
           </div>
-          <button type="button" onClick={onClose} aria-label="Close editor" className={`p-1.5 ${BTN_SILVER}`}>
-            <X className="w-3.5 h-3.5" />
+          <button type="button" onClick={onClose} aria-label="Close editor" className={`p-1.5 ${TAP_ICON_BTN} ${BTN_SILVER}`}>
+            <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
           </button>
         </div>
 
-        <form onSubmit={handleSave} className="p-5 space-y-4 overflow-y-auto bg-white dark:bg-[#0F1722] text-[#1A2430] dark:text-[#E6EEF6]">
+        <form onSubmit={handleSave} className="p-4 sm:p-5 space-y-4 overflow-y-auto mhc-safe-bottom bg-white dark:bg-[#0F1722] text-[#1A2430] dark:text-[#E6EEF6]">
           <div>
             <label className="block text-xs font-bold text-[#355A82] dark:text-[#93ADC7] mb-2">Watch status</label>
             <div className="flex flex-wrap gap-1.5">
@@ -170,7 +170,7 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch, onWa
                     setWatchStatus(status);
                     if (status === 'completed' && entry.totalEpisodes > 0) setCurrentEpisode(entry.totalEpisodes);
                   }}
-                  className={`px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+                  className={`px-3 py-1.5 ${TAP_BTN} text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                     watchStatus === status ? BTN_GOLD : BTN_SILVER
                   }`}
                 >
@@ -189,7 +189,7 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch, onWa
                 <button
                   type="button"
                   onClick={() => setCurrentEpisode((c) => Math.max(0, c - 1))}
-                  className={`px-2.5 py-1.5 text-xs font-bold ${BTN_SILVER}`}
+                  className={`px-3 py-1.5 ${TAP_ICON_BTN} text-xs font-bold ${BTN_SILVER}`}
                 >
                   -
                 </button>
@@ -200,14 +200,14 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch, onWa
                   max={entry.totalEpisodes > 0 ? entry.totalEpisodes : 5000}
                   value={currentEpisode}
                   onChange={(e) => setCurrentEpisode(Math.max(0, Number(e.target.value) || 0))}
-                  className={`w-full px-2 py-1.5 text-xs font-bold tabular-nums text-center ${INPUT_CLS}`}
+                  className={`w-full px-2 py-1.5 ${TAP_BTN} text-xs font-bold tabular-nums text-center ${INPUT_CLS}`}
                 />
                 <button
                   type="button"
                   onClick={() =>
                     setCurrentEpisode((c) => (entry.totalEpisodes > 0 ? Math.min(entry.totalEpisodes, c + 1) : c + 1))
                   }
-                  className={`px-2.5 py-1.5 text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] ${BTN_SILVER}`}
+                  className={`px-3 py-1.5 ${TAP_ICON_BTN} text-xs font-bold text-[#004C99] dark:text-[#7CC4FA] ${BTN_SILVER}`}
                 >
                   +
                 </button>
@@ -222,7 +222,7 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch, onWa
                 id="edit-rating"
                 value={rating}
                 onChange={(e) => setRating(Number(e.target.value))}
-                className={`w-full px-2.5 py-1.5 text-xs font-bold tabular-nums ${INPUT_CLS}`}
+                className={`w-full px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold tabular-nums ${INPUT_CLS}`}
               >
                 <option value={0}>Unrated</option>
                 {[10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map((n) => (
@@ -239,7 +239,7 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch, onWa
                     key={lang}
                     type="button"
                     onClick={() => setPreferredLang(lang)}
-                    className={`py-1 text-xs font-bold transition-colors ${
+                    className={`py-1.5 sm:py-1 min-h-[40px] sm:min-h-0 text-xs font-bold transition-colors ${
                       preferredLang === lang
                         ? 'mhc-seg-active'
                         : 'text-[#355A82] dark:text-[#93ADC7]'
@@ -311,7 +311,7 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch, onWa
                   type="button"
                   onClick={handleAddCustomTag}
                   disabled={!customTagInput.trim()}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold disabled:opacity-40 ${BTN_SILVER}`}
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 sm:py-1 ${TAP_BTN} text-xs font-bold disabled:opacity-40 ${BTN_SILVER}`}
                 >
                   <Plus className="w-3 h-3" />
                   Add
@@ -354,7 +354,7 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch, onWa
                           onClose();
                         }
                       }}
-                      className="flex items-center gap-2 p-1.5 text-left bg-[#F4F8FC] dark:bg-[#131E2C] border border-[#B8C9DA] dark:border-[#2E4866] hover:border-[#4982B8]"
+                      className="flex items-center gap-2 p-2 sm:p-1.5 text-left bg-[#F4F8FC] dark:bg-[#131E2C] border border-[#B8C9DA] dark:border-[#2E4866] hover:border-[#4982B8]"
                     >
                       <AnimePoster
                         src={rel.node.coverImage.large || rel.node.coverImage.extraLarge || ''}
@@ -382,7 +382,7 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch, onWa
                 type="button"
                 onClick={handleRemove}
                 disabled={saving}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#B91C1C] dark:text-rose-400 bg-[#FEF2F2] dark:bg-rose-950/40 border border-[#FCA5A5] dark:border-rose-700/60 rounded-xs hover:brightness-105 whitespace-nowrap shrink-0"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 ${TAP_BTN} text-xs font-bold text-[#B91C1C] dark:text-rose-400 bg-[#FEF2F2] dark:bg-rose-950/40 border border-[#FCA5A5] dark:border-rose-700/60 rounded-xs hover:brightness-105 whitespace-nowrap shrink-0`}
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 Remove
@@ -393,7 +393,7 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch, onWa
                   onWatch(entry, nextToWatch);
                   onClose();
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 ${TAP_BTN} text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
               >
                 <Play className="w-3.5 h-3.5 text-[#D97706] dark:text-amber-400" />
                 Watch Ep {nextToWatch}
@@ -401,13 +401,13 @@ export function EditEntryModal({ entry, onClose, onSave, onDelete, onWatch, onWa
             </div>
 
             <div className="flex items-center gap-2">
-              <button type="button" onClick={onClose} className={`px-3.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}>
+              <button type="button" onClick={onClose} className={`px-3.5 py-1.5 ${TAP_BTN} text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}>
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className={`px-4 py-1.5 text-xs font-bold disabled:opacity-50 whitespace-nowrap shrink-0 ${BTN_GOLD}`}
+                className={`px-4 py-1.5 ${TAP_BTN} text-xs font-bold disabled:opacity-50 whitespace-nowrap shrink-0 ${BTN_GOLD}`}
               >
                 {saving ? 'Saving...' : 'Save Changes'}
               </button>

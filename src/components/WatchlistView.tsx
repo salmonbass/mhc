@@ -8,7 +8,7 @@ import {
   WATCH_STATUS_LABELS,
 } from '../lib/storage';
 import { getCatalogGridClass, useAppearanceSettings } from '../lib/appearance';
-import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS, PANEL_HEADER } from '../lib/ui';
+import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS, PANEL_HEADER, TAP_BTN, TAP_ICON_BTN } from '../lib/ui';
 import type { WatchStatus, WatchlistEntry } from '../types/anime';
 import { AnimePoster } from './AnimePoster';
 import { LibraryStatsGrid, LibraryStatusTabs } from './shared/LibraryShared';
@@ -94,8 +94,8 @@ const WatchlistRow = memo(function WatchlistRow({
       title={condensed ? item.notes || undefined : undefined}
       className={`${
         condensed
-          ? 'px-3 py-1.5 flex flex-wrap md:flex-nowrap items-center justify-between gap-2.5'
-          : 'px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-4'
+          ? 'px-3 py-2 sm:py-1.5 flex flex-wrap md:flex-nowrap items-center justify-between gap-2.5'
+          : 'px-3 sm:px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3 md:gap-4'
       } hover:bg-[#EAF3FC] dark:hover:bg-[#19283B] transition-colors ${rowBg}`}
     >
       <div className={`flex ${condensed ? 'items-center gap-2.5' : 'items-start sm:items-center gap-3.5'} min-w-0 flex-1`}>
@@ -188,7 +188,13 @@ const WatchlistRow = memo(function WatchlistRow({
         )}
       </div>
 
-      <div className={`flex flex-wrap sm:flex-nowrap items-center justify-end ${condensed ? 'gap-2 ml-auto' : 'gap-2.5'} shrink-0`}>
+      <div
+        className={`flex flex-wrap sm:flex-nowrap items-center ${
+          condensed
+            ? 'justify-end gap-2 ml-auto'
+            : 'justify-between sm:justify-end gap-2 sm:gap-2.5 w-full md:w-auto pt-2.5 md:pt-0 border-t md:border-t-0 border-[#E2ECF5] dark:border-[#1E3147]'
+        } shrink-0`}
+      >
         {!condensed && showProgressBars && (
           <div className="w-20 hidden xl:block bg-white dark:bg-[#090E14] border border-[#9FB4C9] dark:border-[#34506E] h-2.5 p-[1px] shrink-0">
             <div
@@ -204,14 +210,14 @@ const WatchlistRow = memo(function WatchlistRow({
             onClick={() => void onStepEpisode(item.anilistId, Math.max(0, item.currentEpisode - 1))}
             disabled={item.currentEpisode <= 0}
             aria-label={`Decrease episode for ${item.title}`}
-            className={`w-6 ${condensed ? 'text-[11px]' : 'py-1 text-xs'} ${stepBtnCls} border-r border-[#B2C3D4] dark:border-[#3A5778] text-[#24374A] dark:text-[#E6EEF6]`}
+            className={`min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 sm:w-6 ${condensed ? 'text-xs sm:text-[11px]' : 'sm:py-1 text-xs'} ${stepBtnCls} border-r border-[#B2C3D4] dark:border-[#3A5778] text-[#24374A] dark:text-[#E6EEF6]`}
           >
             -
           </button>
           <span
             className={`${
-              condensed ? 'w-[88px] text-[11px]' : 'w-[98px] text-xs'
-            } px-1 text-center font-bold tabular-nums text-[#1A2430] dark:text-[#E6EEF6] whitespace-nowrap`}
+              condensed ? 'px-2 sm:px-1 sm:w-[88px] text-[11px]' : 'px-2 sm:px-1 sm:w-[98px] text-xs'
+            } text-center font-bold tabular-nums text-[#1A2430] dark:text-[#E6EEF6] whitespace-nowrap`}
           >
             Ep {item.currentEpisode}
             {item.totalEpisodes > 0 ? (condensed ? `/${item.totalEpisodes}` : ` / ${item.totalEpisodes}`) : ''}
@@ -221,7 +227,7 @@ const WatchlistRow = memo(function WatchlistRow({
             onClick={() => void onStepEpisode(item.anilistId, item.currentEpisode + 1)}
             disabled={item.totalEpisodes > 0 && item.currentEpisode >= item.totalEpisodes}
             aria-label={`Increment episode for ${item.title}`}
-            className={`w-7 ${condensed ? 'text-[11px]' : 'py-1 text-xs'} ${stepBtnCls} border-l border-[#B2C3D4] dark:border-[#3A5778] text-[#004C99] dark:text-[#7CC4FA]`}
+            className={`min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 sm:w-7 ${condensed ? 'text-xs sm:text-[11px]' : 'sm:py-1 text-xs'} ${stepBtnCls} border-l border-[#B2C3D4] dark:border-[#3A5778] text-[#004C99] dark:text-[#7CC4FA]`}
           >
             +1
           </button>
@@ -233,9 +239,9 @@ const WatchlistRow = memo(function WatchlistRow({
             onClick={() => onEdit(item)}
             title={item.rating > 0 ? `Score ${item.rating}/10 — click to edit` : 'Click to set score'}
             aria-label={item.rating > 0 ? `Score ${item.rating} out of 10 for ${item.title}` : `No score set for ${item.title}, click to edit`}
-            className={`${
-              condensed ? 'w-[88px] px-2 py-0.5' : 'w-[102px] px-2.5 py-1'
-            } inline-flex items-baseline justify-between bg-[#F4F8FC] dark:bg-[#090E14] border border-[#9FB4C9] dark:border-[#34506E] hover:border-[#4A89DC] dark:hover:border-[#7CC4FA] transition-colors whitespace-nowrap shrink-0`}
+            className={`${TAP_BTN} ${
+              condensed ? 'px-2.5 sm:px-2 sm:w-[88px] py-1 sm:py-0.5' : 'px-2.5 sm:w-[102px] py-1'
+            } inline-flex items-center sm:items-baseline justify-between gap-2 bg-[#F4F8FC] dark:bg-[#090E14] border border-[#9FB4C9] dark:border-[#34506E] hover:border-[#4A89DC] dark:hover:border-[#7CC4FA] transition-colors whitespace-nowrap shrink-0`}
           >
             <span className={`${condensed ? 'text-[11px]' : 'text-[13px]'} font-bold text-[#4D6C8C] dark:text-[#8FA8C2]`}>Score</span>
             {item.rating > 0 ? (
@@ -254,8 +260,8 @@ const WatchlistRow = memo(function WatchlistRow({
         <button
           type="button"
           onClick={() => onWatch(item, nextEpisode)}
-          className={`${
-            condensed ? 'w-[96px] px-1.5 py-0.5 text-[11px]' : 'w-[106px] px-2 py-1.5 text-xs shadow-xs'
+          className={`${TAP_BTN} ${
+            condensed ? 'px-3 sm:px-1.5 sm:w-[96px] py-1 sm:py-0.5 text-[11px]' : 'flex-1 sm:flex-none sm:w-[106px] px-3 sm:px-2 py-1.5 text-xs shadow-xs'
           } text-center font-bold tabular-nums ${BTN_GOLD} whitespace-nowrap shrink-0`}
         >
           Watch Ep {nextEpisode}
@@ -264,8 +270,8 @@ const WatchlistRow = memo(function WatchlistRow({
           type="button"
           onClick={() => onEdit(item)}
           aria-label={`Edit ${item.title}`}
-          className={`${
-            condensed ? 'w-[58px] px-1.5 py-0.5 text-[11px]' : 'w-[64px] px-2 py-1.5 text-xs'
+          className={`${TAP_BTN} ${
+            condensed ? 'px-3 sm:px-1.5 sm:w-[58px] py-1 sm:py-0.5 text-[11px]' : 'px-3 sm:px-2 sm:w-[64px] py-1.5 text-xs'
           } inline-flex items-center justify-center gap-1 font-bold ${BTN_SILVER} whitespace-nowrap shrink-0`}
         >
           <SlidersHorizontal className="w-3 h-3" />
@@ -590,13 +596,13 @@ export function WatchlistView({
                         setRouletteOpen(false);
                       }
                     }}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold ${rouletteOpen ? BTN_GOLD : BTN_SILVER} whitespace-nowrap`}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 ${TAP_BTN} text-xs font-bold ${rouletteOpen ? BTN_GOLD : BTN_SILVER} whitespace-nowrap`}
                   >
                     <Shuffle className="w-3.5 h-3.5 text-[#1F6B2E] dark:text-emerald-400" />
                     Tonight&apos;s Watch
                   </button>
                 )}
-                <button type="button" onClick={onGoTheater} className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold ${BTN_SILVER} whitespace-nowrap`}>
+                <button type="button" onClick={onGoTheater} className={`inline-flex items-center gap-1.5 px-3 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_SILVER} whitespace-nowrap`}>
                   <Tv className="w-3.5 h-3.5 text-[#2B70B3] dark:text-[#7CC4FA]" />
                   Open Theater
                 </button>
@@ -606,19 +612,19 @@ export function WatchlistView({
                     onClick={() => void onSyncMalNow()}
                     disabled={malSyncing}
                     title="Sync both ways with MyAnimeList"
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold ${BTN_GREEN} disabled:opacity-50 whitespace-nowrap`}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_GREEN} disabled:opacity-50 whitespace-nowrap`}
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${malSyncing ? 'animate-spin' : ''}`} />
                     {malSyncing ? 'Syncing...' : 'Sync MAL'}
                   </button>
                 )}
-                <button type="button" onClick={onOpenMalSync} className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold ${BTN_GOLD} whitespace-nowrap`}>
+                <button type="button" onClick={onOpenMalSync} className={`inline-flex items-center gap-1.5 px-3 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_GOLD} whitespace-nowrap`}>
                   <Link2 className="w-3.5 h-3.5" />
                   {malConnected ? `MAL: @${linkedMalUsername || 'Synced'}` : linkedMalUsername ? `MAL: ${linkedMalUsername}` : 'Link MyAnimeList'}
                 </button>
               </div>
 
-              <form onSubmit={handleQuickAdd} className="flex items-center gap-1.5">
+              <form onSubmit={handleQuickAdd} className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 w-full sm:w-auto">
                 <label htmlFor="watchlist-quick-add" className="text-xs font-bold text-[#355A82] dark:text-[#93ADC7] whitespace-nowrap">
                   Quick Add:
                 </label>
@@ -629,9 +635,9 @@ export function WatchlistView({
                   onChange={(e) => setQuickInput(e.target.value)}
                   placeholder="AniList or MAL URL..."
                   aria-label="Add by AniList ID, AniList URL, or MyAnimeList URL"
-                  className={`w-40 sm:w-48 px-2.5 py-1 text-xs ${INPUT_CLS}`}
+                  className={`flex-1 sm:flex-none w-36 sm:w-48 px-2.5 py-1 ${TAP_BTN} text-xs ${INPUT_CLS}`}
                 />
-                <button type="submit" disabled={quickAdding || !quickInput.trim()} className={`inline-flex items-center gap-1 px-3 py-1 text-xs font-bold ${BTN_GREEN} disabled:opacity-45 whitespace-nowrap shrink-0`}>
+                <button type="submit" disabled={quickAdding || !quickInput.trim()} className={`inline-flex items-center gap-1 px-3 py-1 ${TAP_BTN} text-xs font-bold ${BTN_GREEN} disabled:opacity-45 whitespace-nowrap shrink-0`}>
                   <Plus className="w-3.5 h-3.5" />
                   {quickAdding ? 'Adding...' : 'Add ID'}
                 </button>
@@ -643,7 +649,7 @@ export function WatchlistView({
                 <label htmlFor="watchlist-sort" className="font-bold text-[#355A82] dark:text-[#93ADC7]">
                   Sort by:
                 </label>
-                <select id="watchlist-sort" value={sortBy} onChange={(e) => setSortBy(e.target.value as SortOption)} className={`${INPUT_CLS} px-2.5 py-1 text-xs`}>
+                <select id="watchlist-sort" value={sortBy} onChange={(e) => setSortBy(e.target.value as SortOption)} className={`${INPUT_CLS} ${TAP_BTN} px-2.5 py-1 text-xs`}>
                   <option value="updated">Recently updated</option>
                   <option value="title">Title A–Z</option>
                   <option value="rating">Highest rated</option>
@@ -666,7 +672,7 @@ export function WatchlistView({
                           type="button"
                           onClick={() => handleSelectLayout(opt.id)}
                           aria-pressed={active}
-                          className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-bold whitespace-nowrap transition-colors ${
+                          className={`inline-flex items-center gap-1 px-2.5 sm:px-2 py-1 ${TAP_BTN} text-xs font-bold whitespace-nowrap transition-colors ${
                             idx > 0 ? 'border-l border-[#8CA2B8] dark:border-[#3E5571]' : ''
                           } ${
                             active
@@ -737,7 +743,7 @@ export function WatchlistView({
                   type="button"
                   onClick={() => setRouletteOpen(false)}
                   aria-label="Close Tonight's Watch picker"
-                  className="text-[#DCE7F2] hover:text-white p-0.5"
+                  className={`text-[#DCE7F2] hover:text-white p-1 ${TAP_ICON_BTN}`}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -749,7 +755,7 @@ export function WatchlistView({
                     value={roulettePoolMode}
                     onChange={(e) => setRoulettePoolMode(e.target.value as 'plan_to_watch' | 'ptw_hold' | 'active')}
                     aria-label="Watchlist status pool"
-                    className={`${INPUT_CLS} px-2.5 py-1 text-xs font-bold`}
+                    className={`${INPUT_CLS} ${TAP_BTN} px-2.5 py-1 text-xs font-bold`}
                   >
                     <option value="plan_to_watch">Plan to Watch ({countsByStatus.plan_to_watch})</option>
                     <option value="ptw_hold">
@@ -765,7 +771,7 @@ export function WatchlistView({
                       value={rouletteShelf}
                       onChange={(e) => setRouletteShelf(e.target.value)}
                       aria-label="Filter pick by collection shelf"
-                      className={`${INPUT_CLS} px-2.5 py-1 text-xs`}
+                      className={`${INPUT_CLS} ${TAP_BTN} px-2.5 py-1 text-xs`}
                     >
                       <option value="">Any Shelf</option>
                       {collectionShelves.map(([shelf, count]) => (
@@ -781,7 +787,7 @@ export function WatchlistView({
                       value={rouletteGenre}
                       onChange={(e) => setRouletteGenre(e.target.value)}
                       aria-label="Filter pick by genre"
-                      className={`${INPUT_CLS} px-2.5 py-1 text-xs`}
+                      className={`${INPUT_CLS} ${TAP_BTN} px-2.5 py-1 text-xs`}
                     >
                       <option value="">Any Genre</option>
                       {topGenres.map((g) => (
@@ -796,7 +802,7 @@ export function WatchlistView({
                     value={rouletteLength}
                     onChange={(e) => setRouletteLength(e.target.value as 'any' | 'short' | 'standard')}
                     aria-label="Filter pick by episode length"
-                    className={`${INPUT_CLS} px-2.5 py-1 text-xs`}
+                    className={`${INPUT_CLS} ${TAP_BTN} px-2.5 py-1 text-xs`}
                   >
                     <option value="any">Any Length</option>
                     <option value="short">Short (1–13 eps)</option>
@@ -848,7 +854,7 @@ export function WatchlistView({
                       <button
                         type="button"
                         onClick={() => onWatch(pickedEntry, getNextEpisodeForEntry(pickedEntry))}
-                        className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold tabular-nums ${BTN_GOLD}`}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 ${TAP_BTN} text-xs font-bold tabular-nums ${BTN_GOLD}`}
                       >
                         <Play className="w-3.5 h-3.5 fill-current" />
                         Watch Ep {getNextEpisodeForEntry(pickedEntry)}
@@ -857,7 +863,7 @@ export function WatchlistView({
                         type="button"
                         onClick={() => spinRoulette(rouletteCandidates, pickedEntry.anilistId)}
                         disabled={rouletteCandidates.length <= 1}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold disabled:opacity-45 ${BTN_GREEN}`}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 ${TAP_BTN} text-xs font-bold disabled:opacity-45 ${BTN_GREEN}`}
                       >
                         <Shuffle className="w-3.5 h-3.5" />
                         Pick Another
@@ -877,7 +883,7 @@ export function WatchlistView({
                         setRouletteGenre('');
                         setRouletteLength('any');
                       }}
-                      className={`px-3 py-1 text-xs font-bold ${BTN_SILVER}`}
+                      className={`px-3 py-1 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}
                     >
                       Reset Filters
                     </button>
@@ -892,14 +898,14 @@ export function WatchlistView({
             <div>
               <LibraryStatusTabs tabs={FILTER_TABS} counts={countsByStatus} activeTab={filter} onSelect={setFilter} />
               {collectionShelves.length > 0 && (
-                <div className="lg:hidden flex flex-wrap items-center gap-1.5 px-3 py-1.5 border border-b-0 border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C]">
-                  <span className="text-[11px] font-bold text-[#355A82] dark:text-[#93ADC7] mr-0.5">Shelves:</span>
+                <div className="lg:hidden flex items-center gap-1.5 px-3 py-2 border border-b-0 border-[#9AB0C6] dark:border-[#2E4866] bg-[#F7FAFC] dark:bg-[#131E2C] overflow-x-auto no-scrollbar">
+                  <span className="text-[11px] font-bold text-[#355A82] dark:text-[#93ADC7] mr-0.5 shrink-0">Shelves:</span>
                   {collectionShelves.map(([shelf, count]) => (
                     <button
                       key={shelf}
                       type="button"
                       onClick={() => handleSelectCollection(shelf)}
-                      className={`px-2 py-0.5 text-[11px] font-bold border rounded-xs ${
+                      className={`px-2.5 py-1 min-h-[38px] sm:min-h-0 text-[11px] font-bold border rounded-xs whitespace-nowrap shrink-0 ${
                         collectionFilter === shelf
                           ? 'mhc-seg-active'
                           : 'bg-white dark:bg-[#0F1722] text-[#004C99] dark:text-[#7CC4FA] border-[#9FB4C9] dark:border-[#2E4866]'
@@ -935,11 +941,11 @@ export function WatchlistView({
                   Search the AniList catalog in Discover, link your MyAnimeList account, or enter an AniList ID above to track episodes and stream on AniEmbed.
                 </p>
                 <div className="pt-1 flex flex-wrap items-center justify-center gap-3">
-                  <button type="button" onClick={onOpenMalSync} className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold ${BTN_GOLD}`}>
+                  <button type="button" onClick={onOpenMalSync} className={`inline-flex items-center gap-1.5 px-4 py-2 ${TAP_BTN} text-xs font-bold ${BTN_GOLD}`}>
                     <Link2 className="w-4 h-4" />
                     Link MyAnimeList
                   </button>
-                  <button type="button" onClick={onGoDiscover} className={`px-4 py-2 text-xs font-bold ${BTN_SILVER}`}>
+                  <button type="button" onClick={onGoDiscover} className={`px-4 py-2 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}>
                     Browse Anime Catalog
                   </button>
                 </div>
@@ -951,7 +957,7 @@ export function WatchlistView({
                 <p className="text-sm font-bold text-[#1E4770] dark:text-[#E6EEF6]">No matches in this view</p>
                 <p className="text-xs text-[#4C5F73] dark:text-[#93ADC7]">Clear your active filters or switch to All to view your {entries.length} tracked series.</p>
                 {hasActiveSidebarFilters && (
-                  <button type="button" onClick={resetAllFilters} className={`px-3.5 py-1.5 text-xs font-bold ${BTN_SILVER}`}>
+                  <button type="button" onClick={resetAllFilters} className={`px-3.5 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}>
                     Show All {entries.length} Titles
                   </button>
                 )}
@@ -988,7 +994,7 @@ export function WatchlistView({
                             className="group relative aspect-[3/4] w-full overflow-hidden border-b border-[#D7E1EC] dark:border-[#213347] text-left"
                           >
                             <AnimePoster src={item.coverImage} alt={item.title} className="w-full h-full transition-transform duration-200 group-hover:scale-[1.03]" />
-                            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2">
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity flex items-end p-2">
                               <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#FFE27D] tabular-nums">
                                 <Play className="w-3 h-3 fill-current" />
                                 Watch Ep {nextEpisode}
@@ -1016,7 +1022,7 @@ export function WatchlistView({
                                   type="button"
                                   onClick={() => onEdit(item)}
                                   aria-label={`Edit ${item.title}`}
-                                  className="px-1.5 py-0.5 text-[10px] font-bold bg-white dark:bg-[#0F1722] border border-[#9FB4C9] dark:border-[#34506E] text-[#1E4770] dark:text-[#C7DAEE] hover:border-[#4982B8]"
+                                  className={`px-2.5 py-1 sm:px-1.5 sm:py-0.5 ${TAP_BTN} text-[11px] sm:text-[10px] font-bold bg-white dark:bg-[#0F1722] border border-[#9FB4C9] dark:border-[#34506E] text-[#1E4770] dark:text-[#C7DAEE] hover:border-[#4982B8]`}
                                 >
                                   Edit
                                 </button>

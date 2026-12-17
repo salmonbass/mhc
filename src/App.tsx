@@ -73,7 +73,7 @@ import {
 } from './lib/appearance';
 import { useResolvedBackgroundSrc } from './lib/customMediaStorage';
 import type { SettingsModalTab } from './components/SettingsModal';
-import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS } from './lib/ui';
+import { BTN_GOLD, BTN_GREEN, BTN_SILVER, INPUT_CLS, TAP_BTN, TAP_ICON_BTN } from './lib/ui';
 import type { AniListMedia, NavTab, TheaterSession, WatchStatus, WatchlistEntry } from './types/anime';
 import type {
   AniListMangaMedia,
@@ -984,7 +984,7 @@ export default function App() {
   const isActiveMangaReader = mediaMode === 'manga' && mangaTab === 'reader' && Boolean(mangaSession);
 
   return (
-    <div className="relative min-h-screen text-[#1A2430] dark:text-[#E6EEF6] pb-10">
+    <div className="relative min-h-screen text-[#1A2430] dark:text-[#E6EEF6] pb-10 mhc-safe-bottom">
       {appearance.bgThemePreset !== 'default' && (
         <div aria-hidden="true" className="mhc-bg-layer">
           <div className="mhc-bg-overlay" />
@@ -1001,7 +1001,7 @@ export default function App() {
             appearance.stickyHeader ? 'sticky top-0 z-30 shadow-md' : ''
           }`}
         >
-          <div className="px-4 sm:px-5 pt-3 pb-2.5 flex flex-col md:flex-row md:items-center gap-3">
+          <div className="px-3 sm:px-5 pt-2.5 sm:pt-3 pb-2.5 flex flex-col md:flex-row md:items-center gap-2.5 md:gap-3">
             <button
               type="button"
               onClick={() => {
@@ -1013,7 +1013,7 @@ export default function App() {
                   if (activeTab !== 'watchlist') setActiveTab('watchlist');
                 }
               }}
-              className="flex items-center gap-2 shrink-0 text-left group"
+              className={`flex items-center gap-2 shrink-0 text-left group ${TAP_BTN}`}
             >
               <MhcLogo />
               <span className="text-[14px] sm:text-[15px] font-extrabold tracking-tight text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.38)] group-hover:brightness-110 leading-tight whitespace-nowrap">
@@ -1045,7 +1045,7 @@ export default function App() {
                   }}
                   placeholder={mediaMode === 'manga' ? 'Filter your manga library...' : 'Filter your anime list...'}
                   aria-label={mediaMode === 'manga' ? 'Filter your manga library' : 'Filter your anime list'}
-                  className={`flex-1 min-w-0 px-2.5 py-1 text-xs ${INPUT_CLS}`}
+                  className={`flex-1 min-w-0 px-2.5 py-1.5 sm:py-1 ${TAP_BTN} text-xs ${INPUT_CLS}`}
                 />
                 <button
                   type="button"
@@ -1058,14 +1058,14 @@ export default function App() {
                       else navigateToTab('discover');
                     }
                   }}
-                  className={`px-3 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_GREEN}`}
+                  className={`px-3 py-1.5 sm:py-1 ${TAP_BTN} text-xs font-bold whitespace-nowrap shrink-0 ${BTN_GREEN}`}
                 >
                   {(mediaMode === 'manga' ? mangaSearch : watchlistSearch) ? 'Clear' : 'Browse All'}
                 </button>
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 shrink-0">
+            <div className="flex items-center justify-end gap-2 shrink-0 flex-wrap">
               <PWAInstallButton />
 
               <button
@@ -1077,7 +1077,7 @@ export default function App() {
                 }}
                 aria-label="Open layout, appearance, and player settings"
                 title="Customize layout, appearance & settings"
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold shadow-xs whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 ${TAP_ICON_BTN} text-xs font-bold shadow-xs whitespace-nowrap shrink-0 ${BTN_SILVER}`}
               >
                 <Settings className="w-3.5 h-3.5 text-[#1E4770] dark:text-[#7CC4FA]" />
                 <span className="hidden sm:inline">Settings</span>
@@ -1087,7 +1087,7 @@ export default function App() {
                 type="button"
                 onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
                 aria-label={theme === 'light' ? 'Switch to Dark Y2K theme' : 'Switch to Light Y2K theme'}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold shadow-xs whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold shadow-xs whitespace-nowrap shrink-0 ${BTN_SILVER}`}
               >
                 {theme === 'light' ? <Moon className="w-3.5 h-3.5 text-[#1E4770]" /> : <Sun className="w-3.5 h-3.5 text-[#FBBF24]" />}
                 {theme === 'light' ? 'Dark Mode' : 'Light Mode'}
@@ -1103,14 +1103,14 @@ export default function App() {
                       onClick={() => setAccountMenuOpen((o) => !o)}
                       aria-expanded={accountMenuOpen}
                       aria-haspopup="menu"
-                      className={`px-3 py-1.5 text-xs font-bold shadow-xs whitespace-nowrap max-w-[160px] truncate ${BTN_GOLD}`}
+                      className={`px-3 py-1.5 ${TAP_BTN} text-xs font-bold shadow-xs whitespace-nowrap max-w-[160px] truncate ${BTN_GOLD}`}
                     >
                       {user.displayName || user.email || 'Account'}
                     </button>
                     {accountMenuOpen && (
                       <div
                         role="menu"
-                        className="absolute right-0 mt-1.5 w-56 bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-xs p-2 shadow-xl z-40 space-y-1 text-[#1A2430] dark:text-[#E6EEF6]"
+                        className="absolute right-0 mt-1.5 w-60 bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-xs p-2 shadow-xl z-40 space-y-1 text-[#1A2430] dark:text-[#E6EEF6]"
                       >
                         <div className="px-2.5 py-1.5 border-b border-[#D7E1EC] dark:border-[#213347]">
                           <p className="text-xs font-bold truncate">{user.displayName || 'Signed in'}</p>
@@ -1121,7 +1121,7 @@ export default function App() {
                           onClick={() =>
                             void updatePreferences({ preferredLang: preferences.preferredLang === 'sub' ? 'dub' : 'sub' })
                           }
-                          className="w-full text-left px-2.5 py-1.5 text-xs hover:bg-[#EDF4FB] dark:hover:bg-[#19283B]"
+                          className={`w-full text-left px-2.5 py-2 sm:py-1.5 ${TAP_BTN} text-xs hover:bg-[#EDF4FB] dark:hover:bg-[#19283B]`}
                         >
                           Default track: <strong>{preferences.preferredLang.toUpperCase()}</strong>
                         </button>
@@ -1131,7 +1131,7 @@ export default function App() {
                             setAccountMenuOpen(false);
                             setMalModalOpen(true);
                           }}
-                          className="w-full text-left px-2.5 py-1.5 text-xs text-[#004C99] dark:text-[#7CC4FA] font-bold hover:bg-[#EDF4FB] dark:hover:bg-[#19283B]"
+                          className={`w-full text-left px-2.5 py-2 sm:py-1.5 ${TAP_BTN} text-xs text-[#004C99] dark:text-[#7CC4FA] font-bold hover:bg-[#EDF4FB] dark:hover:bg-[#19283B]`}
                         >
                           {mal.malStatus.connected
                             ? `MAL Sync: @${mal.malStatus.username || preferences.malUsername}`
@@ -1146,7 +1146,7 @@ export default function App() {
                             void signOutUser();
                           }}
                           disabled={authBusy}
-                          className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-bold text-[#B91C1C] dark:text-rose-400 hover:bg-[#FEF2F2] dark:hover:bg-rose-950/40"
+                          className={`w-full flex items-center gap-2 px-2.5 py-2 sm:py-1.5 ${TAP_BTN} text-xs font-bold text-[#B91C1C] dark:text-rose-400 hover:bg-[#FEF2F2] dark:hover:bg-rose-950/40`}
                         >
                           <LogOut className="w-3.5 h-3.5" />
                           Sign out
@@ -1159,7 +1159,7 @@ export default function App() {
                     type="button"
                     onClick={() => void signInWithGoogle()}
                     disabled={authBusy}
-                    className={`px-3.5 py-1.5 text-xs font-bold disabled:opacity-50 whitespace-nowrap ${BTN_GOLD}`}
+                    className={`px-3.5 py-1.5 ${TAP_BTN} text-xs font-bold disabled:opacity-50 whitespace-nowrap ${BTN_GOLD}`}
                   >
                     {authBusy ? 'Connecting...' : 'Sign in to Sync'}
                   </button>
@@ -1168,12 +1168,12 @@ export default function App() {
             </div>
           </div>
 
-          <div className="px-4 sm:px-5 flex flex-wrap items-end justify-between gap-3 pt-1">
-            <div className="flex flex-wrap items-end gap-3">
+          <div className="px-3 sm:px-5 flex flex-wrap items-end justify-between gap-2 sm:gap-3 pt-1">
+            <div className="flex flex-wrap sm:flex-nowrap items-end gap-2 sm:gap-3 w-full sm:w-auto min-w-0">
               <div
                 role="group"
                 aria-label="Switch media mode"
-                className="mb-1 flex items-center p-0.5 rounded-xs bg-[#1E4770]/50 dark:bg-[#0B1624] border border-[#3B6D9E] dark:border-[#2E4F75]"
+                className="mb-1 flex items-center p-0.5 rounded-xs bg-[#1E4770]/50 dark:bg-[#0B1624] border border-[#3B6D9E] dark:border-[#2E4F75] shrink-0"
               >
                 {(
                   [
@@ -1190,7 +1190,7 @@ export default function App() {
                         setMediaMode(mode);
                       }
                     }}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-xs transition-colors whitespace-nowrap shrink-0 ${
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 sm:py-1 min-h-[38px] sm:min-h-0 text-[11px] font-bold rounded-xs transition-colors whitespace-nowrap shrink-0 ${
                       mediaMode === mode
                         ? 'mhc-btn-primary shadow-xs'
                         : 'text-[#DCE7F2] hover:text-white'
@@ -1202,7 +1202,10 @@ export default function App() {
                 ))}
               </div>
 
-              <nav aria-label="Primary navigation" className="flex items-end gap-1.5 text-xs font-bold">
+              <nav
+                aria-label="Primary navigation"
+                className="flex items-end gap-1 sm:gap-1.5 text-xs font-bold overflow-x-auto no-scrollbar flex-1 min-w-0"
+              >
                 {(mediaMode === 'manga' ? MANGA_NAV_ITEMS : NAV_ITEMS).map((item) => {
                   const active = mediaMode === 'manga' ? mangaTab === item.id : activeTab === item.id;
                   return (
@@ -1214,7 +1217,7 @@ export default function App() {
                           ? navigateToMangaTab(item.id as MangaNavTab)
                           : navigateToTab(item.id as NavTab)
                       }
-                      className={`px-3.5 py-1.5 rounded-t-md transition-colors whitespace-nowrap shrink-0 ${
+                      className={`px-3.5 py-2 sm:py-1.5 ${TAP_BTN} inline-flex items-center rounded-t-md transition-colors whitespace-nowrap shrink-0 ${
                         active
                           ? 'bg-white dark:bg-[#0F1722] text-[#1E4770] dark:text-[#7CC4FA] border-t border-x border-[#497FB3] dark:border-[#345982] shadow-xs'
                           : 'text-white hover:underline'
@@ -1256,7 +1259,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className={`flex-1 ${isActiveMangaReader ? 'p-2.5 sm:p-3.5' : 'p-4 sm:p-5'}`}>
+        <main className={`flex-1 ${isActiveMangaReader ? 'p-2.5 sm:p-3.5' : 'p-3 sm:p-5'}`}>
           {[
             toastError
               ? {
@@ -1565,7 +1568,7 @@ export default function App() {
                 type="button"
                 onClick={handleExportJson}
                 disabled={(mediaMode === 'manga' ? mangaEntries.length : entries.length) === 0}
-                className="inline-flex items-center gap-1.5 text-[#004C99] dark:text-[#7CC4FA] font-bold hover:underline disabled:opacity-40 whitespace-nowrap"
+                className={`inline-flex items-center gap-1.5 ${TAP_BTN} text-[#004C99] dark:text-[#7CC4FA] font-bold hover:underline disabled:opacity-40 whitespace-nowrap`}
               >
                 <Download className="w-3.5 h-3.5" />
                 Export JSON
@@ -1573,7 +1576,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 text-[#004C99] dark:text-[#7CC4FA] font-bold hover:underline whitespace-nowrap"
+                className={`inline-flex items-center gap-1.5 ${TAP_BTN} text-[#004C99] dark:text-[#7CC4FA] font-bold hover:underline whitespace-nowrap`}
               >
                 <Upload className="w-3.5 h-3.5" />
                 Import JSON

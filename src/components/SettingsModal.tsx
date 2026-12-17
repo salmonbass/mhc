@@ -61,7 +61,7 @@ import {
   type MangaReaderPrefs,
   saveMangaReaderPrefs,
 } from '../lib/mangaStorage';
-import { BTN_GOLD, BTN_SILVER, INPUT_CLS, MODAL_HEADER, SEG_GROUP, segBtn } from '../lib/ui';
+import { BTN_GOLD, BTN_SILVER, INPUT_CLS, MODAL_HEADER, MODAL_WRAP, SEG_GROUP, TAP_BTN, TAP_ICON_BTN, segBtn } from '../lib/ui';
 import type { UserPreferences, VideoQuality } from '../types/anime';
 
 export type SettingsModalTab = 'appearance' | 'background' | 'layout' | 'player' | 'reader' | 'startup';
@@ -204,7 +204,7 @@ function SettingToggleRow({
       onClick={onToggle}
       role="switch"
       aria-checked={checked}
-      className="w-full flex items-center justify-between gap-3 px-3 py-2 text-left bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#C6D7E8] dark:border-[#2E4866] hover:border-[#4982B8] dark:hover:border-[#5D9AD4] rounded-xs transition-colors"
+      className="w-full flex items-center justify-between gap-3 px-3 py-2.5 sm:py-2 min-h-[44px] text-left bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#C6D7E8] dark:border-[#2E4866] hover:border-[#4982B8] dark:hover:border-[#5D9AD4] rounded-xs transition-colors"
     >
       <div className="min-w-0">
         <p className="text-xs font-bold text-[#1A2430] dark:text-[#E6EEF6]">{label}</p>
@@ -513,7 +513,7 @@ export function SettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/30 flex items-center justify-center p-3 sm:p-5"
+      className={MODAL_WRAP}
       onClick={onClose}
     >
       <div
@@ -521,7 +521,7 @@ export function SettingsModal({
         aria-modal="true"
         aria-labelledby="mhc-settings-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-3xl max-h-[90dvh] flex flex-col bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-xs shadow-2xl overflow-hidden text-[#1A2430] dark:text-[#E6EEF6]"
+        className="w-full max-w-3xl max-h-[92dvh] sm:max-h-[90dvh] flex flex-col bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-t-lg sm:rounded-xs shadow-2xl overflow-hidden text-[#1A2430] dark:text-[#E6EEF6]"
       >
         <div className={`${MODAL_HEADER} px-4 py-2.5 flex items-center justify-between gap-3 shrink-0`}>
           <div className="flex items-center gap-2 min-w-0">
@@ -534,7 +534,7 @@ export function SettingsModal({
             type="button"
             onClick={onClose}
             aria-label="Close settings"
-            className="text-white/90 hover:text-white p-1 rounded-xs hover:bg-white/15"
+            className={`text-white/90 hover:text-white p-1.5 rounded-xs hover:bg-white/15 ${TAP_ICON_BTN}`}
           >
             <X className="w-4 h-4" />
           </button>
@@ -544,7 +544,7 @@ export function SettingsModal({
           {/* Category Tabs */}
           <nav
             aria-label="Settings sections"
-            className="md:w-48 shrink-0 bg-[#F4F8FC] dark:bg-[#131E2C] border-b md:border-b-0 md:border-r border-[#C5D5E5] dark:border-[#2E4866] p-2 flex md:flex-col gap-1 overflow-x-auto"
+            className="md:w-48 shrink-0 bg-[#F4F8FC] dark:bg-[#131E2C] border-b md:border-b-0 md:border-r border-[#C5D5E5] dark:border-[#2E4866] p-2 flex md:flex-col gap-1 overflow-x-auto no-scrollbar"
           >
             {SETTINGS_TABS.map(({ id, label, Icon }) => {
               const active = tab === id;
@@ -553,7 +553,7 @@ export function SettingsModal({
                   key={id}
                   type="button"
                   onClick={() => setTab(id)}
-                  className={`inline-flex items-center gap-2 px-3 py-2 text-xs font-bold rounded-xs whitespace-nowrap transition-colors text-left ${
+                  className={`inline-flex items-center gap-2 px-3 py-2 min-h-[44px] md:min-h-0 text-xs font-bold rounded-xs whitespace-nowrap transition-colors text-left shrink-0 ${
                     active
                       ? 'mhc-btn-primary shadow-xs'
                       : 'text-[#355A82] dark:text-[#93ADC7] hover:bg-[#E6F0FA] dark:hover:bg-[#19283B] border border-transparent'
@@ -567,7 +567,7 @@ export function SettingsModal({
           </nav>
 
           {/* Settings Body */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-4">
             {tab === 'appearance' && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between gap-3 px-3 py-2.5 bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#C6D7E8] dark:border-[#2E4866] rounded-xs">
@@ -580,7 +580,7 @@ export function SettingsModal({
                   <button
                     type="button"
                     onClick={onToggleTheme}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 ${TAP_BTN} text-xs font-bold whitespace-nowrap shrink-0 ${BTN_SILVER}`}
                   >
                     {theme === 'light' ? (
                       <>
@@ -606,7 +606,7 @@ export function SettingsModal({
                   <button
                     type="button"
                     onClick={() => setTab('background')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${BTN_GOLD}`}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 ${TAP_BTN} text-xs font-bold whitespace-nowrap shrink-0 ${BTN_GOLD}`}
                   >
                     <ImageIcon className="w-3.5 h-3.5" />
                     Customize Background
@@ -1566,7 +1566,7 @@ export function SettingsModal({
                       value={settings.defaultListSort}
                       onChange={(e) => patchSetting('defaultListSort', e.target.value as LibraryListSort)}
                       aria-label="Default library sort order"
-                      className={`px-2.5 py-1 text-xs font-bold ${INPUT_CLS}`}
+                      className={`px-2.5 py-1.5 sm:py-1 ${TAP_BTN} text-xs font-bold ${INPUT_CLS}`}
                     >
                       <option value="updated">Recently updated</option>
                       <option value="title">Title A–Z</option>
@@ -1585,7 +1585,7 @@ export function SettingsModal({
                         onClose();
                         onOpenMalSync();
                       }}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold ${BTN_GOLD}`}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_GOLD}`}
                     >
                       <Link2 className="w-3.5 h-3.5" />
                       {malLabel}
@@ -1594,7 +1594,7 @@ export function SettingsModal({
                       type="button"
                       onClick={onExportJson}
                       disabled={!canExport}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold disabled:opacity-40 ${BTN_SILVER}`}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 ${TAP_BTN} text-xs font-bold disabled:opacity-40 ${BTN_SILVER}`}
                     >
                       <Download className="w-3.5 h-3.5" />
                       Export JSON
@@ -1602,7 +1602,7 @@ export function SettingsModal({
                     <button
                       type="button"
                       onClick={onTriggerImportJson}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold ${BTN_SILVER}`}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}
                     >
                       <Upload className="w-3.5 h-3.5" />
                       Import JSON
@@ -1629,14 +1629,14 @@ export function SettingsModal({
                           setImageUrlInput('');
                           setConfirmReset(false);
                         }}
-                        className="px-3 py-1.5 text-xs font-bold bg-[#FEF2F2] dark:bg-rose-950/50 border border-[#DC2626] text-[#991B1B] dark:text-rose-300 rounded-xs"
+                        className={`px-3 py-1.5 ${TAP_BTN} text-xs font-bold bg-[#FEF2F2] dark:bg-rose-950/50 border border-[#DC2626] text-[#991B1B] dark:text-rose-300 rounded-xs`}
                       >
                         Confirm Reset
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmReset(false)}
-                        className={`px-2.5 py-1.5 text-xs font-bold ${BTN_SILVER}`}
+                        className={`px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}
                       >
                         Cancel
                       </button>
@@ -1645,7 +1645,7 @@ export function SettingsModal({
                     <button
                       type="button"
                       onClick={() => setConfirmReset(true)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold ${BTN_SILVER}`}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       Reset Defaults
@@ -1657,11 +1657,11 @@ export function SettingsModal({
           </div>
         </div>
 
-        <div className="bg-[#F4F8FC] dark:bg-[#131E2C] border-t border-[#C5D5E5] dark:border-[#2E4866] px-4 py-2.5 flex items-center justify-between gap-3 shrink-0">
+        <div className="bg-[#F4F8FC] dark:bg-[#131E2C] border-t border-[#C5D5E5] dark:border-[#2E4866] px-4 py-2.5 mhc-safe-bottom flex items-center justify-between gap-3 shrink-0">
           <p className="text-[11px] text-[#5D738A] dark:text-[#93ADC7]">
             Changes apply immediately and save automatically.
           </p>
-          <button type="button" onClick={onClose} className={`px-4 py-1.5 text-xs font-bold ${BTN_GOLD}`}>
+          <button type="button" onClick={onClose} className={`px-4 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_GOLD}`}>
             Done
           </button>
         </div>

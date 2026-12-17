@@ -3,7 +3,7 @@ import { BookOpen, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { resolveMangaChapterCount } from '../lib/mangaApi';
 import { clampChapterNum, clearReadChaptersLocal, MANGA_STATUS_LABELS } from '../lib/mangaStorage';
 import { clampInt, sanitizeCollections } from '../lib/storage';
-import { BTN_GOLD, BTN_SILVER, INPUT_CLS, MODAL_HEADER } from '../lib/ui';
+import { BTN_GOLD, BTN_SILVER, INPUT_CLS, MODAL_HEADER, MODAL_WRAP, TAP_BTN, TAP_ICON_BTN } from '../lib/ui';
 import type { MangaEntry, MangaReadStatus } from '../types/manga';
 import { AnimePoster } from './AnimePoster';
 
@@ -144,9 +144,9 @@ export function EditMangaModal({ entry, onClose, onSave, onDelete, onRead }: Edi
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4" onClick={onClose}>
+    <div className={MODAL_WRAP} onClick={onClose}>
       <div
-        className="w-full max-w-lg max-h-[90vh] flex flex-col bg-white dark:bg-[#0F1722] border border-[#4982B8] dark:border-[#345982] shadow-2xl overflow-hidden"
+        className="w-full max-w-lg max-h-[92dvh] sm:max-h-[90vh] flex flex-col bg-white dark:bg-[#0F1722] border border-[#4982B8] dark:border-[#345982] rounded-t-lg sm:rounded-xs shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -154,12 +154,12 @@ export function EditMangaModal({ entry, onClose, onSave, onDelete, onRead }: Edi
       >
         <div className={`${MODAL_HEADER} px-4 py-2.5 flex items-center justify-between gap-3 shrink-0`}>
           <h2 className="text-sm font-bold truncate">Edit Manga Entry</h2>
-          <button type="button" onClick={onClose} aria-label="Close modal" className="p-1 hover:bg-white/15 rounded-xs">
+          <button type="button" onClick={onClose} aria-label="Close modal" className={`p-1.5 hover:bg-white/15 rounded-xs ${TAP_ICON_BTN}`}>
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSave(e)} className="p-4 space-y-4 overflow-y-auto">
+        <form onSubmit={(e) => void handleSave(e)} className="p-4 space-y-4 overflow-y-auto mhc-safe-bottom">
           <div className="flex items-start gap-3">
             <div className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0">
               <AnimePoster src={entry.coverImage} alt={entry.title} className="w-16 h-22" />
@@ -176,7 +176,7 @@ export function EditMangaModal({ entry, onClose, onSave, onDelete, onRead }: Edi
                   onClose();
                   onRead(entry);
                 }}
-                className={`mt-1 inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold ${BTN_GOLD}`}
+                className={`mt-1 inline-flex items-center gap-1 px-3 py-1.5 sm:px-2.5 sm:py-1 ${TAP_BTN} text-xs font-bold ${BTN_GOLD}`}
               >
                 <BookOpen className="w-3.5 h-3.5" />
                 Open Reader
@@ -192,7 +192,7 @@ export function EditMangaModal({ entry, onClose, onSave, onDelete, onRead }: Edi
                   key={s}
                   type="button"
                   onClick={() => handleStatusChange(s)}
-                  className={`px-2.5 py-1 text-xs font-bold whitespace-nowrap shrink-0 ${
+                  className={`px-3 py-1.5 sm:px-2.5 sm:py-1 ${TAP_BTN} text-xs font-bold whitespace-nowrap shrink-0 ${
                     readStatus === s ? BTN_GOLD : BTN_SILVER
                   }`}
                 >
@@ -214,7 +214,7 @@ export function EditMangaModal({ entry, onClose, onSave, onDelete, onRead }: Edi
                 max={10000}
                 value={currentChapter}
                 onChange={(e) => setCurrentChapter(Number(e.target.value))}
-                className={`w-full px-2.5 py-1.5 text-xs tabular-nums ${INPUT_CLS}`}
+                className={`w-full px-2.5 py-1.5 ${TAP_BTN} text-xs tabular-nums ${INPUT_CLS}`}
               />
             </div>
 
@@ -241,7 +241,7 @@ export function EditMangaModal({ entry, onClose, onSave, onDelete, onRead }: Edi
                 value={totalChapters}
                 onChange={(e) => setTotalChapters(Number(e.target.value))}
                 placeholder="0 = unknown"
-                className={`w-full px-2.5 py-1.5 text-xs tabular-nums ${INPUT_CLS}`}
+                className={`w-full px-2.5 py-1.5 ${TAP_BTN} text-xs tabular-nums ${INPUT_CLS}`}
               />
               {resolvedSourceLabel && (
                 <p className="mt-0.5 text-[10px] text-[#1F6B2E] dark:text-emerald-400 font-bold">
@@ -258,7 +258,7 @@ export function EditMangaModal({ entry, onClose, onSave, onDelete, onRead }: Edi
                 max={10}
                 value={rating}
                 onChange={(e) => setRating(Number(e.target.value))}
-                className={`w-full px-2.5 py-1.5 text-xs tabular-nums ${INPUT_CLS}`}
+                className={`w-full px-2.5 py-1.5 ${TAP_BTN} text-xs tabular-nums ${INPUT_CLS}`}
               />
             </div>
           </div>
@@ -296,7 +296,7 @@ export function EditMangaModal({ entry, onClose, onSave, onDelete, onRead }: Edi
                 placeholder="Add category (e.g. Weekly Jump, Favorites)..."
                 className={`flex-1 px-2.5 py-1 text-xs ${INPUT_CLS}`}
               />
-              <button type="button" onClick={handleAddCollection} className={`px-2.5 py-1 text-xs font-bold ${BTN_SILVER}`}>
+              <button type="button" onClick={handleAddCollection} aria-label="Add category" className={`px-3 py-1.5 sm:py-1 ${TAP_ICON_BTN} text-xs font-bold ${BTN_SILVER}`}>
                 <Plus className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -314,24 +314,24 @@ export function EditMangaModal({ entry, onClose, onSave, onDelete, onRead }: Edi
             />
           </div>
 
-          <div className="pt-2 border-t border-[#D7E1EC] dark:border-[#213347] flex items-center justify-between gap-2">
+          <div className="pt-2 border-t border-[#D7E1EC] dark:border-[#213347] flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => {
                 void onDelete(entry.mangaKey);
                 onClose();
               }}
-              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-[#991B1B] dark:text-rose-400 ${BTN_SILVER}`}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 ${TAP_BTN} text-xs font-bold text-[#991B1B] dark:text-rose-400 ${BTN_SILVER}`}
             >
               <Trash2 className="w-3.5 h-3.5" />
               Remove
             </button>
 
             <div className="flex items-center gap-2">
-              <button type="button" onClick={onClose} className={`px-3 py-1.5 text-xs font-bold ${BTN_SILVER}`}>
+              <button type="button" onClick={onClose} className={`px-3 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}>
                 Cancel
               </button>
-              <button type="submit" disabled={saving} className={`px-4 py-1.5 text-xs font-bold ${BTN_GOLD}`}>
+              <button type="submit" disabled={saving} className={`px-4 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_GOLD}`}>
                 {saving ? 'Saving...' : 'Save Changes'}
               </button>
             </div>

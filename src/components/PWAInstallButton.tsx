@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Download, PlusSquare, Share, Smartphone, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
-import { BTN_SILVER, MODAL_HEADER } from '../lib/ui';
+import { BTN_SILVER, MODAL_HEADER, MODAL_WRAP, TAP_BTN, TAP_ICON_BTN } from '../lib/ui';
 
 export function PWAInstallButton() {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -14,7 +14,7 @@ export function PWAInstallButton() {
       <button
         type="button"
         onClick={() => void install()}
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold shadow-xs whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold shadow-xs whitespace-nowrap shrink-0 ${BTN_SILVER}`}
       >
         <Download className="w-3.5 h-3.5 text-[#004C99] dark:text-[#7CC4FA]" />
         Install App
@@ -29,7 +29,7 @@ export function PWAInstallButton() {
       <button
         type="button"
         onClick={() => setShowIOSGuide(true)}
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold shadow-xs whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold shadow-xs whitespace-nowrap shrink-0 ${BTN_SILVER}`}
       >
         <Smartphone className="w-3.5 h-3.5 text-[#004C99] dark:text-[#7CC4FA]" />
         Add to iPhone
@@ -37,11 +37,11 @@ export function PWAInstallButton() {
 
       {showIOSGuide && (
         <div
-          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
+          className={MODAL_WRAP}
           onClick={() => setShowIOSGuide(false)}
         >
           <div
-            className="w-full max-w-sm bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-sm overflow-hidden shadow-2xl"
+            className="w-full max-w-sm bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-t-lg sm:rounded-sm overflow-hidden shadow-2xl"
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
@@ -55,13 +55,13 @@ export function PWAInstallButton() {
                 type="button"
                 onClick={() => setShowIOSGuide(false)}
                 aria-label="Close iOS install instructions"
-                className={`p-1 ${BTN_SILVER}`}
+                className={`p-1.5 ${TAP_ICON_BTN} ${BTN_SILVER}`}
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               </button>
             </div>
 
-            <div className="p-4 space-y-3 text-xs text-[#1A2430] dark:text-[#E6EEF6] leading-relaxed">
+            <div className="p-4 space-y-3 mhc-safe-bottom text-xs text-[#1A2430] dark:text-[#E6EEF6] leading-relaxed">
               <p>Install MHC to your iPhone Home Screen for a full-screen, app-like experience:</p>
               <ol className="space-y-2 bg-[#F4F8FC] dark:bg-[#131E2C] border border-[#B7C8DA] dark:border-[#2E4866] p-3">
                 <li>
@@ -83,7 +83,7 @@ export function PWAInstallButton() {
               <button
                 type="button"
                 onClick={() => setShowIOSGuide(false)}
-                className={`w-full py-2 text-xs font-bold ${BTN_SILVER}`}
+                className={`w-full py-2 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}
               >
                 Got it
               </button>

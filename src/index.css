@@ -1086,6 +1086,13 @@ html[data-motion="reduce"] *::after {
 }
 
 @layer base {
+  button,
+  a,
+  select,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+
   button:focus-visible,
   a:focus-visible,
   select:focus-visible,
@@ -1095,3 +1102,31 @@ html[data-motion="reduce"] *::after {
     outline-offset: 1px;
   }
 }
+
+.mhc-safe-top {
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+}
+
+.mhc-safe-bottom {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 639px) {
+  input[type="text"],
+  input[type="search"],
+  input[type="number"],
+  input[type="url"],
+  textarea {
+    font-size: 16px;
+  }
+}
+

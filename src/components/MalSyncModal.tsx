@@ -3,7 +3,17 @@ import { Check, ChevronDown, Copy, ExternalLink, KeyRound, RefreshCw, Unlink, Up
 import { isEmbeddedInIframe, type MalOAuthStatus } from '../hooks/useMalSync';
 import { fetchMalUserList, parseAndResolveMalXml } from '../lib/anilist';
 import { fetchMalMangaUserList, parseAndResolveMalMangaXml } from '../lib/mangaApi';
-import { BTN_GOLD, BTN_SILVER, folderTabCls, INPUT_CLS, MODAL_HEADER, TAB_BAR_CLS } from '../lib/ui';
+import {
+  BTN_GOLD,
+  BTN_SILVER,
+  INPUT_CLS,
+  MODAL_HEADER,
+  MODAL_WRAP,
+  TAB_BAR_CLS,
+  TAP_BTN,
+  TAP_ICON_BTN,
+  folderTabCls,
+} from '../lib/ui';
 import type { WatchlistEntry } from '../types/anime';
 import type { MangaEntry } from '../types/manga';
 
@@ -155,9 +165,9 @@ export function MalSyncModal({
   );
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4" onClick={onClose}>
+    <div className={MODAL_WRAP} onClick={onClose}>
       <div
-        className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-sm shadow-2xl"
+        className="w-full max-w-lg max-h-[92dvh] sm:max-h-[90vh] overflow-y-auto bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] rounded-t-lg sm:rounded-sm shadow-2xl"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -176,13 +186,13 @@ export function MalSyncModal({
             type="button"
             onClick={onClose}
             aria-label="Close MyAnimeList modal"
-            className={`p-1.5 ${BTN_SILVER}`}
+            className={`p-1.5 ${TAP_ICON_BTN} ${BTN_SILVER}`}
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
           </button>
         </div>
 
-        <div className="p-5 space-y-4 bg-white dark:bg-[#0F1722] text-[#1A2430] dark:text-[#E6EEF6]">
+        <div className="p-4 sm:p-5 space-y-4 mhc-safe-bottom bg-white dark:bg-[#0F1722] text-[#1A2430] dark:text-[#E6EEF6]">
           <div className={`${TAB_BAR_CLS} grid grid-cols-3`}>
             {MODAL_TABS.map((item) => (
               <button key={item.id} type="button" onClick={() => setTab(item.id)} className={folderTabCls(tab === item.id)}>
@@ -229,7 +239,7 @@ export function MalSyncModal({
                     <button
                       type="button"
                       onClick={() => void onDisconnectOAuth()}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-bold text-[#991B1B] dark:text-rose-300 bg-white dark:bg-[#192330] border border-[#DC2626]/40 rounded-xs"
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold text-[#991B1B] dark:text-rose-300 bg-white dark:bg-[#192330] border border-[#DC2626]/40 rounded-xs`}
                     >
                       <Unlink className="w-3.5 h-3.5" />
                       Disconnect
@@ -247,7 +257,7 @@ export function MalSyncModal({
                         }
                       }}
                       disabled={malSyncing}
-                      className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold disabled:opacity-50 ${BTN_GOLD}`}
+                      className={`inline-flex items-center gap-1.5 px-4 py-2 ${TAP_BTN} text-xs font-bold disabled:opacity-50 ${BTN_GOLD}`}
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${malSyncing ? 'animate-spin' : ''}`} />
                       {malSyncing ? 'Syncing...' : 'Sync Both Ways Now'}
@@ -293,7 +303,7 @@ export function MalSyncModal({
                         type="button"
                         onClick={() => void onConnectOAuth('popup')}
                         disabled={malConnecting}
-                        className={`flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold shadow-xs disabled:opacity-60 ${BTN_GOLD}`}
+                        className={`flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 ${TAP_BTN} text-xs font-bold shadow-xs disabled:opacity-60 ${BTN_GOLD}`}
                       >
                         {malConnecting ? 'Waiting for MyAnimeList...' : 'Connect MyAnimeList Account'}
                       </button>
@@ -301,7 +311,7 @@ export function MalSyncModal({
                         <button
                           type="button"
                           onClick={onCancelConnect}
-                          className={`px-3 py-2.5 text-xs font-bold whitespace-nowrap ${BTN_SILVER}`}
+                          className={`px-3 py-2.5 ${TAP_BTN} text-xs font-bold whitespace-nowrap ${BTN_SILVER}`}
                         >
                           Cancel
                         </button>
@@ -310,7 +320,7 @@ export function MalSyncModal({
                         <button
                           type="button"
                           onClick={() => void onConnectOAuth('redirect')}
-                          className={`px-3 py-2.5 text-xs font-bold whitespace-nowrap ${BTN_SILVER}`}
+                          className={`px-3 py-2.5 ${TAP_BTN} text-xs font-bold whitespace-nowrap ${BTN_SILVER}`}
                         >
                           Same-Tab Login
                         </button>
@@ -600,7 +610,7 @@ export function MalSyncModal({
                 <button
                   type="submit"
                   disabled={busy || !usernameInput.trim()}
-                  className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold disabled:opacity-50 whitespace-nowrap shrink-0 ${BTN_GOLD}`}
+                  className={`inline-flex items-center gap-2 px-4 py-2 ${TAP_BTN} text-xs font-bold disabled:opacity-50 whitespace-nowrap shrink-0 ${BTN_GOLD}`}
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
                   {busy ? 'Importing...' : 'Import Public List'}
@@ -656,7 +666,7 @@ export function MalSyncModal({
                 type="button"
                 onClick={() => xmlInputRef.current?.click()}
                 disabled={busy}
-                className={`w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold disabled:opacity-50 ${BTN_GOLD}`}
+                className={`w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 ${TAP_BTN} text-xs font-bold disabled:opacity-50 ${BTN_GOLD}`}
               >
                 <Upload className="w-3.5 h-3.5" />
                 {busy ? 'Resolving titles...' : 'Choose MyAnimeList .xml File'}
