@@ -128,8 +128,11 @@ export async function fetchFilteredAnime(filters: AnimeFilterParams, page = 1, p
   };
 }
 
-export const fetchRandomFilteredAnime = (filters: AnimeFilterParams, excludeId?: number) =>
-  sampleRandomFromPagedQuery((page, perPage) => fetchFilteredAnime(filters, page, perPage), excludeId);
+export const fetchRandomFilteredAnime = (
+  filters: AnimeFilterParams,
+  excludeId?: number,
+  excludeIds?: ReadonlySet<number>
+) => sampleRandomFromPagedQuery((page, perPage) => fetchFilteredAnime(filters, page, perPage), excludeId, excludeIds);
 
 export async function fetchDiscoverAnime(sort: Exclude<DiscoverSort, 'ANIEMBED_RELEASES'> = 'TRENDING_DESC', page = 1, perPage = 24): Promise<AniListMedia[]> {
   const query = `query($sort:[MediaSort],$page:Int,$perPage:Int){Page(page:$page,perPage:$perPage){media(type:ANIME,isAdult:false,status_not:NOT_YET_RELEASED,format_not_in:[MUSIC],sort:$sort){${MEDIA_FIELDS}}}}`;

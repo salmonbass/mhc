@@ -1,7 +1,7 @@
 import { BookOpen, Check, Plus } from 'lucide-react';
 import type { AniListTag } from '../lib/anilist';
 import { getMangaDisplayTitle, getMangaFormatLabel, type MangaFilterParams, POPULAR_MANGA_THEMES } from '../lib/mangaApi';
-import { BTN_GOLD, BTN_SILVER, BTN_TRACKED } from '../lib/ui';
+import { BTN_GOLD, BTN_SILVER, BTN_TRACKED, TAP_BTN } from '../lib/ui';
 import type { AniListMangaMedia, MangaEntry } from '../types/manga';
 import { type FilterSelectConfig, MediaFilterShell } from './shared/MediaFilterShell';
 
@@ -132,7 +132,7 @@ export function MangaFilterRandomPanel({
             <button
               type="button"
               onClick={() => onOpenManga(randomPick)}
-              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold ${BTN_GOLD} whitespace-nowrap`}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_GOLD} whitespace-nowrap`}
             >
               <BookOpen className="w-3.5 h-3.5" />
               Read Manga
@@ -141,7 +141,7 @@ export function MangaFilterRandomPanel({
               <button
                 type="button"
                 onClick={() => onEditEntry(tracked)}
-                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold ${BTN_TRACKED} whitespace-nowrap tabular-nums`}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_TRACKED} whitespace-nowrap tabular-nums`}
               >
                 <Check className="w-3.5 h-3.5" />
                 Tracked (Ch {tracked.currentChapter})
@@ -151,7 +151,7 @@ export function MangaFilterRandomPanel({
                 type="button"
                 disabled={trackingId === randomPick.id}
                 onClick={() => void onTrackManga(randomPick)}
-                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold ${BTN_SILVER} whitespace-nowrap`}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_SILVER} whitespace-nowrap`}
               >
                 <Plus className="w-3.5 h-3.5" />
                 {trackingId === randomPick.id ? '...' : 'Add to Library'}

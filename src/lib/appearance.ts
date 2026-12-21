@@ -159,7 +159,7 @@ export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
   showTheaterSeriesInfo: true,
   readerBrightness: 100,
   readerWarmTint: false,
-  readerPreloadChapters: false,
+  readerPreloadChapters: true,
 };
 
 const VALID_ACCENTS: readonly AccentPalette[] = [

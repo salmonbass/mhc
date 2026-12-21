@@ -1,7 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { BookOpen, LayoutGrid, LayoutList, Plus, RefreshCw, Rows3, SlidersHorizontal, X } from 'lucide-react';
+import { BookOpen, HardDrive, LayoutGrid, LayoutList, Plus, RefreshCw, Rows3, SlidersHorizontal, X } from 'lucide-react';
 import { getCatalogGridClass, useAppearanceSettings } from '../lib/appearance';
 import { clampChapterNum, MANGA_STATUS_LABELS } from '../lib/mangaStorage';
+import { useOfflineMangaLibrary } from '../lib/offlineManga';
 import { BTN_GOLD, BTN_SILVER, INPUT_CLS, PANEL_HEADER, TAP_BTN, TAP_ICON_BTN } from '../lib/ui';
 import type { MangaEntry, MangaReadStatus } from '../types/manga';
 import { AnimePoster } from './AnimePoster';
@@ -42,6 +43,7 @@ const MangaLibraryRow = memo(function MangaLibraryRow({
   item,
   idx,
   condensed,
+  offlineCount = 0,
   showAltTitles,
   showProgressBars,
   showNotesAndShelves,
@@ -53,6 +55,7 @@ const MangaLibraryRow = memo(function MangaLibraryRow({
   item: MangaEntry;
   idx: number;
   condensed: boolean;
+  offlineCount?: number;
   showAltTitles: boolean;
   showProgressBars: boolean;
   showNotesAndShelves: boolean;
@@ -147,6 +150,15 @@ const MangaLibraryRow = memo(function MangaLibraryRow({
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="font-bold tabular-nums text-[#B45309] dark:text-amber-400">{resumeLabel}</span>
+                </>
+              )}
+              {offlineCount > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-0.5 font-bold tabular-nums text-[#1F6B2E] dark:text-emerald-400">
+                    <HardDrive className="w-3 h-3" />
+                    {offlineCount} offline
+                  </span>
                 </>
               )}
             </div>
@@ -246,6 +258,14 @@ export function MangaLibraryView({
   onGoRepos,
 }: MangaLibraryViewProps) {
   const { settings: appearance, updateSettings } = useAppearanceSettings();
+  const { chapters: offlineChapters } = useOfflineMangaLibrary();
+  const offlineCountBySeries = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const ch of offlineChapters) {
+      map.set(ch.mangaKey, (map.get(ch.mangaKey) || 0) + 1);
+    }
+    return map;
+  }, [offlineChapters]);
   const [statusFilter, setStatusFilter] = useState<FilterTab>('all');
   const [genreFilter, setGenreFilter] = useState('ALL');
   const [collectionFilter, setCollectionFilter] = useState('ALL');
@@ -602,7 +622,9 @@ export function MangaLibraryView({
           ) : layout === 'boxes' ? (
             <MediaDisplayStage className="p-4">
               <div className={getCatalogGridClass(appearance.gridDensity, 'boxes')}>
-                {filteredEntries.map((item) => (
+                {filteredEntries.map((item) => {
+                  const offlineCount = offlineCountBySeries.get(item.mangaKey) || 0;
+                  return (
                   <article
                     key={item.mangaKey}
                     className="bg-[#F6FAFE] dark:bg-[#131E2C] border border-[#9FB4C9] dark:border-[#2E4866] flex flex-col justify-between overflow-hidden"
@@ -617,6 +639,12 @@ export function MangaLibraryView({
                         alt={item.title}
                         className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
                       />
+                      {offlineCount > 0 && (
+                        <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold bg-black/80 text-[#D9F99D] border border-[#5D8C22] rounded-xs tabular-nums">
+                          <HardDrive className="w-2.5 h-2.5" />
+                          {offlineCount}
+                        </span>
+                      )}
                       <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent flex flex-col justify-end p-2.5">
                         <p className="text-xs font-bold text-white line-clamp-2 leading-snug">{item.title}</p>
                         <p className="mt-0.5 text-[11px] font-bold text-[#FFE27D] tabular-nums">
@@ -643,7 +671,8 @@ export function MangaLibraryView({
                       </div>
                     </div>
                   </article>
-                ))}
+                  );
+                })}
               </div>
             </MediaDisplayStage>
           ) : (
@@ -661,6 +690,7 @@ export function MangaLibraryView({
                     item={item}
                     idx={idx}
                     condensed={layout === 'condensed'}
+                    offlineCount={offlineCountBySeries.get(item.mangaKey) || 0}
                     showAltTitles={appearance.showAltTitles}
                     showProgressBars={appearance.showProgressBars}
                     showNotesAndShelves={appearance.showNotesAndShelves}

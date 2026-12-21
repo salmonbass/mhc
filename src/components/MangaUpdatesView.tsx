@@ -1,9 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, CheckCircle2, RefreshCw } from 'lucide-react';
+import { BookOpen, CheckCircle2, Download, HardDrive, Loader2, RefreshCw, Trash2, X } from 'lucide-react';
 import { useAppearanceSettings } from '../lib/appearance';
 import { computeTotalChaptersFromDetail, resolveBestMangaSeriesWithChapters } from '../lib/mangaApi';
 import { loadReadChaptersMap } from '../lib/mangaStorage';
-import { BTN_GOLD, BTN_SILVER, PANEL_HEADER } from '../lib/ui';
+import {
+  cancelOfflineMangaDownload,
+  clearOfflineMangaError,
+  deleteOfflineMangaChapter,
+  formatByteSize,
+  makeOfflineMangaChapterKey,
+  startOfflineMangaChapterDownload,
+  useOfflineMangaLibrary,
+} from '../lib/offlineManga';
+import { BTN_GOLD, BTN_SILVER, BTN_TRACKED, PANEL_HEADER, SEG_GROUP, segBtn, TAP_BTN, TAP_ICON_BTN } from '../lib/ui';
 import type { InstalledMangaSource, MangaChapterItem, MangaEntry } from '../types/manga';
 import { AnimePoster } from './AnimePoster';
 import { MediaDisplayStage } from './shared/MediaDisplayStage';
@@ -44,17 +53,46 @@ export function MangaUpdatesView({
   onGoBrowse,
 }: MangaUpdatesViewProps) {
   const { settings: appearance } = useAppearanceSettings();
+  const { chapters: offlineChapters, tasks: downloadTasks, downloadError } = useOfflineMangaLibrary();
   const [scope, setScope] = useState<'reading' | 'active'>('reading');
   const [onlyUnread, setOnlyUnread] = useState(false);
   const [checking, setChecking] = useState(false);
   const [progressText, setProgressText] = useState('');
   const [updatesMap, setUpdatesMap] = useState<Record<string, ResolvedSourceUpdate>>({});
   const [readMap, setReadMap] = useState<Record<string, string[]>>(() => loadReadChaptersMap());
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
   const autoCheckedRef = useRef(false);
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   useEffect(() => {
     setReadMap(loadReadChaptersMap());
   }, [mangaEntries]);
+
+  const offlineMap = useMemo(() => {
+    const map = new Map<string, (typeof offlineChapters)[number]>();
+    for (const ch of offlineChapters) {
+      map.set(ch.key, ch);
+    }
+    return map;
+  }, [offlineChapters]);
+
+  const activeTaskMap = useMemo(() => {
+    const map = new Map<string, (typeof downloadTasks)[number]>();
+    for (const t of downloadTasks) {
+      map.set(t.key, t);
+    }
+    return map;
+  }, [downloadTasks]);
 
   const targetEntries = useMemo(() => {
     const filtered = mangaEntries.filter((e) =>
@@ -82,7 +120,7 @@ export function MangaUpdatesView({
 
   const checkForUpdates = useCallback(
     async (force = false) => {
-      if (targetEntries.length === 0) return;
+      if (targetEntries.length === 0 || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
       setChecking(true);
       const list = force ? targetEntries : targetEntries.filter((e) => !updatesMap[e.mangaKey]);
       if (list.length === 0) {
@@ -204,8 +242,8 @@ export function MangaUpdatesView({
 
   return (
     <section className="border border-[#9AB0C6] dark:border-[#2E4866] bg-white dark:bg-[#0F1722]">
-      <div className={`${PANEL_HEADER} px-4 py-2.5 flex flex-wrap items-center justify-between gap-3`}>
-        <div className="flex items-baseline gap-2.5">
+      <div className={`${PANEL_HEADER} px-3.5 sm:px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5`}>
+        <div className="flex flex-wrap items-baseline gap-2.5">
           <h1 className="text-sm sm:text-base font-bold">Chapter Updates</h1>
           <span className="text-xs text-[#DCE7F2] dark:text-[#93ADC7] tabular-nums">
             {checking && progressText ? progressText : `${feedRows.length} recent chapters`}
@@ -213,7 +251,7 @@ export function MangaUpdatesView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center border border-[#8CA2B8] dark:border-[#3E5571] rounded-xs overflow-hidden bg-white dark:bg-[#090E14]">
+          <div className={`${SEG_GROUP} rounded-xs overflow-hidden`}>
             {(
               [
                 { id: 'reading', label: 'Reading' },
@@ -224,11 +262,7 @@ export function MangaUpdatesView({
                 key={opt.id}
                 type="button"
                 onClick={() => setScope(opt.id)}
-                className={`px-2.5 py-1 text-xs font-bold whitespace-nowrap ${
-                  scope === opt.id
-                    ? 'mhc-seg-active'
-                    : 'text-[#355A82] dark:text-[#93ADC7] hover:bg-[#EAF3FC] dark:hover:bg-[#19283B]'
-                }`}
+                className={segBtn(scope === opt.id)}
               >
                 {opt.label}
               </button>
@@ -238,7 +272,7 @@ export function MangaUpdatesView({
           <button
             type="button"
             onClick={() => setOnlyUnread((v) => !v)}
-            className={`px-2.5 py-1 text-xs font-bold whitespace-nowrap ${onlyUnread ? BTN_GOLD : BTN_SILVER}`}
+            className={`px-2.5 py-1 ${TAP_BTN} text-xs font-bold whitespace-nowrap ${onlyUnread ? BTN_GOLD : BTN_SILVER}`}
           >
             {onlyUnread ? 'Unread Only' : 'All Chapters'}
           </button>
@@ -246,14 +280,28 @@ export function MangaUpdatesView({
           <button
             type="button"
             onClick={() => void checkForUpdates(true)}
-            disabled={checking || targetEntries.length === 0}
-            className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold disabled:opacity-50 whitespace-nowrap ${BTN_GOLD}`}
+            disabled={checking || targetEntries.length === 0 || !isOnline}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 ${TAP_BTN} text-xs font-bold disabled:opacity-50 whitespace-nowrap ${BTN_GOLD}`}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
-            {checking ? 'Checking...' : 'Check Updates'}
+            {checking ? 'Checking...' : !isOnline ? 'Offline' : 'Check Updates'}
           </button>
         </div>
       </div>
+
+      {downloadError && (
+        <div className="px-3.5 sm:px-4 py-2 bg-[#FEF2F2] dark:bg-rose-950/30 border-b border-[#FCA5A5] dark:border-rose-700/50 text-xs text-[#991B1B] dark:text-rose-300 flex items-center justify-between gap-2">
+          <span className="truncate">{downloadError.message}</span>
+          <button
+            type="button"
+            onClick={clearOfflineMangaError}
+            aria-label="Dismiss download error"
+            className={`${TAP_ICON_BTN} shrink-0`}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       <MediaDisplayStage
         className={appearance.bgThemePreset !== 'default' && feedRows.length > 0 ? 'p-2.5 sm:p-3' : ''}
@@ -271,7 +319,7 @@ export function MangaUpdatesView({
               <p className="text-xs text-[#5D738A] dark:text-[#93ADC7] max-w-md mx-auto">
                 Add series to Reading or Plan to Read in your Manga Library, and recent chapter releases from your sources will appear here.
               </p>
-              <button type="button" onClick={onGoBrowse} className={`px-4 py-2 text-xs font-bold ${BTN_GOLD}`}>
+              <button type="button" onClick={onGoBrowse} className={`px-4 py-2 ${TAP_BTN} text-xs font-bold ${BTN_GOLD}`}>
                 Browse Manga
               </button>
             </div>
@@ -288,9 +336,11 @@ export function MangaUpdatesView({
               <p className="text-xs text-[#5D738A] dark:text-[#93ADC7]">
                 {checking
                   ? 'Scanning sources for recent chapters...'
-                  : onlyUnread
-                    ? 'You are all caught up on unread chapters.'
-                    : 'No chapter feed loaded yet. Click Check Updates to fetch recent chapters.'}
+                  : !isOnline
+                    ? 'You are currently offline. Open saved offline chapters from Manga Reader or Library.'
+                    : onlyUnread
+                      ? 'You are all caught up on unread chapters.'
+                      : 'No chapter feed loaded yet. Click Check Updates to fetch recent chapters.'}
               </p>
             </div>
           </div>
@@ -300,64 +350,127 @@ export function MangaUpdatesView({
               appearance.bgThemePreset !== 'default' ? 'border border-[#9AB0C6] dark:border-[#2E4866]' : ''
             }`}
           >
-            {feedRows.map(({ entry, chapter, unread, resolved }, idx) => (
-              <div
-                key={`${entry.mangaKey}:${chapter.id}`}
-                className={`px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-[#EAF3FC] dark:hover:bg-[#19283B] ${
-                  idx % 2 === 0
-                    ? 'mhc-stage-row bg-white dark:bg-[#0F1722]'
-                    : 'mhc-stage-row mhc-stage-row-alt bg-[#F6FAFE] dark:bg-[#121C2A]'
-                }`}
-              >
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <button
-                  type="button"
-                  onClick={() => onOpenEntry(entry)}
-                  className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0"
+            {feedRows.map(({ entry, chapter, unread, resolved }, idx) => {
+              const dlKey = makeOfflineMangaChapterKey(entry.mangaKey, chapter.id);
+              const savedOffline = offlineMap.get(dlKey);
+              const activeTask = activeTaskMap.get(dlKey);
+              return (
+                <div
+                  key={`${entry.mangaKey}:${chapter.id}`}
+                  className={`px-3.5 sm:px-4 py-3 sm:py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 hover:bg-[#EAF3FC] dark:hover:bg-[#19283B] ${
+                    idx % 2 === 0
+                      ? 'mhc-stage-row bg-white dark:bg-[#0F1722]'
+                      : 'mhc-stage-row mhc-stage-row-alt bg-[#F6FAFE] dark:bg-[#121C2A]'
+                  }`}
                 >
-                  <AnimePoster src={entry.coverImage} alt={entry.title} className="w-10 h-14" />
-                </button>
-
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 flex-wrap">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
                     <button
                       type="button"
                       onClick={() => onOpenEntry(entry)}
-                      className="text-xs sm:text-sm font-bold text-[#004C99] dark:text-[#7CC4FA] hover:underline truncate text-left max-w-md"
+                      className="p-0.5 bg-white dark:bg-[#090E14] border border-[#8FA8C2] dark:border-[#34506E] shrink-0"
                     >
-                      {entry.title}
+                      <AnimePoster src={entry.coverImage} alt={entry.title} className="w-10 h-14" />
                     </button>
-                    {unread && <span className="text-[11px] font-bold text-[#B45309] dark:text-amber-400">New</span>}
-                  </div>
-                  <p className="mt-0.5 text-xs text-[#1A2430] dark:text-[#E6EEF6] truncate">{chapter.title}</p>
-                  <p className="mt-0.5 text-[11px] text-[#5D738A] dark:text-[#93ADC7] tabular-nums">
-                    {resolved.sourceId}
-                    {chapter.uploadedAt ? ` · ${chapter.uploadedAt}` : ''}
-                    {` · Library: Ch ${entry.currentChapter}`}
-                  </p>
-                </div>
-              </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                {!unread && (
-                  <span className="hidden sm:inline-flex items-center gap-1 text-[11px] text-[#1F6B2E] dark:text-emerald-400 font-bold">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    Read
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onOpenChapter(entry, chapter, resolved)}
-                  className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold whitespace-nowrap ${
-                    unread ? BTN_GOLD : BTN_SILVER
-                  }`}
-                >
-                  <BookOpen className="w-3.5 h-3.5" />
-                  Read Ch {chapter.chapterNumber}
-                </button>
-              </div>
-            </div>
-          ))}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => onOpenEntry(entry)}
+                          className="text-xs sm:text-sm font-bold text-[#004C99] dark:text-[#7CC4FA] hover:underline truncate text-left max-w-full sm:max-w-md"
+                        >
+                          {entry.title}
+                        </button>
+                        {unread && <span className="text-[11px] font-bold text-[#B45309] dark:text-amber-400">New</span>}
+                        {savedOffline && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#14532D] dark:text-emerald-300 tabular-nums">
+                            <HardDrive className="w-3 h-3" />
+                            Saved ({formatByteSize(savedOffline.byteSize)})
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-xs text-[#1A2430] dark:text-[#E6EEF6] truncate">{chapter.title}</p>
+                      <p className="mt-0.5 text-[11px] text-[#5D738A] dark:text-[#93ADC7] tabular-nums">
+                        {resolved.sourceId}
+                        {chapter.uploadedAt ? ` · ${chapter.uploadedAt}` : ''}
+                        {` · Library: Ch ${entry.currentChapter}`}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+                    {!unread && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[#1F6B2E] dark:text-emerald-400 font-bold">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Read
+                      </span>
+                    )}
+
+                    {activeTask ? (
+                      <button
+                        type="button"
+                        onClick={() => cancelOfflineMangaDownload(dlKey)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_SILVER} tabular-nums`}
+                        title="Cancel chapter download"
+                      >
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#004C99] dark:text-[#7CC4FA]" />
+                        {activeTask.totalPages > 0 ? `${activeTask.completedPages}/${activeTask.totalPages}` : '...'}
+                        <X className="w-3 h-3" />
+                      </button>
+                    ) : savedOffline ? (
+                      <button
+                        type="button"
+                        onClick={() => void deleteOfflineMangaChapter(savedOffline.key)}
+                        aria-label={`Delete saved chapter ${chapter.chapterNumber}`}
+                        title="Delete offline chapter"
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_TRACKED}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span className="sm:hidden">Remove</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!isOnline}
+                        onClick={() =>
+                          void startOfflineMangaChapterDownload({
+                            mangaKey: entry.mangaKey,
+                            anilistId: entry.anilistId,
+                            title: entry.title,
+                            coverImage: entry.coverImage,
+                            sourceId: resolved.sourceId,
+                            sourceMangaId: resolved.sourceMangaId,
+                            sourceUrl: resolved.sourceUrl,
+                            baseUrl: sourceBaseMap.get(resolved.sourceId),
+                            chapterId: chapter.id,
+                            chapterTitle: chapter.title,
+                            chapterNumber: chapter.chapterNumber,
+                            totalChapters: resolved.totalChapters,
+                          }).catch(() => {})
+                        }
+                        aria-label={`Download chapter ${chapter.chapterNumber} offline`}
+                        title={isOnline ? 'Save chapter for offline reading' : 'Connect to download'}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold disabled:opacity-50 ${BTN_SILVER}`}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span className="sm:hidden">Save</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenChapter(entry, chapter, resolved)}
+                      className={`inline-flex items-center gap-1 px-3 py-1.5 ${TAP_BTN} text-xs font-bold whitespace-nowrap ${
+                        unread ? BTN_GOLD : BTN_SILVER
+                      }`}
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      Read Ch {chapter.chapterNumber}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </MediaDisplayStage>

@@ -1,5 +1,5 @@
 import { Check, Play, Plus } from 'lucide-react';
-import { BTN_GOLD, BTN_SILVER, BTN_TRACKED } from '../lib/ui';
+import { BTN_GOLD, BTN_SILVER, BTN_TRACKED, TAP_BTN } from '../lib/ui';
 import type { AniListMedia, WatchlistEntry } from '../types/anime';
 
 interface MediaActionsProps {
@@ -36,7 +36,7 @@ export function MediaActions({
       <button
         type="button"
         onClick={onWatch}
-        className={`${fillWatch ? 'flex-1 justify-center ' : ''}inline-flex items-center gap-1 ${watchPad} font-bold ${BTN_GOLD} whitespace-nowrap`}
+        className={`${fillWatch ? 'flex-1 justify-center ' : ''}inline-flex items-center justify-center gap-1 ${watchPad} ${TAP_BTN} font-bold ${BTN_GOLD} whitespace-nowrap`}
       >
         <Play className={`${isXs ? 'w-2.5 h-2.5' : 'w-3.5 h-3.5'} fill-current`} />
         {watchLabel ?? `Watch Ep ${nextEp}`}
@@ -47,7 +47,7 @@ export function MediaActions({
           type="button"
           onClick={() => onEdit(tracked)}
           title="Edit watchlist entry"
-          className={`inline-flex items-center gap-1 ${secPad} font-bold ${isMd ? BTN_SILVER : BTN_TRACKED} whitespace-nowrap shrink-0 tabular-nums`}
+          className={`inline-flex items-center justify-center gap-1 ${secPad} ${TAP_BTN} font-bold ${isMd ? BTN_SILVER : BTN_TRACKED} whitespace-nowrap shrink-0 tabular-nums`}
         >
           {!isXs && <Check className={`w-3.5 h-3.5 ${isMd ? 'text-emerald-700' : ''}`} />}
           {isXs ? `Ep ${tracked.currentEpisode}` : `Tracked (Ep ${tracked.currentEpisode})`}
@@ -58,7 +58,7 @@ export function MediaActions({
           onClick={onTrack}
           disabled={tracking}
           title="Add to watchlist"
-          className={`inline-flex items-center gap-1 ${secPad} font-bold ${BTN_SILVER} whitespace-nowrap shrink-0`}
+          className={`inline-flex items-center justify-center gap-1 ${secPad} ${TAP_BTN} font-bold ${BTN_SILVER} whitespace-nowrap shrink-0`}
         >
           {!isXs && <Plus className="w-3.5 h-3.5" />}
           {tracking ? '...' : isXs ? '+ Track' : 'Add to Watchlist'}

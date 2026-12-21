@@ -106,20 +106,43 @@ export function applyEraAndStatusVariables(
 
 export async function sampleRandomFromPagedQuery<T extends { id: number }>(
   fetchPage: (page: number, perPage: number) => Promise<{ items: T[]; hasNextPage: boolean; lastPage: number }>,
-  excludeId?: number
+  excludeId?: number,
+  excludeIds?: ReadonlySet<number>
 ): Promise<T | null> {
   const firstPage = await fetchPage(1, 50);
   if (firstPage.items.length === 0) return null;
-  let pool = firstPage.items;
-  if (firstPage.hasNextPage) {
-    const randomPage = 1 + Math.floor(Math.random() * Math.min(Math.max(firstPage.lastPage, 2), 8));
-    if (randomPage > 1) {
-      const sampled = await fetchPage(randomPage, 50).catch(() => null);
-      if (sampled?.items.length) pool = sampled.items;
+
+  const filterCandidates = (items: T[]) => {
+    const withoutSet = excludeIds && excludeIds.size > 0 ? items.filter((item) => !excludeIds.has(item.id)) : items;
+    if (excludeId && withoutSet.length > 1) {
+      return withoutSet.filter((item) => item.id !== excludeId);
+    }
+    return withoutSet;
+  };
+
+  const maxPage = Math.min(Math.max(firstPage.lastPage, 1), 10);
+  const triedPages = new Set<number>();
+
+  if (firstPage.hasNextPage && maxPage > 1) {
+    const maxAttempts = excludeIds && excludeIds.size > 0 ? Math.min(3, maxPage) : 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const randomPage = 1 + Math.floor(Math.random() * maxPage);
+      if (triedPages.has(randomPage)) continue;
+      triedPages.add(randomPage);
+      const pageItems =
+        randomPage === 1 ? firstPage.items : (await fetchPage(randomPage, 50).catch(() => null))?.items || [];
+      const candidates = filterCandidates(pageItems);
+      if (candidates.length > 0) {
+        return candidates[Math.floor(Math.random() * candidates.length)] || null;
+      }
     }
   }
-  const filteredPool = excludeId && pool.length > 1 ? pool.filter((item) => item.id !== excludeId) : pool;
-  return filteredPool[Math.floor(Math.random() * filteredPool.length)] || pool[0] || null;
+
+  const fallbackCandidates = filterCandidates(firstPage.items);
+  if (fallbackCandidates.length > 0) {
+    return fallbackCandidates[Math.floor(Math.random() * fallbackCandidates.length)] || null;
+  }
+  return excludeIds && excludeIds.size > 0 ? null : firstPage.items[0] || null;
 }
 
 export function readMalSessionToken(): string | null {

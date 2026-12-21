@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { RotateCcw, Shuffle, SlidersHorizontal } from 'lucide-react';
 import { ANILIST_GENRES, type AniListTag, stripHtmlTags } from '../../lib/anilist';
-import { BTN_GOLD, BTN_SILVER, INPUT_CLS, PANEL_HEADER } from '../../lib/ui';
+import { BTN_GOLD, BTN_SILVER, INPUT_CLS, PANEL_HEADER, TAP_BTN } from '../../lib/ui';
 import { AnimePoster } from '../AnimePoster';
 
 export interface FilterSelectConfig {
@@ -104,7 +104,7 @@ export function MediaFilterShell({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {activeFilterCount > 0 && (
             <button
               type="button"
@@ -112,7 +112,7 @@ export function MediaFilterShell({
                 setThemeSearch('');
                 onReset();
               }}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold ${BTN_SILVER} whitespace-nowrap`}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 ${TAP_BTN} text-[11px] font-bold ${BTN_SILVER} whitespace-nowrap`}
             >
               <RotateCcw className="w-3 h-3" />
               Reset
@@ -122,7 +122,7 @@ export function MediaFilterShell({
             type="button"
             onClick={onFindRandom}
             disabled={randomLoading}
-            className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold ${BTN_GOLD} disabled:opacity-60 whitespace-nowrap shadow-xs`}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 ${TAP_BTN} text-xs font-bold ${BTN_GOLD} disabled:opacity-60 whitespace-nowrap shadow-xs`}
           >
             <Shuffle className={`w-3.5 h-3.5 ${randomLoading ? 'animate-spin' : ''}`} />
             {randomLoading ? 'Rolling...' : findButtonLabel}
@@ -135,12 +135,12 @@ export function MediaFilterShell({
           <div className={`flex items-center justify-between ${compact ? 'mb-1' : 'mb-1.5'}`}>
             <span className="text-[11px] font-bold uppercase tracking-wide text-[#355A82] dark:text-[#93ADC7]">Genres</span>
             {genres.length > 0 && (
-              <button type="button" onClick={onClearGenres} className="text-[11px] font-bold text-[#004C99] dark:text-[#7CC4FA] underline">
+              <button type="button" onClick={onClearGenres} className="text-[11px] font-bold text-[#004C99] dark:text-[#7CC4FA] underline py-1 sm:py-0">
                 Clear genres
               </button>
             )}
           </div>
-          <div className={`flex flex-wrap ${compact ? 'gap-1' : 'gap-1.5'}`}>
+          <div className={`flex flex-wrap ${compact ? 'gap-1.5 sm:gap-1' : 'gap-1.5'}`}>
             {ANILIST_GENRES.map((genre) => {
               const selected = genres.includes(genre);
               return (
@@ -148,7 +148,7 @@ export function MediaFilterShell({
                   key={genre}
                   type="button"
                   onClick={() => onToggleItem('genres', genre)}
-                  className={`px-2 ${compact ? 'py-0.5' : 'py-1'} text-[11px] font-bold border rounded-xs transition-colors whitespace-nowrap ${
+                  className={`px-2.5 sm:px-2 ${compact ? 'py-1.5 sm:py-0.5' : 'py-1.5 sm:py-1'} text-[11px] font-bold border rounded-xs transition-colors whitespace-nowrap ${
                     selected ? BTN_GOLD : CHIP_INACTIVE
                   }`}
                 >
@@ -160,22 +160,22 @@ export function MediaFilterShell({
         </div>
 
         <div className={`${compact ? 'pt-2' : 'pt-2.5'} border-t border-[#DCE5EE] dark:border-[#213347]`}>
-          <div className={`flex flex-wrap items-center justify-between gap-2 ${compact ? 'mb-1' : 'mb-1.5'}`}>
+          <div className={`flex flex-wrap items-center justify-between gap-2 ${compact ? 'mb-1.5 sm:mb-1' : 'mb-1.5'}`}>
             <span className="text-[11px] font-bold uppercase tracking-wide text-[#355A82] dark:text-[#93ADC7]">
               Themes &amp; Tags
             </span>
-            <div className="flex items-center gap-2">
-              <div className="relative">
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              <div className="relative flex-1 sm:flex-initial">
                 <input
                   type="text"
                   value={themeSearch}
                   onChange={(e) => setThemeSearch(e.target.value)}
                   placeholder={themePlaceholder}
                   aria-label={themeAriaLabel}
-                  className={`${compact ? 'w-48 px-2 py-0.5' : 'w-52 px-2 py-1'} text-[11px] ${INPUT_CLS}`}
+                  className={`w-full ${compact ? 'sm:w-48 px-2.5 sm:px-2 py-1 sm:py-0.5' : 'sm:w-52 px-2.5 sm:px-2 py-1'} ${TAP_BTN} text-[11px] ${INPUT_CLS}`}
                 />
                 {matchingThemeSuggestions.length > 0 && (
-                  <div className="absolute right-0 mt-1 w-56 max-h-48 overflow-y-auto bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] shadow-lg z-30">
+                  <div className="absolute left-0 sm:left-auto sm:right-0 mt-1 w-full sm:w-56 max-h-52 overflow-y-auto bg-white dark:bg-[#0F1722] border border-[#6D9BC7] dark:border-[#345982] shadow-lg z-30">
                     {matchingThemeSuggestions.map((tagName) => (
                       <button
                         key={tagName}
@@ -184,7 +184,7 @@ export function MediaFilterShell({
                           onToggleItem('tags', tagName);
                           setThemeSearch('');
                         }}
-                        className="w-full text-left px-2.5 py-1.5 text-[11px] font-bold text-[#004C99] dark:text-[#7CC4FA] hover:bg-[#EDF4FB] dark:hover:bg-[#19283B] border-b border-[#E6EEF6] dark:border-[#1E3147] last:border-b-0"
+                        className="w-full text-left px-2.5 py-2.5 sm:py-1.5 text-[11px] font-bold text-[#004C99] dark:text-[#7CC4FA] hover:bg-[#EDF4FB] dark:hover:bg-[#19283B] border-b border-[#E6EEF6] dark:border-[#1E3147] last:border-b-0"
                       >
                         + {tagName}
                       </button>
@@ -193,13 +193,13 @@ export function MediaFilterShell({
                 )}
               </div>
               {tags.length > 0 && (
-                <button type="button" onClick={onClearThemes} className="text-[11px] font-bold text-[#004C99] dark:text-[#7CC4FA] underline">
+                <button type="button" onClick={onClearThemes} className="text-[11px] font-bold text-[#004C99] dark:text-[#7CC4FA] underline whitespace-nowrap py-1 sm:py-0">
                   Clear themes
                 </button>
               )}
             </div>
           </div>
-          <div className={`flex flex-wrap ${compact ? 'gap-1' : 'gap-1.5'}`}>
+          <div className={`flex flex-wrap ${compact ? 'gap-1.5 sm:gap-1' : 'gap-1.5'}`}>
             {displayedThemeChips.map((theme) => {
               const selected = tags.includes(theme);
               return (
@@ -207,7 +207,7 @@ export function MediaFilterShell({
                   key={theme}
                   type="button"
                   onClick={() => onToggleItem('tags', theme)}
-                  className={`px-2 ${compact ? 'py-0.5' : 'py-1'} text-[11px] font-bold border rounded-xs transition-colors whitespace-nowrap ${
+                  className={`px-2.5 sm:px-2 ${compact ? 'py-1.5 sm:py-0.5' : 'py-1.5 sm:py-1'} text-[11px] font-bold border rounded-xs transition-colors whitespace-nowrap ${
                     selected
                       ? 'bg-[#D6EBAD] dark:bg-[#1E2E14] border-[#6E9E2A] dark:border-[#6FA32F] text-[#1D3B06] dark:text-[#ECFCCB]'
                       : CHIP_INACTIVE
@@ -237,7 +237,7 @@ export function MediaFilterShell({
                 id={cfg.id}
                 value={cfg.value}
                 onChange={(e) => cfg.onChange(e.target.value)}
-                className={`w-full px-2 ${compact ? 'py-1' : 'py-1.5'} text-xs ${INPUT_CLS}`}
+                className={`w-full px-2 ${compact ? 'py-1' : 'py-1.5'} ${TAP_BTN} text-xs ${INPUT_CLS}`}
               >
                 {cfg.options.map(([val, text]) => (
                   <option key={val} value={val}>
@@ -251,9 +251,9 @@ export function MediaFilterShell({
       </div>
 
       {randomEmpty && (
-        <div className="border-t border-[#C5D5E5] dark:border-[#2A425C] bg-[#FEF2F2] dark:bg-rose-950/30 px-4 py-3 flex items-center justify-between gap-3">
+        <div className="border-t border-[#C5D5E5] dark:border-[#2A425C] bg-[#FEF2F2] dark:bg-rose-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-[#991B1B] dark:text-rose-300 font-bold">{emptyMessage}</p>
-          <button type="button" onClick={onReset} className="text-xs font-bold text-[#991B1B] dark:text-rose-300 underline whitespace-nowrap">
+          <button type="button" onClick={onReset} className={`text-xs font-bold text-[#991B1B] dark:text-rose-300 underline whitespace-nowrap ${TAP_BTN}`}>
             Reset Filters
           </button>
         </div>
@@ -271,7 +271,7 @@ export function MediaFilterShell({
                 type="button"
                 onClick={onFindRandom}
                 disabled={randomLoading}
-                className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-bold mhc-btn-secondary rounded-xs hover:brightness-105"
+                className={`inline-flex items-center gap-1 px-2.5 py-1 sm:py-0.5 ${TAP_BTN} text-[11px] font-bold mhc-btn-secondary rounded-xs hover:brightness-105`}
               >
                 <Shuffle className={`w-3 h-3 ${randomLoading ? 'animate-spin' : ''}`} />
                 Roll Another
@@ -280,7 +280,7 @@ export function MediaFilterShell({
                 type="button"
                 onClick={onDismissRandom}
                 aria-label="Close random pick"
-                className="text-[11px] font-bold underline"
+                className={`text-[11px] font-bold underline px-1.5 ${TAP_BTN}`}
               >
                 Dismiss
               </button>

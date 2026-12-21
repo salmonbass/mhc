@@ -177,8 +177,11 @@ export async function fetchFilteredManga(
   };
 }
 
-export const fetchRandomFilteredManga = (filters: MangaFilterParams, excludeId?: number) =>
-  sampleRandomFromPagedQuery((page, perPage) => fetchFilteredManga(filters, page, perPage), excludeId);
+export const fetchRandomFilteredManga = (
+  filters: MangaFilterParams,
+  excludeId?: number,
+  excludeIds?: ReadonlySet<number>
+) => sampleRandomFromPagedQuery((page, perPage) => fetchFilteredManga(filters, page, perPage), excludeId, excludeIds);
 
 export type SuggestedMangaItem = AniListMangaMedia & {
   suggestionReason?: string;

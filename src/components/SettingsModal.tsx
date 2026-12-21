@@ -61,6 +61,11 @@ import {
   type MangaReaderPrefs,
   saveMangaReaderPrefs,
 } from '../lib/mangaStorage';
+import {
+  clearAllOfflineMangaChapters,
+  formatByteSize,
+  useOfflineMangaLibrary,
+} from '../lib/offlineManga';
 import { BTN_GOLD, BTN_SILVER, INPUT_CLS, MODAL_HEADER, MODAL_WRAP, SEG_GROUP, TAP_BTN, TAP_ICON_BTN, segBtn } from '../lib/ui';
 import type { UserPreferences, VideoQuality } from '../types/anime';
 
@@ -276,6 +281,7 @@ export function SettingsModal({
   const [confirmReset, setConfirmReset] = useState(false);
   const { settings, updateSettings, resetSettings } = useAppearanceSettings();
   const [readerPrefs, setReaderPrefs] = useState<MangaReaderPrefs>(() => loadMangaReaderPrefs());
+  const { chapters: offlineMangaChapters } = useOfflineMangaLibrary();
   const importedAssets = useImportedImageAssets();
   const [customAccentInput, setCustomAccentInput] = useState(settings.customAccentHex);
   const [customBg1Input, setCustomBg1Input] = useState(settings.customBgHex);
@@ -1508,11 +1514,34 @@ export function SettingsModal({
                   hint={
                     settings.dataSaverMode
                       ? 'Paused automatically while Data Saver Mode is ON'
-                      : 'Prefetch the next chapter in the background for instant page turns (uses extra server data)'
+                      : 'Prefetch next chapter pages on Wi-Fi for instant page turns'
                   }
                   checked={settings.readerPreloadChapters}
                   onToggle={() => patchSetting('readerPreloadChapters', !settings.readerPreloadChapters)}
                 />
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2.5 bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#C6D7E8] dark:border-[#2E4866] rounded-xs">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold">Offline Manga Storage</p>
+                    <p className="text-[11px] text-[#5D738A] dark:text-[#93ADC7] tabular-nums">
+                      {offlineMangaChapters.length > 0
+                        ? `${offlineMangaChapters.length} chapter${offlineMangaChapters.length === 1 ? '' : 's'} saved (${formatByteSize(
+                            offlineMangaChapters.reduce((sum, ch) => sum + (ch.byteSize || 0), 0)
+                          )})`
+                        : 'No chapters saved offline yet.'}
+                    </p>
+                  </div>
+                  {offlineMangaChapters.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void clearAllOfflineMangaChapters()}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 ${TAP_BTN} text-xs font-bold text-[#991B1B] dark:text-rose-400 whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Clear Offline Chapters
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 

@@ -998,10 +998,10 @@ export default function App() {
       >
         <header
           className={`${headerImageSrc ? 'mhc-app-header-image' : 'mhc-app-header'} ${
-            appearance.stickyHeader ? 'sticky top-0 z-30 shadow-md' : ''
+            appearance.stickyHeader ? 'md:sticky md:top-0 md:z-30 md:shadow-md' : ''
           }`}
         >
-          <div className="px-3 sm:px-5 pt-2.5 sm:pt-3 pb-2.5 flex flex-col md:flex-row md:items-center gap-2.5 md:gap-3">
+          <div className="px-3 sm:px-5 pt-2.5 sm:pt-3 pb-2.5 flex flex-wrap md:flex-nowrap items-center justify-between gap-2 md:gap-3">
             <button
               type="button"
               onClick={() => {
@@ -1013,7 +1013,7 @@ export default function App() {
                   if (activeTab !== 'watchlist') setActiveTab('watchlist');
                 }
               }}
-              className={`flex items-center gap-2 shrink-0 text-left group ${TAP_BTN}`}
+              className={`order-1 flex items-center gap-2 shrink-0 text-left group ${TAP_BTN}`}
             >
               <MhcLogo />
               <span className="text-[14px] sm:text-[15px] font-extrabold tracking-tight text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.38)] group-hover:brightness-110 leading-tight whitespace-nowrap">
@@ -1021,7 +1021,7 @@ export default function App() {
               </span>
             </button>
 
-            <div className="flex-1 min-w-0 w-full">
+            <div className="order-3 md:order-2 flex-none md:flex-1 min-w-0 w-full md:w-auto">
               <div className="flex items-center gap-1.5 mhc-search-wrap p-1 rounded-xs shadow-inner">
                 <input
                   type="search"
@@ -1065,7 +1065,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 shrink-0 flex-wrap">
+            <div className="order-2 md:order-3 flex items-center justify-end gap-1.5 sm:gap-2 shrink-0 flex-wrap">
               <PWAInstallButton />
 
               <button
@@ -1077,7 +1077,7 @@ export default function App() {
                 }}
                 aria-label="Open layout, appearance, and player settings"
                 title="Customize layout, appearance & settings"
-                className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 ${TAP_ICON_BTN} text-xs font-bold shadow-xs whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                className={`inline-flex items-center justify-center gap-1 px-2 sm:px-2.5 py-1.5 ${TAP_ICON_BTN} text-xs font-bold shadow-xs whitespace-nowrap shrink-0 ${BTN_SILVER}`}
               >
                 <Settings className="w-3.5 h-3.5 text-[#1E4770] dark:text-[#7CC4FA]" />
                 <span className="hidden sm:inline">Settings</span>
@@ -1087,10 +1087,10 @@ export default function App() {
                 type="button"
                 onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
                 aria-label={theme === 'light' ? 'Switch to Dark Y2K theme' : 'Switch to Light Y2K theme'}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 ${TAP_BTN} text-xs font-bold shadow-xs whitespace-nowrap shrink-0 ${BTN_SILVER}`}
+                className={`inline-flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 ${TAP_ICON_BTN} text-xs font-bold shadow-xs whitespace-nowrap shrink-0 ${BTN_SILVER}`}
               >
                 {theme === 'light' ? <Moon className="w-3.5 h-3.5 text-[#1E4770]" /> : <Sun className="w-3.5 h-3.5 text-[#FBBF24]" />}
-                {theme === 'light' ? 'Dark Mode' : 'Light Mode'}
+                <span className="hidden sm:inline">{theme === 'light' ? 'Dark Mode' : 'Light Mode'}</span>
               </button>
 
               <div className="relative" ref={accountMenuRef}>
@@ -1103,7 +1103,7 @@ export default function App() {
                       onClick={() => setAccountMenuOpen((o) => !o)}
                       aria-expanded={accountMenuOpen}
                       aria-haspopup="menu"
-                      className={`px-3 py-1.5 ${TAP_BTN} text-xs font-bold shadow-xs whitespace-nowrap max-w-[160px] truncate ${BTN_GOLD}`}
+                      className={`px-2.5 sm:px-3 py-1.5 ${TAP_BTN} text-xs font-bold shadow-xs whitespace-nowrap max-w-[120px] sm:max-w-[160px] truncate ${BTN_GOLD}`}
                     >
                       {user.displayName || user.email || 'Account'}
                     </button>
@@ -1259,7 +1259,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className={`flex-1 ${isActiveMangaReader ? 'p-2.5 sm:p-3.5' : 'p-3 sm:p-5'}`}>
+        <main className={`flex-1 min-w-0 ${isActiveMangaReader ? 'p-2 sm:p-3.5' : 'p-2.5 sm:p-5'}`}>
           {[
             toastError
               ? {
