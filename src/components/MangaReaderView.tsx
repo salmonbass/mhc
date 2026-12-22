@@ -1227,6 +1227,14 @@ export function MangaReaderView({
     await enterFullscreen();
   }, [enterFullscreen, exitFullscreen]);
 
+  const toggleFsHud = useCallback(() => {
+    setFsHudVisible((prev) => {
+      if (prev) setFsOptionsOpen(false);
+      return !prev;
+    });
+    setShowTouchHint(false);
+  }, []);
+
   useEffect(() => {
     const onFsChange = () => {
       if (!document.fullscreenElement && isFullscreenRef.current) {
@@ -1748,14 +1756,6 @@ export function MangaReaderView({
       chaptersSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 60);
   };
-
-  const toggleFsHud = useCallback(() => {
-    setFsHudVisible((prev) => {
-      if (prev) setFsOptionsOpen(false);
-      return !prev;
-    });
-    setShowTouchHint(false);
-  }, []);
 
   const zoomPreset = prefs.zoomPercent || 100;
 
