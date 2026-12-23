@@ -1,4 +1,4 @@
-import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -159,6 +159,183 @@ const HEIGHT_ZOOM_CLS: Record<MangaZoomPreset, string> = {
   150: 'h-[132dvh] max-h-[132dvh] w-auto max-w-none mx-auto object-contain',
 };
 
+type VendorFullscreenDocument = Document & {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+};
+
+type VendorFullscreenElement = HTMLElement & {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+};
+
+function getNativeFullscreenElement(): Element | null {
+  if (typeof document === 'undefined') return null;
+  const d = document as VendorFullscreenDocument;
+  return d.fullscreenElement || d.webkitFullscreenElement || null;
+}
+
+async function requestNativeFullscreen(el: HTMLElement | null): Promise<void> {
+  if (!el || getNativeFullscreenElement()) return;
+  const vEl = el as VendorFullscreenElement;
+  try {
+    if (typeof vEl.requestFullscreen === 'function') {
+      await vEl.requestFullscreen();
+    } else if (typeof vEl.webkitRequestFullscreen === 'function') {
+      await vEl.webkitRequestFullscreen();
+    }
+  } catch {
+    // Portaled fixed viewport overlay remains active when native fullscreen is blocked (e.g. iOS Safari / iframes)
+  }
+}
+
+async function exitNativeFullscreen(): Promise<void> {
+  if (typeof document === 'undefined' || !getNativeFullscreenElement()) return;
+  const d = document as VendorFullscreenDocument;
+  try {
+    if (typeof d.exitFullscreen === 'function') {
+      await d.exitFullscreen();
+    } else if (typeof d.webkitExitFullscreen === 'function') {
+      await d.webkitExitFullscreen();
+    }
+  } catch {
+    // Fallback handled by React state
+  }
+}
+
+function appendRetryParam(url: string, attempt: number): string {
+  if (attempt <= 0 || url.startsWith('blob:') || url.startsWith('data:')) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}_r=${attempt}`;
+}
+
+interface MangaPageTileProps {
+  url: string;
+  pageNumber: number;
+  eager: boolean;
+  fitClass: string;
+  filterClass: string;
+  paged?: boolean;
+  onReloadChapter?: () => void;
+}
+
+const MangaPageTile = memo(function MangaPageTile({
+  url,
+  pageNumber,
+  eager,
+  fitClass,
+  filterClass,
+  paged = false,
+  onReloadChapter,
+}: MangaPageTileProps) {
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const [retryCount, setRetryCount] = useState(0);
+  const autoRetriedRef = useRef(false);
+  const retryTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setStatus('loading');
+    setRetryCount(0);
+    autoRetriedRef.current = false;
+    return () => {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
+  }, [url]);
+
+  const effectiveSrc = appendRetryParam(url, retryCount);
+
+  const handleError = () => {
+    if (!autoRetriedRef.current && !url.startsWith('blob:')) {
+      autoRetriedRef.current = true;
+      retryTimerRef.current = window.setTimeout(() => {
+        retryTimerRef.current = null;
+        setRetryCount((c) => c + 1);
+      }, 650);
+      return;
+    }
+    setStatus('error');
+  };
+
+  const handleManualRetry = (e: MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    setStatus('loading');
+    setRetryCount((c) => c + 1);
+  };
+
+  const placeholderSizing = paged
+    ? 'w-full max-w-[780px] min-h-[55dvh] sm:min-h-[68dvh]'
+    : 'w-full max-w-[780px] min-h-[380px] sm:min-h-[560px] aspect-[2/3]';
+
+  if (status === 'error') {
+    return (
+      <div
+        className={`${placeholderSizing} mx-auto bg-[#121C29] border border-[#2E4866] flex flex-col items-center justify-center gap-2.5 p-6 text-center`}
+      >
+        <p className="text-xs font-bold text-[#DCE7F2]">Page {pageNumber} failed to load</p>
+        <p className="text-[11px] text-[#93ADC7] max-w-xs">
+          The image server timed out or dropped the request.
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={handleManualRetry}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_GOLD}`}
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Retry Page
+          </button>
+          {onReloadChapter && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onReloadChapter();
+              }}
+              className={`px-3 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}
+            >
+              Reload Chapter
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={
+        status === 'loaded'
+          ? 'w-full flex justify-center'
+          : `${placeholderSizing} mx-auto relative bg-[#111822] flex items-center justify-center`
+      }
+    >
+      {status === 'loading' && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#111822]"
+        >
+          <div className="w-5 h-5 border-2 border-[#4B6B8F] border-t-[#7CC4FA] rounded-full animate-spin" />
+          <span className="text-[11px] font-bold text-[#7C96B2] tabular-nums">Page {pageNumber}</span>
+        </div>
+      )}
+      <img
+        src={effectiveSrc}
+        alt={`Page ${pageNumber}`}
+        loading={eager ? 'eager' : 'lazy'}
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onLoad={() => setStatus('loaded')}
+        onError={handleError}
+        className={`${fitClass} bg-[#111822] select-none transition-opacity duration-150 ${
+          status === 'loaded' ? 'opacity-100' : 'opacity-0'
+        } ${filterClass}`}
+      />
+    </div>
+  );
+});
+
 export function MangaReaderView({
   session,
   entries,
@@ -243,10 +420,12 @@ export function MangaReaderView({
     key: string;
     pages: MangaPageImage[];
     warning?: string;
-    imgs?: HTMLImageElement[];
   } | null>(null);
   const offlineRevokeRef = useRef<(() => void) | null>(null);
+  const readingOfflineMetaRef = useRef<OfflineMangaChapterMeta | null>(null);
+  readingOfflineMetaRef.current = readingOfflineMeta;
   const warmedPageUrlsRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const visiblePageRatiosRef = useRef<Map<number, number>>(new Map());
   const lastReloadNonceRef = useRef<number>(0);
   const syncedTotalKeyRef = useRef<string>('');
   const syncedCompletedKeyRef = useRef<string>('');
@@ -284,6 +463,10 @@ export function MangaReaderView({
   onUpdateSessionRef.current = onUpdateSession;
   const onOpenRelatedAnimeRef = useRef(onOpenRelatedAnime);
   onOpenRelatedAnimeRef.current = onOpenRelatedAnime;
+  const onUpdateReadingProgressRef = useRef(onUpdateReadingProgress);
+  onUpdateReadingProgressRef.current = onUpdateReadingProgress;
+  const loadedMediaRef = useRef<AniListMangaMedia | null>(loadedMedia);
+  loadedMediaRef.current = loadedMedia;
 
   const updatePrefs = useCallback((patch: Partial<typeof prefs>) => {
     setPrefs((prev) => {
@@ -320,20 +503,24 @@ export function MangaReaderView({
   const seriesOfflineRef = useRef(seriesOfflineChapters);
   seriesOfflineRef.current = seriesOfflineChapters;
 
+  const currentEntryRef = useRef(currentEntry);
+  currentEntryRef.current = currentEntry;
+
   // Fetch AniList detail metadata & relations when opening an AniList-backed manga
   useEffect(() => {
     const anilistId = session?.anilistId || currentEntry?.anilistId;
-    if (!session || !anilistId) {
+    if (!session?.mangaKey || !anilistId) {
       setLoadedMedia(null);
       setLoadingMedia(false);
       return;
     }
+    const existing = loadedMediaRef.current;
     if (session.anilistMedia?.id === anilistId && session.anilistMedia.relations) {
       setLoadedMedia(session.anilistMedia);
       setLoadingMedia(false);
       return;
     }
-    if (loadedMedia?.id === anilistId && loadedMedia.relations) {
+    if (existing?.id === anilistId && existing.relations) {
       return;
     }
     if (session.anilistMedia?.id === anilistId) {
@@ -353,7 +540,7 @@ export function MangaReaderView({
     return () => {
       cancelled = true;
     };
-  }, [currentEntry?.anilistId, loadedMedia?.id, loadedMedia?.relations, session]);
+  }, [currentEntry?.anilistId, session?.anilistId, session?.anilistMedia, session?.mangaKey]);
 
   const connectedRelations = useMemo(() => getConnectedMangaRelations(loadedMedia), [loadedMedia]);
 
@@ -469,7 +656,20 @@ export function MangaReaderView({
 
   useEffect(() => {
     setFallbackNotice(null);
-  }, [session?.mangaKey]);
+    setSourceMatches([]);
+    setSeriesDetail((prev) => {
+      if (!prev) return null;
+      return session?.sourceMangaId && prev.sourceMangaId === session.sourceMangaId ? prev : null;
+    });
+    resolvedSeriesKeyRef.current = '';
+    visiblePageRatiosRef.current.clear();
+  }, [session?.mangaKey, session?.sourceMangaId]);
+
+  // Truncate pageRefs when switching to a shorter chapter so detached DOM nodes can be GC'd
+  useEffect(() => {
+    pageRefs.current.length = pages.length;
+    visiblePageRatiosRef.current.clear();
+  }, [pages.length, session?.chapterId]);
 
   // Resolve source match and automatically fall back across installed/built-in sources if a source has 0 chapters
   useEffect(() => {
@@ -645,7 +845,30 @@ export function MangaReaderView({
     const activeSrcId = session.sourceId || 'weebcentral';
     const activeChapterId = session.chapterId;
     const activeChapterNum = session.chapterNumber ?? 0;
-    const activeChapterUrl = activeChapterId.startsWith('http') ? activeChapterId : undefined;
+    const activeChapterHintUrl =
+      chaptersAsc.find((c) => c.id === activeChapterId)?.url ||
+      (activeChapterId.startsWith('http') ? activeChapterId : undefined);
+    const activeChapterUrl = activeChapterHintUrl;
+    const forceBypass = reloadNonce !== lastReloadNonceRef.current;
+    lastReloadNonceRef.current = reloadNonce;
+
+    // Avoid tearing down an active offline reading session when connectivity toggles back online
+    if (
+      !forceBypass &&
+      readingOfflineMetaRef.current &&
+      readingOfflineMetaRef.current.mangaKey === session.mangaKey &&
+      readingOfflineMetaRef.current.chapterId === activeChapterId &&
+      pages.length > 0
+    ) {
+      return;
+    }
+
+    const resolveStartIdx = (len: number) => {
+      if (len <= 0) return 0;
+      const requested = session.startPage ?? 0;
+      if (requested < 0) return len - 1;
+      return Math.min(len - 1, Math.max(0, requested));
+    };
 
     const applyLoadedPages = (
       chId: string,
@@ -662,24 +885,20 @@ export function MangaReaderView({
       setPagesWarning(warning || null);
       setPages(loadedPages);
       if (opts?.markRead) setReadChaptersMap(markChapterReadLocal(session.mangaKey, chId, true));
-      const startIdx = Math.min(loadedPages.length - 1, Math.max(0, session.startPage || 0));
+      const startIdx = resolveStartIdx(loadedPages.length);
       setCurrentPage(startIdx);
       if (opts?.resetJump) initialJumpDoneRef.current = '';
       recordRecentlyRead(session.mangaKey, chNum, startIdx, loadedPages.length);
-      if (opts?.syncProgress && currentEntry) {
-        void onUpdateReadingProgress(currentEntry.mangaKey, chId, chNum, startIdx, loadedPages.length, true);
+      const entry = currentEntryRef.current;
+      if (opts?.syncProgress && entry) {
+        void onUpdateReadingProgressRef.current(entry.mangaKey, chId, chNum, startIdx, loadedPages.length, true);
       }
     };
 
     const preloadKey = `${session.chapterId}:${session.sourceId}`;
-    if (preloadedPagesRef.current && preloadedPagesRef.current.key === preloadKey) {
+    if (!forceBypass && preloadedPagesRef.current && preloadedPagesRef.current.key === preloadKey) {
       const pre = preloadedPagesRef.current;
       preloadedPagesRef.current = null;
-      if (pre.imgs?.length) {
-        for (const img of pre.imgs) {
-          if (img.src) warmedPageUrlsRef.current.set(img.src, img);
-        }
-      }
       applyLoadedPages(activeChapterId, activeChapterNum, pre.pages, pre.warning, {
         markRead: true,
         resetJump: true,
@@ -688,8 +907,6 @@ export function MangaReaderView({
       return;
     }
 
-    const forceBypass = reloadNonce !== lastReloadNonceRef.current;
-    lastReloadNonceRef.current = reloadNonce;
 
     if (!forceBypass) {
       const cached = getCachedMangaChapterPages(activeSrcId, activeChapterId, activeChapterUrl, effectiveBaseUrl);
@@ -835,50 +1052,67 @@ export function MangaReaderView({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.chapterId, session?.sourceId, reloadNonce, isOnline]);
+  }, [session?.mangaKey, session?.chapterId, session?.sourceId, reloadNonce, isOnline]);
 
   // Scroll to startPage once in vertical mode
   useEffect(() => {
     if (!session?.chapterId || prefs.readingMode !== 'vertical' || pages.length === 0) return;
-    const key = `${session.chapterId}:${session.startPage || 0}`;
+    const key = `${session.chapterId}:${session.startPage ?? 0}`;
     if (initialJumpDoneRef.current === key) return;
     initialJumpDoneRef.current = key;
 
-    const targetIdx = Math.min(pages.length - 1, Math.max(0, session.startPage || 0));
+    const requested = session.startPage ?? 0;
+    const targetIdx = requested < 0 ? pages.length - 1 : Math.min(pages.length - 1, Math.max(0, requested));
     if (targetIdx > 0) {
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
         pageRefs.current[targetIdx]?.scrollIntoView({ behavior: 'auto', block: 'start' });
       }, 120);
+      return () => window.clearTimeout(timer);
     }
   }, [pages.length, prefs.readingMode, session?.chapterId, session?.startPage]);
 
-  // Track visible page in vertical mode
+  // Track visible page in vertical mode without tearing down the observer when progress updates
   useEffect(() => {
     if (!session?.chapterId || prefs.readingMode !== 'vertical' || pages.length === 0) return;
+    const activeChapterId = session.chapterId;
+    const totalPages = pages.length;
+    const ratios = visiblePageRatiosRef.current;
+    ratios.clear();
 
     const observer = new IntersectionObserver(
       (entriesList) => {
+        for (const item of entriesList) {
+          const idx = Number((item.target as HTMLElement).dataset.pageIndex);
+          if (!Number.isInteger(idx)) continue;
+          if (item.isIntersecting && item.intersectionRatio > 0) {
+            ratios.set(idx, item.intersectionRatio);
+          } else {
+            ratios.delete(idx);
+          }
+        }
         let bestIdx = -1;
         let bestRatio = 0;
-        for (const item of entriesList) {
-          if (!item.isIntersecting) continue;
-          const idx = Number((item.target as HTMLElement).dataset.pageIndex);
-          if (Number.isInteger(idx) && item.intersectionRatio >= bestRatio) {
-            bestRatio = item.intersectionRatio;
+        for (const [idx, ratio] of ratios.entries()) {
+          if (ratio > bestRatio || (ratio === bestRatio && idx < bestIdx)) {
+            bestRatio = ratio;
             bestIdx = idx;
           }
         }
         if (bestIdx >= 0) {
-          setCurrentPage(bestIdx);
-          recordRecentlyRead(session.mangaKey, session.chapterNumber ?? 0, bestIdx, pages.length);
-          if (currentEntry && session.chapterId) {
-            const flush = bestIdx >= pages.length - 1;
-            void onUpdateReadingProgress(
-              currentEntry.mangaKey,
-              session.chapterId,
-              session.chapterNumber ?? 0,
+          const liveSession = sessionRef.current;
+          const liveEntry = currentEntryRef.current;
+          setCurrentPage((prev) => (prev === bestIdx ? prev : bestIdx));
+          if (liveSession) {
+            recordRecentlyRead(liveSession.mangaKey, liveSession.chapterNumber ?? 0, bestIdx, totalPages);
+          }
+          if (liveEntry && liveSession?.chapterId === activeChapterId) {
+            const flush = bestIdx >= totalPages - 1;
+            void onUpdateReadingProgressRef.current(
+              liveEntry.mangaKey,
+              activeChapterId,
+              liveSession.chapterNumber ?? 0,
               bestIdx,
-              pages.length,
+              totalPages,
               flush
             );
           }
@@ -886,7 +1120,7 @@ export function MangaReaderView({
       },
       {
         root: isFullscreen ? fullscreenScrollRef.current : null,
-        threshold: [0.15, 0.45],
+        threshold: [0.15, 0.45, 0.75],
       }
     );
 
@@ -894,16 +1128,7 @@ export function MangaReaderView({
       if (el) observer.observe(el);
     }
     return () => observer.disconnect();
-  }, [
-    currentEntry,
-    isFullscreen,
-    onUpdateReadingProgress,
-    pages.length,
-    prefs.readingMode,
-    session?.chapterId,
-    session?.chapterNumber,
-    session?.mangaKey,
-  ]);
+  }, [isFullscreen, pages.length, prefs.readingMode, session?.chapterId]);
 
   // Reset per-chapter warmed page cache when switching chapters
   useEffect(() => {
@@ -915,10 +1140,11 @@ export function MangaReaderView({
     };
   }, [session?.chapterId]);
 
-  // Preload a sliding lookahead window around currentPage without aborting overlapping pages
+  // Preload a bounded sliding lookahead window around currentPage so mobile RAM stays lean
   useEffect(() => {
     if (!session?.chapterId || pages.length === 0) return;
-    const lookahead = appearance.dataSaverMode ? 2 : 4;
+    const isNarrow = typeof window !== 'undefined' && window.innerWidth < 768;
+    const lookahead = appearance.dataSaverMode ? 1 : isNarrow ? 2 : 4;
     const anchor = Math.max(0, Math.min(pages.length - 1, currentPage));
     const windowUrls = new Set<string>();
     for (let offset = 0; offset <= lookahead; offset += 1) {
@@ -931,14 +1157,14 @@ export function MangaReaderView({
 
     const activeImgs = warmedPageUrlsRef.current;
     for (const [u, img] of activeImgs.entries()) {
-      if (!windowUrls.has(u) && !img.complete) {
-        img.src = '';
+      if (!windowUrls.has(u)) {
+        if (!img.complete) img.src = '';
         activeImgs.delete(u);
       }
     }
 
     for (const u of windowUrls) {
-      if (activeImgs.has(u)) continue;
+      if (activeImgs.has(u) || u.startsWith('blob:')) continue;
       const img = new Image();
       img.referrerPolicy = 'no-referrer';
       img.decoding = 'async';
@@ -990,7 +1216,8 @@ export function MangaReaderView({
 
     const activeSrcId = session.sourceId || 'weebcentral';
     let cancelled = false;
-    const keptImgs: HTMLImageElement[] = [];
+    const inFlightImgs: HTMLImageElement[] = [];
+    const maxWarmPages = typeof window !== 'undefined' && window.innerWidth < 768 ? 6 : 10;
 
     const warmImageBatch = (urls: string[]) =>
       new Promise<void>((resolve) => {
@@ -1010,7 +1237,7 @@ export function MangaReaderView({
           img.onload = done;
           img.onerror = done;
           img.src = u;
-          keptImgs.push(img);
+          inFlightImgs.push(img);
         }
         window.setTimeout(resolve, 4000);
       });
@@ -1020,7 +1247,7 @@ export function MangaReaderView({
       await new Promise((r) => window.setTimeout(r, 900));
       if (cancelled || !nextChapter) return;
       const ch = nextChapter;
-      const chUrl = ch.id.startsWith('http') ? ch.id : undefined;
+      const chUrl = ch.url || (ch.id.startsWith('http') ? ch.id : undefined);
       try {
         setPreloadStatus('preloading');
         setPreloadedChapterNum(ch.chapterNumber);
@@ -1034,13 +1261,13 @@ export function MangaReaderView({
           key: `${ch.id}:${activeSrcId}`,
           pages: res.pages,
           warning: res.warning,
-          imgs: keptImgs,
         };
 
-        const urls = res.pages.map((p) => p.url);
-        for (let offset = 0; offset < urls.length; offset += 4) {
+        // Warm only the opening pages into browser HTTP cache to avoid mobile RAM/OOM pressure
+        const urls = res.pages.slice(0, maxWarmPages).map((p) => p.url);
+        for (let offset = 0; offset < urls.length; offset += 3) {
           if (cancelled) return;
-          await warmImageBatch(urls.slice(offset, offset + 4));
+          await warmImageBatch(urls.slice(offset, offset + 3));
         }
 
         if (!cancelled) {
@@ -1054,10 +1281,12 @@ export function MangaReaderView({
     void runPreload();
     return () => {
       cancelled = true;
-      for (const img of keptImgs) {
+      for (const img of inFlightImgs) {
         img.onload = null;
         img.onerror = null;
+        if (!img.complete) img.src = '';
       }
+      inFlightImgs.length = 0;
     };
   }, [
     appearance.dataSaverMode,
@@ -1088,13 +1317,15 @@ export function MangaReaderView({
         startPage,
       });
       if (isFullscreen) {
-        fullscreenScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        fullscreenScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
       } else {
         readerContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     },
     [isFullscreen, onUpdateSession, seriesDetail, session]
   );
+
+  const handleSelectChapter = useCallback((ch: MangaChapterItem) => openChapter(ch, 0), [openChapter]);
 
   const jumpToPageIndex = useCallback(
     (rawIndex: number) => {
@@ -1130,7 +1361,7 @@ export function MangaReaderView({
       if (!session?.chapterId || pages.length === 0) return;
       const target = currentPage + delta;
       if (target < 0) {
-        if (prevChapter) openChapter(prevChapter, 0);
+        if (prevChapter) openChapter(prevChapter, -1);
         return;
       }
       if (target >= pages.length) {
@@ -1150,9 +1381,9 @@ export function MangaReaderView({
         );
       }
       if (isFullscreen) {
-        fullscreenScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        fullscreenScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
       } else {
-        readerContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        readerContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
       }
     },
     [
@@ -1173,13 +1404,7 @@ export function MangaReaderView({
     setIsFullscreen(false);
     setFsOptionsOpen(false);
     setShowTouchHint(false);
-    if (typeof document !== 'undefined' && document.fullscreenElement) {
-      try {
-        await document.exitFullscreen();
-      } catch {
-        // Fallback handled by state
-      }
-    }
+    await exitNativeFullscreen();
     if (!fromPopstate && fsHistoryPushedRef.current) {
       fsHistoryPushedRef.current = false;
       const stateObj = window.history.state as Record<string, unknown> | null;
@@ -1209,18 +1434,13 @@ export function MangaReaderView({
       }
     }
 
-    const docEl = typeof document !== 'undefined' ? document.documentElement : null;
-    if (docEl && typeof docEl.requestFullscreen === 'function' && !document.fullscreenElement) {
-      try {
-        await docEl.requestFullscreen();
-      } catch {
-        // Portaled fixed viewport overlay remains active when native fullscreen is blocked (e.g. iOS Safari / iframes)
-      }
+    if (typeof document !== 'undefined') {
+      await requestNativeFullscreen(document.documentElement);
     }
   }, [prefs.hideFullscreenOverlay]);
 
   const toggleFullscreen = useCallback(async () => {
-    if (document.fullscreenElement || isFullscreenRef.current) {
+    if (getNativeFullscreenElement() || isFullscreenRef.current) {
       await exitFullscreen(false);
       return;
     }
@@ -1237,7 +1457,7 @@ export function MangaReaderView({
 
   useEffect(() => {
     const onFsChange = () => {
-      if (!document.fullscreenElement && isFullscreenRef.current) {
+      if (!getNativeFullscreenElement() && isFullscreenRef.current) {
         void exitFullscreen(false);
       }
     };
@@ -1247,9 +1467,11 @@ export function MangaReaderView({
       }
     };
     document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
     window.addEventListener('popstate', onPopState);
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
       window.removeEventListener('popstate', onPopState);
     };
   }, [exitFullscreen]);
@@ -1280,9 +1502,7 @@ export function MangaReaderView({
 
   useEffect(() => {
     return () => {
-      if (document.fullscreenElement) {
-        void document.exitFullscreen().catch(() => {});
-      }
+      void exitNativeFullscreen();
       if (fsHistoryPushedRef.current) {
         fsHistoryPushedRef.current = false;
         const stateObj = window.history.state as Record<string, unknown> | null;
@@ -1584,6 +1804,133 @@ export function MangaReaderView({
     [chaptersAsc, currentEntry, readSet]
   );
 
+  const handleSelectSourceMatch = useCallback((match: MangaSearchResult) => {
+    const live = sessionRef.current;
+    if (!live) return;
+    resolvedSeriesKeyRef.current = '';
+    setFallbackNotice(null);
+    onUpdateSessionRef.current({
+      ...live,
+      sourceId: match.sourceId,
+      sourceMangaId: match.sourceMangaId,
+      sourceUrl: match.sourceUrl,
+      baseUrl: match.baseUrl,
+      chapterId: undefined,
+      chapterTitle: undefined,
+      chapterNumber: undefined,
+      startPage: 0,
+    });
+  }, []);
+
+  const handleReloadPages = useCallback(() => setReloadNonce((n) => n + 1), []);
+
+  const handleOpenOfflineChapter = useCallback((meta: OfflineMangaChapterMeta) => {
+    onUpdateSessionRef.current({
+      mangaKey: meta.mangaKey,
+      title: meta.title,
+      coverImage: meta.coverImage,
+      anilistId: meta.anilistId,
+      sourceId: meta.sourceId,
+      sourceMangaId: meta.sourceMangaId,
+      sourceUrl: meta.sourceUrl,
+      baseUrl: meta.baseUrl,
+      chapterId: meta.chapterId,
+      chapterTitle: meta.chapterTitle,
+      chapterNumber: meta.chapterNumber,
+      startPage: 0,
+    });
+  }, []);
+
+  const downloadCtxRef = useRef({
+    activeTitle: '',
+    posterUrl: '',
+    anilistId: undefined as number | undefined,
+    effectiveBaseUrl: undefined as string | undefined,
+    effectiveTotalChapters: 0,
+    seriesDetail: null as MangaSeriesDetail | null,
+    isOnline: true,
+  });
+  downloadCtxRef.current = {
+    activeTitle:
+      (loadedMedia && getMangaDisplayTitle(loadedMedia)) ||
+      currentEntry?.title ||
+      seriesDetail?.title ||
+      session?.title ||
+      '',
+    posterUrl:
+      loadedMedia?.coverImage.extraLarge ||
+      loadedMedia?.coverImage.large ||
+      currentEntry?.coverImage ||
+      seriesDetail?.coverImage ||
+      session?.coverImage ||
+      '',
+    anilistId: session?.anilistId || currentEntry?.anilistId,
+    effectiveBaseUrl,
+    effectiveTotalChapters,
+    seriesDetail,
+    isOnline,
+  };
+
+  const buildOfflineChapterPayload = useCallback((ch: MangaChapterItem) => {
+    const live = sessionRef.current!;
+    const ctx = downloadCtxRef.current;
+    return {
+      mangaKey: live.mangaKey,
+      anilistId: ctx.anilistId,
+      title: ctx.activeTitle,
+      coverImage: ctx.posterUrl,
+      sourceId: ctx.seriesDetail?.sourceId || live.sourceId || 'weebcentral',
+      sourceMangaId: ctx.seriesDetail?.sourceMangaId || live.sourceMangaId,
+      sourceUrl: ctx.seriesDetail?.sourceUrl || live.sourceUrl || '',
+      baseUrl: ctx.effectiveBaseUrl,
+      chapterId: ch.id,
+      chapterTitle: ch.title,
+      chapterNumber: ch.chapterNumber,
+      totalChapters: ctx.effectiveTotalChapters,
+    };
+  }, []);
+
+  const handleDownloadChapter = useCallback(
+    async (ch: MangaChapterItem) => {
+      if (!sessionRef.current) return;
+      if (!downloadCtxRef.current.isOnline) {
+        setLocalDlError('Connect to the internet to download this chapter.');
+        return;
+      }
+      setLocalDlError(null);
+      setBatchNotice(null);
+      try {
+        await startOfflineMangaChapterDownload(buildOfflineChapterPayload(ch));
+      } catch (err) {
+        if (!(err instanceof DOMException && err.name === 'AbortError')) {
+          setLocalDlError(err instanceof Error ? err.message : 'Chapter download failed.');
+        }
+      }
+    },
+    [buildOfflineChapterPayload]
+  );
+
+  const handleDownloadMultipleChapters = useCallback(
+    async (list: MangaChapterItem[]) => {
+      if (!sessionRef.current) return;
+      if (!downloadCtxRef.current.isOnline) {
+        setLocalDlError('Connect to the internet to queue offline chapters.');
+        return;
+      }
+      if (list.length === 0) return;
+      setLocalDlError(null);
+      const added = await enqueueBatchOfflineMangaDownloads(
+        list.map((ch) => buildOfflineChapterPayload(ch))
+      );
+      setBatchNotice(
+        added > 0
+          ? `Queued ${added} chapter${added === 1 ? '' : 's'} for offline reading.`
+          : 'Those chapters are already saved or queued.'
+      );
+    },
+    [buildOfflineChapterPayload]
+  );
+
   // --- Continue Reading Hub when no session is active (mirrors TheaterView -> ContinueWatchingView) ---
   if (!session) {
     return (
@@ -1591,22 +1938,7 @@ export function MangaReaderView({
         entries={entries}
         userName={userName}
         onOpenEntry={onOpenEntry}
-        onOpenOfflineChapter={(meta) =>
-          onUpdateSession({
-            mangaKey: meta.mangaKey,
-            title: meta.title,
-            coverImage: meta.coverImage,
-            anilistId: meta.anilistId,
-            sourceId: meta.sourceId,
-            sourceMangaId: meta.sourceMangaId,
-            sourceUrl: meta.sourceUrl,
-            baseUrl: meta.baseUrl,
-            chapterId: meta.chapterId,
-            chapterTitle: meta.chapterTitle,
-            chapterNumber: meta.chapterNumber,
-            startPage: 0,
-          })
-        }
+        onOpenOfflineChapter={handleOpenOfflineChapter}
         onUpdateEntry={onUpdateEntry}
         onStepChapter={onStepChapter}
         onEditEntry={onEditEntry}
@@ -1687,53 +2019,6 @@ export function MangaReaderView({
     downloadError && downloadError.mangaKey === session.mangaKey ? downloadError.message : null;
   const displayedDlError = localDlError || activeSeriesDownloadError;
 
-  const buildOfflineChapterPayload = (ch: MangaChapterItem) => ({
-    mangaKey: session.mangaKey,
-    anilistId,
-    title: activeTitle,
-    coverImage: posterUrl,
-    sourceId: seriesDetail?.sourceId || session.sourceId || 'weebcentral',
-    sourceMangaId: seriesDetail?.sourceMangaId || session.sourceMangaId,
-    sourceUrl: seriesDetail?.sourceUrl || session.sourceUrl || '',
-    baseUrl: effectiveBaseUrl,
-    chapterId: ch.id,
-    chapterTitle: ch.title,
-    chapterNumber: ch.chapterNumber,
-    totalChapters: effectiveTotalChapters,
-  });
-
-  const handleDownloadChapter = async (ch: MangaChapterItem) => {
-    if (!isOnline) {
-      setLocalDlError('Connect to the internet to download this chapter.');
-      return;
-    }
-    setLocalDlError(null);
-    setBatchNotice(null);
-    try {
-      await startOfflineMangaChapterDownload(buildOfflineChapterPayload(ch));
-    } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
-        setLocalDlError(err instanceof Error ? err.message : 'Chapter download failed.');
-      }
-    }
-  };
-
-  const handleDownloadMultipleChapters = async (list: MangaChapterItem[]) => {
-    if (!isOnline) {
-      setLocalDlError('Connect to the internet to queue offline chapters.');
-      return;
-    }
-    if (list.length === 0) return;
-    setLocalDlError(null);
-    const added = await enqueueBatchOfflineMangaDownloads(
-      list.map((ch) => buildOfflineChapterPayload(ch))
-    );
-    setBatchNotice(
-      added > 0
-        ? `Queued ${added} chapter${added === 1 ? '' : 's'} for offline reading.`
-        : 'Those chapters are already saved or queued.'
-    );
-  };
 
   const handleMangaChapterCommit = async (nextChapter: number) => {
     if (!currentEntry) return;
@@ -1777,6 +2062,14 @@ export function MangaReaderView({
           : isFullscreen && zoomPreset === 100
             ? 'w-full max-w-[1400px] mx-auto h-auto'
             : WIDTH_ZOOM_CLS[zoomPreset];
+
+  const imgFilterCls = `${
+    appearance.readerBrightness === 85
+      ? 'brightness-85'
+      : appearance.readerBrightness === 70
+        ? 'brightness-70'
+        : ''
+  } ${appearance.readerWarmTint ? 'sepia-[0.18]' : ''}`;
 
   const renderFitAndZoomSelects = (fitLabel: string, zoomLabel: string, compact: boolean) => (
     <>
@@ -1998,19 +2291,12 @@ export function MangaReaderView({
               data-page-index={idx}
               className={`w-full flex justify-center ${needsHorizontalScroll ? 'overflow-x-auto' : ''}`}
             >
-              <img
-                src={p.url}
-                alt={`Page ${idx + 1}`}
-                loading={Math.abs(idx - currentPage) <= 3 ? 'eager' : 'lazy'}
-                decoding="async"
-                referrerPolicy="no-referrer"
-                className={`${imgFitCls} bg-[#111822] select-none ${
-                  appearance.readerBrightness === 85
-                    ? 'brightness-85'
-                    : appearance.readerBrightness === 70
-                      ? 'brightness-70'
-                      : ''
-                } ${appearance.readerWarmTint ? 'sepia-[0.18]' : ''}`}
+              <MangaPageTile
+                url={p.url}
+                pageNumber={idx + 1}
+                eager={Math.abs(idx - currentPage) <= 2}
+                fitClass={imgFitCls}
+                filterClass={imgFilterCls}
               />
             </div>
           ))}
@@ -2051,7 +2337,7 @@ export function MangaReaderView({
           <div
             onClick={handlePagedCanvasClick}
             onTouchStart={(e) => {
-              if (e.touches.length !== 1) return;
+              if (e.touches.length !== 1 || needsHorizontalScroll) return;
               swipeTouchRef.current = {
                 x: e.touches[0].clientX,
                 y: e.touches[0].clientY,
@@ -2061,7 +2347,7 @@ export function MangaReaderView({
             onTouchEnd={(e) => {
               const start = swipeTouchRef.current;
               swipeTouchRef.current = null;
-              if (!start || e.changedTouches.length !== 1) return;
+              if (!start || needsHorizontalScroll || e.changedTouches.length !== 1) return;
               const dx = e.changedTouches[0].clientX - start.x;
               const dy = e.changedTouches[0].clientY - start.y;
               const dt = performance.now() - start.time;
@@ -2078,17 +2364,14 @@ export function MangaReaderView({
             } ${needsHorizontalScroll ? 'overflow-auto' : ''}`}
           >
             {pages[currentPage] && (
-              <img
-                src={pages[currentPage].url}
-                alt={`Page ${currentPage + 1}`}
-                referrerPolicy="no-referrer"
-                className={`${imgFitCls} bg-[#111822] select-none ${
-                  appearance.readerBrightness === 85
-                    ? 'brightness-85'
-                    : appearance.readerBrightness === 70
-                      ? 'brightness-70'
-                      : ''
-                } ${appearance.readerWarmTint ? 'sepia-[0.18]' : ''}`}
+              <MangaPageTile
+                url={pages[currentPage].url}
+                pageNumber={currentPage + 1}
+                eager
+                paged
+                fitClass={imgFitCls}
+                filterClass={imgFilterCls}
+                onReloadChapter={handleReloadPages}
               />
             )}
           </div>
@@ -3054,7 +3337,7 @@ export function MangaReaderView({
           seriesError={seriesError}
           sourceId={session.sourceId}
           isOnline={isOnline}
-          onSelectChapter={(ch) => openChapter(ch, 0)}
+          onSelectChapter={handleSelectChapter}
           onToggleChapterRead={handleToggleSingleChapterRead}
           onMarkPreviousRead={handleMarkPreviousRead}
           onMarkAllRead={handleMarkAllChaptersRead}
@@ -3076,18 +3359,7 @@ export function MangaReaderView({
         activeSourceMangaId={session.sourceMangaId}
         connectedRelations={connectedRelations}
         mangaByAnilistMap={mangaByAnilistMap}
-        onSelectSourceMatch={(match) =>
-          onUpdateSession({
-            ...session,
-            sourceId: match.sourceId,
-            sourceMangaId: match.sourceMangaId,
-            sourceUrl: match.sourceUrl,
-            baseUrl: match.baseUrl,
-            chapterId: undefined,
-            chapterTitle: undefined,
-            chapterNumber: undefined,
-          })
-        }
+        onSelectSourceMatch={handleSelectSourceMatch}
         onOpenRelated={handleOpenRelated}
         onUpdateEntry={onUpdateEntry}
       />

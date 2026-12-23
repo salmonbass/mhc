@@ -171,6 +171,8 @@ export function DiscoverView({
     };
   }, [activeWatchlistIdsKey, mode]);
 
+  const suggestedEntriesGate = sort === 'SUGGESTED' ? hasEntries : false;
+
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
@@ -241,7 +243,7 @@ export function DiscoverView({
     return () => {
       cancelled = true;
     };
-  }, [activeQuery, filterPage, filters, hasEntries, malConnected, malUsername, mode, sort, suggestRefreshNonce]);
+  }, [activeQuery, filterPage, filters, malConnected, malUsername, mode, sort, suggestRefreshNonce, suggestedEntriesGate]);
 
   const handleTrack = async (media: AniListMedia) => {
     setTrackingId(media.id);
@@ -383,8 +385,8 @@ export function DiscoverView({
   );
 
   const hiddenGridCount = useMemo(
-    () => (hideInWatchlist ? items.filter((m) => entryMap.has(m.id)).length : 0),
-    [entryMap, hideInWatchlist, items]
+    () => (hideInWatchlist && (mode === 'discover' || activeQuery) ? Math.max(0, items.length - gridItems.length) : 0),
+    [activeQuery, gridItems.length, hideInWatchlist, items.length, mode]
   );
 
   const hiddenAiringCount = useMemo(

@@ -272,10 +272,15 @@ export function MangaLibraryView({
   const [sortBy, setSortBy] = useState<SortOption>(() => appearance.defaultListSort);
   const [layout, setLayout] = useState<ListLayout>(() => appearance.defaultMangaLayout);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [renderLimit, setRenderLimit] = useState(120);
 
   useEffect(() => {
     setLayout(appearance.defaultMangaLayout);
   }, [appearance.defaultMangaLayout]);
+
+  useEffect(() => {
+    setRenderLimit(120);
+  }, [collectionFilter, genreFilter, layout, searchQuery, sortBy, statusFilter]);
 
   const handleSelectLayout = (next: ListLayout) => {
     setLayout(next);
@@ -354,6 +359,11 @@ export function MangaLibraryView({
     });
     return list;
   }, [collectionFilter, entries, genreFilter, searchQuery, sortBy, statusFilter]);
+
+  const visibleEntries = useMemo(
+    () => (filteredEntries.length > renderLimit ? filteredEntries.slice(0, renderLimit) : filteredEntries),
+    [filteredEntries, renderLimit]
+  );
 
   const firstName = userName?.trim().split(/\s+/)[0] || '';
   const hasFilters = statusFilter !== 'all' || collectionFilter !== 'ALL' || genreFilter !== 'ALL' || Boolean(searchQuery);
@@ -622,7 +632,7 @@ export function MangaLibraryView({
           ) : layout === 'boxes' ? (
             <MediaDisplayStage className="p-4">
               <div className={getCatalogGridClass(appearance.gridDensity, 'boxes')}>
-                {filteredEntries.map((item) => {
+                {visibleEntries.map((item) => {
                   const offlineCount = offlineCountBySeries.get(item.mangaKey) || 0;
                   return (
                   <article
@@ -684,7 +694,7 @@ export function MangaLibraryView({
                     : ''
                 }`}
               >
-                {filteredEntries.map((item, idx) => (
+                {visibleEntries.map((item, idx) => (
                   <MangaLibraryRow
                     key={item.mangaKey}
                     item={item}
@@ -702,6 +712,24 @@ export function MangaLibraryView({
                 ))}
               </div>
             </MediaDisplayStage>
+          )}
+          {filteredEntries.length > renderLimit && (
+            <div className="px-4 py-3 bg-[#F4F8FC] dark:bg-[#131E2C] border-t border-[#C6D7E8] dark:border-[#2E4866] flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setRenderLimit((n) => n + 120)}
+                className={`px-3.5 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}
+              >
+                Show {Math.min(120, filteredEntries.length - renderLimit)} More ({filteredEntries.length - renderLimit} remaining)
+              </button>
+              <button
+                type="button"
+                onClick={() => setRenderLimit(filteredEntries.length)}
+                className={`px-3.5 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}
+              >
+                Show All {filteredEntries.length}
+              </button>
+            </div>
           )}
             </section>
           </div>

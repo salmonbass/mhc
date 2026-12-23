@@ -978,6 +978,50 @@ export default function App() {
     }
   };
 
+  const handleUpdateMangaSession = useCallback((next: MangaReaderSession | null) => {
+    if (!next) setMangaOriginTab(null);
+    setMangaSession(next);
+  }, []);
+
+  const handleOpenRelatedAnimeFromManga = useCallback(
+    (animeId: number) => {
+      captureOutgoingScroll('anime:theater');
+      setMediaMode('anime');
+      const trackedAnime = entryMap.get(animeId);
+      if (trackedAnime) {
+        startStream(
+          trackedAnime.anilistId,
+          getNextEpisodeForEntry(trackedAnime),
+          trackedAnime.preferredLang || preferences.preferredLang,
+          trackedAnime,
+          undefined,
+          true
+        );
+      } else {
+        setReturnToMangaFromTheater(true);
+        setStreamOriginTab(null);
+        setTheaterSession({
+          anilistId: animeId,
+          episode: 1,
+          lang: preferences.preferredLang,
+          autoplay: preferences.autoplay,
+          startSeconds: 0,
+        });
+        setActiveTab('theater');
+      }
+    },
+    [captureOutgoingScroll, entryMap, preferences.autoplay, preferences.preferredLang, startStream]
+  );
+
+  const handleMangaGoLibrary = useCallback(() => navigateToMangaTab('library'), [navigateToMangaTab]);
+  const handleMangaGoBrowse = useCallback(() => navigateToMangaTab('browse', 'discover'), [navigateToMangaTab]);
+  const handleMangaBackFromReader = useCallback(() => {
+    if (!mangaOriginTab || mangaOriginTab === 'reader') return;
+    captureOutgoingScroll();
+    setMangaTab(mangaOriginTab);
+    setMangaOriginTab(null);
+  }, [captureOutgoingScroll, mangaOriginTab]);
+
   const malLabel = mal.malStatus.connected
     ? `MAL Synced (@${mal.malStatus.username || preferences.malUsername})`
     : 'Link MyAnimeList';
@@ -1491,54 +1535,18 @@ export default function App() {
                 mangaByAnilistMap={mangaByAnilistMap}
                 installedSources={installedSources}
                 userName={user?.displayName || ''}
-                onUpdateSession={(next) => {
-                  if (!next) setMangaOriginTab(null);
-                  setMangaSession(next);
-                }}
+                onUpdateSession={handleUpdateMangaSession}
                 onOpenEntry={handleOpenMangaEntry}
-                onOpenRelatedAnime={(animeId) => {
-                  captureOutgoingScroll('anime:theater');
-                  setMediaMode('anime');
-                  const trackedAnime = entryMap.get(animeId);
-                  if (trackedAnime) {
-                    startStream(
-                      trackedAnime.anilistId,
-                      getNextEpisodeForEntry(trackedAnime),
-                      trackedAnime.preferredLang || preferences.preferredLang,
-                      trackedAnime,
-                      undefined,
-                      true
-                    );
-                  } else {
-                    setReturnToMangaFromTheater(true);
-                    setStreamOriginTab(null);
-                    setTheaterSession({
-                      anilistId: animeId,
-                      episode: 1,
-                      lang: preferences.preferredLang,
-                      autoplay: preferences.autoplay,
-                      startSeconds: 0,
-                    });
-                    setActiveTab('theater');
-                  }
-                }}
+                onOpenRelatedAnime={handleOpenRelatedAnimeFromManga}
                 onTrackAndBindSource={handleTrackAndBindSourceAndSync}
                 onUpdateReadingProgress={handleUpdateReadingProgressAndSync}
                 onUpdateEntry={handleUpsertMangaAndSync}
                 onStepChapter={handleStepChapterAndSync}
                 onUpdateTotalChapters={handleUpdateMangaTotalChapters}
                 onEditEntry={setEditingManga}
-                onGoLibrary={() => navigateToMangaTab('library')}
-                onGoBrowse={() => navigateToMangaTab('browse', 'discover')}
-                onBack={
-                  mangaOriginTab && mangaOriginTab !== 'reader'
-                    ? () => {
-                        captureOutgoingScroll();
-                        setMangaTab(mangaOriginTab);
-                        setMangaOriginTab(null);
-                      }
-                    : undefined
-                }
+                onGoLibrary={handleMangaGoLibrary}
+                onGoBrowse={handleMangaGoBrowse}
+                onBack={mangaOriginTab && mangaOriginTab !== 'reader' ? handleMangaBackFromReader : undefined}
                 backLabel={
                   mangaOriginTab && mangaOriginTab !== 'reader'
                     ? MANGA_NAV_ITEMS.find((n) => n.id === mangaOriginTab)?.label || 'Back'

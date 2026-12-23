@@ -303,12 +303,8 @@ export function useMalSync({
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      const o = event.origin;
-      const allowed =
-        o === window.location.origin ||
-        /^https:\/\/[a-z0-9-]+\.(run\.app|onrender\.com)$/i.test(o) ||
-        /^http:\/\/localhost(:\d+)?$/i.test(o);
-      if (allowed) applyOAuthPayload(event.data as OAuthCallbackPayload);
+      if (event.origin !== window.location.origin) return;
+      applyOAuthPayload(event.data as OAuthCallbackPayload);
     };
     const handleStorage = (e: StorageEvent) => {
       if (e.key === MAL_OAUTH_STORAGE_EVENT_KEY && e.newValue) consumeStoredOAuthResult();

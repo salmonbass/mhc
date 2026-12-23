@@ -552,13 +552,39 @@ export function loadRecentlyReadMap(): Record<string, RecentlyReadMangaRecord> {
   return cachedRecentlyReadMap;
 }
 
+let recentlyReadFlushTimer: number | null = null;
+let recentlyReadFlushBound = false;
+
+function flushRecentlyReadMap(): void {
+  if (recentlyReadFlushTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(recentlyReadFlushTimer);
+    recentlyReadFlushTimer = null;
+  }
+  if (cachedRecentlyReadMap) {
+    writeJson(RECENTLY_READ_MANGA_KEY, cachedRecentlyReadMap);
+  }
+}
+
 export function recordRecentlyRead(mangaKey: string, chapterNumber: number, page = 0, totalPages = 0): void {
   if (!mangaKey) return;
-  const map = { ...loadRecentlyReadMap() };
+  const current = loadRecentlyReadMap();
+  const existing = current[mangaKey];
+  const nextCh = clampChapterNum(chapterNumber);
+  const nextPage = clampInt(page, 0, 2000);
+  const nextTotal = clampInt(totalPages, 0, 2000);
+  if (
+    existing &&
+    existing.chapterNumber === nextCh &&
+    existing.page === nextPage &&
+    existing.totalPages === nextTotal
+  ) {
+    return;
+  }
+  const map = { ...current };
   map[mangaKey] = {
-    chapterNumber: clampChapterNum(chapterNumber),
-    page: clampInt(page, 0, 2000),
-    totalPages: clampInt(totalPages, 0, 2000),
+    chapterNumber: nextCh,
+    page: nextPage,
+    totalPages: nextTotal,
     readAtMs: Date.now(),
   };
   const keys = Object.keys(map);
@@ -569,7 +595,17 @@ export function recordRecentlyRead(mangaKey: string, chapterNumber: number, page
       .forEach((k) => delete map[k]);
   }
   cachedRecentlyReadMap = map;
-  writeJson(RECENTLY_READ_MANGA_KEY, map);
+  if (typeof window === 'undefined') return;
+  if (!recentlyReadFlushBound) {
+    recentlyReadFlushBound = true;
+    window.addEventListener('pagehide', flushRecentlyReadMap);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushRecentlyReadMap();
+    });
+  }
+  if (recentlyReadFlushTimer === null) {
+    recentlyReadFlushTimer = window.setTimeout(flushRecentlyReadMap, 1200);
+  }
 }
 
 export function loadDismissedRecentMangaMap(): Record<string, number> {
@@ -596,5 +632,11 @@ export function loadSavedMangaSession(): { mangaTab: MangaNavTab; session: Manga
 }
 
 export function saveActiveMangaSession(mangaTab: MangaNavTab, session: MangaReaderSession | null): void {
-  writeJson(MANGA_SESSION_KEY, { mangaTab, session });
+  if (!session) {
+    writeJson(MANGA_SESSION_KEY, { mangaTab, session: null });
+    return;
+  }
+  // Drop large nested AniList metadata objects so session saves stay tiny and fast on mobile
+  const { anilistMedia: _drop, ...leanSession } = session;
+  writeJson(MANGA_SESSION_KEY, { mangaTab, session: leanSession });
 }

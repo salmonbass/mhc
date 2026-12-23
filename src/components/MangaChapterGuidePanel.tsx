@@ -71,6 +71,11 @@ export const MangaChapterGuidePanel = memo(function MangaChapterGuidePanel({
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [chapterQuery, setChapterQuery] = useState('');
   const [jumpInput, setJumpInput] = useState('');
+  const [renderLimit, setRenderLimit] = useState(120);
+
+  useEffect(() => {
+    setRenderLimit(120);
+  }, [chapterQuery, mangaKey, sortDesc, unreadOnly]);
 
   const {
     chapters: allOfflineChapters,
@@ -134,6 +139,12 @@ export const MangaChapterGuidePanel = memo(function MangaChapterGuidePanel({
       return true;
     });
   }, [chapterQuery, currentEntry, readSet, sortedChapters, unreadOnly]);
+
+  const visibleChapters = useMemo(
+    () => (filteredChapters.length > renderLimit ? filteredChapters.slice(0, renderLimit) : filteredChapters),
+    [filteredChapters, renderLimit]
+  );
+  const remainingChapters = Math.max(0, filteredChapters.length - visibleChapters.length);
 
   const handleJumpToChapter = () => {
     const num = Number(jumpInput);
@@ -337,39 +348,60 @@ export const MangaChapterGuidePanel = memo(function MangaChapterGuidePanel({
             )}
           </div>
         ) : viewMode === 'grid' ? (
-          <div className="grid grid-cols-5 sm:grid-cols-10 md:grid-cols-12 gap-1.5 max-h-64 overflow-y-auto pr-1">
-            {filteredChapters.map((ch) => {
-              const isActive = ch.id === activeChapterId;
-              const isRead = isChapterMarkedRead(ch, currentEntry, readSet);
-              const isSaved = savedByChapterId.has(ch.id) || savedByChapterNum.has(ch.chapterNumber);
-              return (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-5 sm:grid-cols-10 md:grid-cols-12 gap-1.5 max-h-64 overflow-y-auto pr-1">
+              {visibleChapters.map((ch) => {
+                const isActive = ch.id === activeChapterId;
+                const isRead = isChapterMarkedRead(ch, currentEntry, readSet);
+                const isSaved = savedByChapterId.has(ch.id) || savedByChapterNum.has(ch.chapterNumber);
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() => onSelectChapter(ch)}
+                    title={`${ch.title}${isSaved ? ' · Saved offline' : ''}${ch.uploadedAt ? ` · ${ch.uploadedAt}` : ''}`}
+                    className={`relative py-2 sm:py-1.5 text-xs font-bold tabular-nums border rounded-xs transition-colors ${
+                      isActive
+                        ? 'mhc-seg-active'
+                        : isRead
+                          ? 'bg-[#E8F3D4] dark:bg-[#1E2E14] text-[#1D3B06] dark:text-[#D9F99D] border-[#79AC30] dark:border-[#5D8C22]'
+                          : 'bg-[#F4F8FC] dark:bg-[#131E2C] text-[#1E4770] dark:text-[#C7DAEE] border-[#B8C9DA] dark:border-[#2E4866] hover:border-[#4982B8]'
+                    }`}
+                  >
+                    {clampChapterNum(ch.chapterNumber)}
+                    {isSaved && (
+                      <span
+                        aria-label="Saved offline"
+                        className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[#16A34A] dark:bg-emerald-400"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            {remainingChapters > 0 && (
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                 <button
-                  key={ch.id}
                   type="button"
-                  onClick={() => onSelectChapter(ch)}
-                  title={`${ch.title}${isSaved ? ' · Saved offline' : ''}${ch.uploadedAt ? ` · ${ch.uploadedAt}` : ''}`}
-                  className={`relative py-2 sm:py-1.5 text-xs font-bold tabular-nums border rounded-xs transition-colors ${
-                    isActive
-                      ? 'mhc-seg-active'
-                      : isRead
-                        ? 'bg-[#E8F3D4] dark:bg-[#1E2E14] text-[#1D3B06] dark:text-[#D9F99D] border-[#79AC30] dark:border-[#5D8C22]'
-                        : 'bg-[#F4F8FC] dark:bg-[#131E2C] text-[#1E4770] dark:text-[#C7DAEE] border-[#B8C9DA] dark:border-[#2E4866] hover:border-[#4982B8]'
-                  }`}
+                  onClick={() => setRenderLimit((n) => n + 120)}
+                  className={`px-3 py-1 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}
                 >
-                  {clampChapterNum(ch.chapterNumber)}
-                  {isSaved && (
-                    <span
-                      aria-label="Saved offline"
-                      className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[#16A34A] dark:bg-emerald-400"
-                    />
-                  )}
+                  Show {Math.min(120, remainingChapters)} More
                 </button>
-              );
-            })}
+                <button
+                  type="button"
+                  onClick={() => setRenderLimit(filteredChapters.length)}
+                  className={`px-3 py-1 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}
+                >
+                  Show All ({filteredChapters.length})
+                </button>
+              </div>
+            )}
           </div>
         ) : (
-          <div className="max-h-80 overflow-y-auto border border-[#C5D5E5] dark:border-[#2E4866] divide-y divide-[#D7E1EC] dark:divide-[#213347]">
-            {filteredChapters.map((ch) => {
+          <div className="space-y-2.5">
+            <div className="max-h-80 overflow-y-auto border border-[#C5D5E5] dark:border-[#2E4866] divide-y divide-[#D7E1EC] dark:divide-[#213347]">
+              {visibleChapters.map((ch) => {
               const isActive = ch.id === activeChapterId;
               const isRead = isChapterMarkedRead(ch, currentEntry, readSet);
               const savedMeta = savedByChapterId.get(ch.id) || savedByChapterNum.get(ch.chapterNumber);
@@ -494,6 +526,25 @@ export const MangaChapterGuidePanel = memo(function MangaChapterGuidePanel({
                 </div>
               );
             })}
+            </div>
+            {remainingChapters > 0 && (
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setRenderLimit((n) => n + 120)}
+                  className={`px-3 py-1 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}
+                >
+                  Show {Math.min(120, remainingChapters)} More
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRenderLimit(filteredChapters.length)}
+                  className={`px-3 py-1 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}
+                >
+                  Show All ({filteredChapters.length})
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

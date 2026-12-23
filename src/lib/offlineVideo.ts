@@ -96,9 +96,44 @@ export function isWifiFriendlyForPreload(): boolean {
   return true;
 }
 
-function emitOfflineChange(): void {
+let cachedEpisodes: OfflineEpisodeMeta[] | null = null;
+let episodesInFlight: Promise<OfflineEpisodeMeta[]> | null = null;
+let throttledVideoEmitTimer: number | null = null;
+let lastVideoProgressEmitMs = 0;
+
+function dispatchOfflineEvent(episodesDirty: boolean): void {
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(OFFLINE_EVENT));
+    window.dispatchEvent(new CustomEvent(OFFLINE_EVENT, { detail: { episodesDirty } }));
+  }
+}
+
+function emitOfflineChange(episodesDirty = false, immediate = true): void {
+  if (episodesDirty) {
+    cachedEpisodes = null;
+    episodesInFlight = null;
+  }
+  if (immediate || episodesDirty) {
+    if (throttledVideoEmitTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(throttledVideoEmitTimer);
+      throttledVideoEmitTimer = null;
+    }
+    lastVideoProgressEmitMs = Date.now();
+    dispatchOfflineEvent(episodesDirty);
+    return;
+  }
+  const now = Date.now();
+  const elapsed = now - lastVideoProgressEmitMs;
+  if (elapsed >= 150) {
+    lastVideoProgressEmitMs = now;
+    dispatchOfflineEvent(false);
+    return;
+  }
+  if (throttledVideoEmitTimer === null && typeof window !== 'undefined') {
+    throttledVideoEmitTimer = window.setTimeout(() => {
+      throttledVideoEmitTimer = null;
+      lastVideoProgressEmitMs = Date.now();
+      dispatchOfflineEvent(false);
+    }, Math.max(20, 150 - elapsed));
   }
 }
 
@@ -123,22 +158,33 @@ function openOfflineDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function listOfflineEpisodes(): Promise<OfflineEpisodeMeta[]> {
-  try {
-    const db = await openOfflineDb();
-    return await new Promise<OfflineEpisodeMeta[]>((resolve, reject) => {
-      const tx = db.transaction(STORE_EPISODES, 'readonly');
-      const req = tx.objectStore(STORE_EPISODES).getAll();
-      req.onsuccess = () => {
-        const list = ((req.result || []) as OfflineEpisodeMeta[]).sort((a, b) => b.downloadedAtMs - a.downloadedAtMs);
-        resolve(list);
-      };
-      req.onerror = () => reject(req.error || new Error('Failed to read offline episodes.'));
-      tx.oncomplete = () => db.close();
-    });
-  } catch {
-    return [];
-  }
+export async function listOfflineEpisodes(forceRefresh = false): Promise<OfflineEpisodeMeta[]> {
+  if (!forceRefresh && cachedEpisodes !== null) return cachedEpisodes;
+  if (!forceRefresh && episodesInFlight) return episodesInFlight;
+  const load = (async () => {
+    try {
+      const db = await openOfflineDb();
+      const list = await new Promise<OfflineEpisodeMeta[]>((resolve, reject) => {
+        const tx = db.transaction(STORE_EPISODES, 'readonly');
+        const req = tx.objectStore(STORE_EPISODES).getAll();
+        req.onsuccess = () => {
+          const sorted = ((req.result || []) as OfflineEpisodeMeta[]).sort((a, b) => b.downloadedAtMs - a.downloadedAtMs);
+          resolve(sorted);
+        };
+        req.onerror = () => reject(req.error || new Error('Failed to read offline episodes.'));
+        tx.oncomplete = () => db.close();
+      });
+      cachedEpisodes = list;
+      return list;
+    } catch {
+      cachedEpisodes = cachedEpisodes ?? [];
+      return cachedEpisodes;
+    } finally {
+      episodesInFlight = null;
+    }
+  })();
+  episodesInFlight = load;
+  return load;
 }
 
 export async function getOfflineEpisodeBlob(key: string): Promise<Blob | null> {
@@ -178,7 +224,7 @@ async function saveOfflineEpisode(meta: OfflineEpisodeMeta, blob: Blob): Promise
       reject(tx.error || new Error('Offline save was aborted. Browser storage may be full.'));
     };
   });
-  emitOfflineChange();
+  emitOfflineChange(true, true);
 }
 
 export async function deleteOfflineEpisode(key: string): Promise<void> {
@@ -196,7 +242,7 @@ export async function deleteOfflineEpisode(key: string): Promise<void> {
       reject(tx.error || new Error('Failed to remove offline episode.'));
     };
   });
-  emitOfflineChange();
+  emitOfflineChange(true, true);
 }
 
 export async function deleteOfflineEpisodeForShow(anilistId: number, episode: number): Promise<void> {
@@ -222,7 +268,7 @@ export async function clearAllOfflineEpisodes(): Promise<void> {
       reject(tx.error || new Error('Failed to clear offline library.'));
     };
   });
-  emitOfflineChange();
+  emitOfflineChange(true, true);
 }
 
 export async function exportOfflineMp4File(meta: OfflineEpisodeMeta): Promise<void> {
@@ -411,7 +457,7 @@ export async function startOfflineEpisodeDownload(opts: {
         flushReadyMux();
         task.completedSegments += 1;
         task.bytesDownloaded += bytes.length;
-        emitOfflineChange();
+        emitOfflineChange(false, false);
       }
     });
 
@@ -506,20 +552,28 @@ export async function enqueueBatchOfflineDownloads(
 }
 
 export function useOfflineLibrary() {
-  const [episodes, setEpisodes] = useState<OfflineEpisodeMeta[]>([]);
+  const [episodes, setEpisodes] = useState<OfflineEpisodeMeta[]>(() => cachedEpisodes ?? []);
   const [tasks, setTasks] = useState<OfflineDownloadTask[]>(() => Array.from(activeDownloads.values()));
   const [queue, setQueue] = useState<OfflineQueueItem[]>(() => [...pendingQueue]);
   const [downloadError, setDownloadError] = useState<{ key: string; message: string } | null>(lastDownloadError);
 
   useEffect(() => {
     let active = true;
-    const refresh = () => {
+    const syncEpisodes = (forceRefresh: boolean) => {
+      void listOfflineEpisodes(forceRefresh).then((list) => {
+        if (active) setEpisodes(list);
+      });
+    };
+    const refresh = (ev?: Event) => {
       setTasks(Array.from(activeDownloads.values()).map((t) => ({ ...t })));
       setQueue(pendingQueue.map((q) => ({ ...q })));
       setDownloadError(lastDownloadError ? { ...lastDownloadError } : null);
-      void listOfflineEpisodes().then((list) => {
-        if (active) setEpisodes(list);
-      });
+      const dirty = Boolean((ev as CustomEvent<{ episodesDirty?: boolean }> | undefined)?.detail?.episodesDirty);
+      if (dirty || cachedEpisodes === null) {
+        syncEpisodes(dirty);
+      } else {
+        setEpisodes(cachedEpisodes);
+      }
     };
 
     refresh();

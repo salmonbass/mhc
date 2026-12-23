@@ -243,25 +243,60 @@ export function loadEpisodeProgressMap(): Record<string, EpisodeProgressRecord> 
   return clean;
 }
 
+let epProgressPersistTimer: number | null = null;
+let epProgressFlushBound = false;
+
+function flushEpisodeProgressStorage(): void {
+  if (epProgressPersistTimer !== null) {
+    window.clearTimeout(epProgressPersistTimer);
+    epProgressPersistTimer = null;
+  }
+  if (cachedEpProgressMap) {
+    writeJsonStorage(LOCAL_EP_PROGRESS_KEY, cachedEpProgressMap);
+  }
+}
+
+function scheduleEpisodeProgressFlush(): void {
+  if (typeof window === 'undefined') return;
+  if (!epProgressFlushBound) {
+    epProgressFlushBound = true;
+    window.addEventListener('pagehide', flushEpisodeProgressStorage);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushEpisodeProgressStorage();
+    });
+  }
+  if (epProgressPersistTimer !== null) return;
+  epProgressPersistTimer = window.setTimeout(flushEpisodeProgressStorage, 1500);
+}
+
 export function saveEpisodeProgressLocal(record: EpisodeProgressRecord): void {
-  const map = { ...loadEpisodeProgressMap() };
+  const current = loadEpisodeProgressMap();
   const key = `${record.anilistId}:${record.episode}`;
   if (record.seconds < 5) {
-    if (!(key in map)) return;
-    delete map[key];
-  } else {
-    map[key] = {
+    if (!(key in current)) return;
+    const next = { ...current };
+    delete next[key];
+    cachedEpProgressMap = next;
+    flushEpisodeProgressStorage();
+    return;
+  }
+  const map: Record<string, EpisodeProgressRecord> = {
+    ...current,
+    [key]: {
       anilistId: clampInt(record.anilistId, 1, 999999999),
       episode: clampInt(record.episode, 1, 5000),
       seconds: clampInt(record.seconds, 0, 86400),
       duration: clampInt(record.duration, 0, 86400),
       updatedAtMs: record.updatedAtMs || Date.now(),
-    };
+    },
+  };
+  if (Object.keys(map).length > 200) {
+    const top = Object.entries(map).sort((a, b) => b[1].updatedAtMs - a[1].updatedAtMs).slice(0, 200);
+    cachedEpProgressMap = Object.fromEntries(top);
+  } else {
+    cachedEpProgressMap = map;
   }
-  const top = Object.entries(map).sort((a, b) => b[1].updatedAtMs - a[1].updatedAtMs).slice(0, 200);
-  const next = Object.fromEntries(top);
-  cachedEpProgressMap = next;
-  writeJsonStorage(LOCAL_EP_PROGRESS_KEY, next);
+  scheduleEpisodeProgressFlush();
 }
 
 export function clearEpisodeProgressLocal(anilistId: number, episode: number): void {
@@ -271,7 +306,7 @@ export function clearEpisodeProgressLocal(anilistId: number, episode: number): v
   const next = { ...map };
   delete next[key];
   cachedEpProgressMap = next;
-  writeJsonStorage(LOCAL_EP_PROGRESS_KEY, next);
+  flushEpisodeProgressStorage();
 }
 
 export function clearShowEpisodeProgressLocal(anilistId: number): void {
@@ -288,7 +323,7 @@ export function clearShowEpisodeProgressLocal(anilistId: number): void {
   }
   if (!changed) return;
   cachedEpProgressMap = next;
-  writeJsonStorage(LOCAL_EP_PROGRESS_KEY, next);
+  flushEpisodeProgressStorage();
 }
 
 export function getSavedEpisodeSeconds(anilistId: number, episode: number, entry?: WatchlistEntry): number {

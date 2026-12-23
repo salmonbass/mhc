@@ -59,9 +59,11 @@ export function MangaUpdatesView({
   const [checking, setChecking] = useState(false);
   const [progressText, setProgressText] = useState('');
   const [updatesMap, setUpdatesMap] = useState<Record<string, ResolvedSourceUpdate>>({});
+  const updatesMapRef = useRef<Record<string, ResolvedSourceUpdate>>({});
   const [readMap, setReadMap] = useState<Record<string, string[]>>(() => loadReadChaptersMap());
   const [isOnline, setIsOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
-  const autoCheckedRef = useRef(false);
+  const autoCheckedScopesRef = useRef<Set<'reading' | 'active'>>(new Set());
+  const checkingRef = useRef(false);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -120,13 +122,13 @@ export function MangaUpdatesView({
 
   const checkForUpdates = useCallback(
     async (force = false) => {
+      if (checkingRef.current) return;
       if (targetEntries.length === 0 || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+      const list = force ? targetEntries : targetEntries.filter((e) => !updatesMapRef.current[e.mangaKey]);
+      if (list.length === 0) return;
+
+      checkingRef.current = true;
       setChecking(true);
-      const list = force ? targetEntries : targetEntries.filter((e) => !updatesMap[e.mangaKey]);
-      if (list.length === 0) {
-        setChecking(false);
-        return;
-      }
 
       let cursor = 0;
       let completed = 0;
@@ -176,7 +178,11 @@ export function MangaUpdatesView({
               warning: detail.warning,
             };
             if (mountedRef.current) {
-              setUpdatesMap((prev) => ({ ...prev, [entry.mangaKey]: updateItem }));
+              setUpdatesMap((prev) => {
+                const next = { ...prev, [entry.mangaKey]: updateItem };
+                updatesMapRef.current = next;
+                return next;
+              });
             }
           } catch {
             // Skip failing individual source without aborting batch
@@ -186,22 +192,26 @@ export function MangaUpdatesView({
         }
       };
 
-      await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
-
-      if (mountedRef.current) {
-        setProgressText('');
-        setChecking(false);
-        setReadMap(loadReadChaptersMap());
+      try {
+        await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+      } finally {
+        checkingRef.current = false;
+        if (mountedRef.current) {
+          setProgressText('');
+          setChecking(false);
+          setReadMap(loadReadChaptersMap());
+        }
       }
     },
-    [installedSources, onSyncTotalChapters, sourceBaseMap, targetEntries, updatesMap]
+    [installedSources, onSyncTotalChapters, sourceBaseMap, targetEntries]
   );
 
   useEffect(() => {
-    if (autoCheckedRef.current || targetEntries.length === 0) return;
-    autoCheckedRef.current = true;
+    if (targetEntries.length === 0 || !isOnline || autoCheckedScopesRef.current.has(scope)) return;
+    if (checkingRef.current) return;
+    autoCheckedScopesRef.current.add(scope);
     void checkForUpdates(false);
-  }, [checkForUpdates, targetEntries.length]);
+  }, [checkForUpdates, isOnline, scope, targetEntries.length]);
 
   const feedRows = useMemo(() => {
     const rows: Array<{

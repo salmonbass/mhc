@@ -603,6 +603,7 @@ export function scoreMangaTitleMatch(queries: string[], candidate: string): numb
   const cand = normMangaTitleKey(candidate);
   if (!cand) return 0;
   const candWords = cand.split(' ').filter(Boolean);
+  const candHasNovel = /\b(?:light\s+novel|web\s+novel|novel)\b/.test(cand);
   let best = 0;
   for (const rawQ of queries) {
     const q = normMangaTitleKey(rawQ);
@@ -610,16 +611,22 @@ export function scoreMangaTitleMatch(queries: string[], candidate: string): numb
     if (cand === q) return 100;
     const qWords = q.split(' ').filter(Boolean);
     if (qWords.length === 0 || candWords.length === 0) continue;
+    const qHasNovel = /\b(?:light\s+novel|web\s+novel|novel)\b/.test(q);
+    let score = 0;
     const qSet = new Set(qWords);
     const shared = candWords.filter((w) => qSet.has(w)).length;
     const ratio = shared / Math.max(qWords.length, candWords.length);
     if (ratio >= 0.5) {
-      best = Math.max(best, Math.round(ratio * 90));
+      score = Math.max(score, Math.round(ratio * 90));
     }
     if (cand.includes(q) || q.includes(cand)) {
       const lenRatio = Math.min(cand.length, q.length) / Math.max(cand.length, q.length);
-      best = Math.max(best, Math.round(60 + lenRatio * 35));
+      score = Math.max(score, Math.round(60 + lenRatio * 35));
     }
+    if (score > 0 && candHasNovel && !qHasNovel) {
+      score = Math.max(10, score - 28);
+    }
+    best = Math.max(best, score);
   }
   return best;
 }

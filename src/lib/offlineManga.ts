@@ -63,6 +63,10 @@ const abortControllers = new Map<string, AbortController>();
 const pendingQueue: OfflineMangaQueueItem[] = [];
 let queueRunning = false;
 let lastDownloadError: { key: string; mangaKey: string; message: string } | null = null;
+let cachedChapters: OfflineMangaChapterMeta[] | null = null;
+let chaptersInFlight: Promise<OfflineMangaChapterMeta[]> | null = null;
+let throttledEmitTimer: number | null = null;
+let lastProgressEmitMs = 0;
 
 export { formatByteSize };
 
@@ -70,9 +74,39 @@ export function makeOfflineMangaChapterKey(mangaKey: string, chapterId: string):
   return `${mangaKey}::${chapterId}`;
 }
 
-function emitOfflineMangaChange(): void {
+function dispatchOfflineMangaEvent(chaptersDirty: boolean): void {
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(OFFLINE_MANGA_EVENT));
+    window.dispatchEvent(new CustomEvent(OFFLINE_MANGA_EVENT, { detail: { chaptersDirty } }));
+  }
+}
+
+function emitOfflineMangaChange(chaptersDirty = false, immediate = true): void {
+  if (chaptersDirty) {
+    cachedChapters = null;
+    chaptersInFlight = null;
+  }
+  if (immediate || chaptersDirty) {
+    if (throttledEmitTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(throttledEmitTimer);
+      throttledEmitTimer = null;
+    }
+    lastProgressEmitMs = Date.now();
+    dispatchOfflineMangaEvent(chaptersDirty);
+    return;
+  }
+  const now = Date.now();
+  const elapsed = now - lastProgressEmitMs;
+  if (elapsed >= 150) {
+    lastProgressEmitMs = now;
+    dispatchOfflineMangaEvent(false);
+    return;
+  }
+  if (throttledEmitTimer === null && typeof window !== 'undefined') {
+    throttledEmitTimer = window.setTimeout(() => {
+      throttledEmitTimer = null;
+      lastProgressEmitMs = Date.now();
+      dispatchOfflineMangaEvent(false);
+    }, Math.max(20, 150 - elapsed));
   }
 }
 
@@ -98,24 +132,35 @@ function openOfflineMangaDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function listOfflineMangaChapters(): Promise<OfflineMangaChapterMeta[]> {
-  try {
-    const db = await openOfflineMangaDb();
-    return await new Promise<OfflineMangaChapterMeta[]>((resolve, reject) => {
-      const tx = db.transaction(STORE_CHAPTERS, 'readonly');
-      const req = tx.objectStore(STORE_CHAPTERS).getAll();
-      req.onsuccess = () => {
-        const list = ((req.result || []) as OfflineMangaChapterMeta[]).sort(
-          (a, b) => b.downloadedAtMs - a.downloadedAtMs
-        );
-        resolve(list);
-      };
-      req.onerror = () => reject(req.error || new Error('Failed to read offline manga chapters.'));
-      tx.oncomplete = () => db.close();
-    });
-  } catch {
-    return [];
-  }
+export async function listOfflineMangaChapters(forceRefresh = false): Promise<OfflineMangaChapterMeta[]> {
+  if (!forceRefresh && cachedChapters !== null) return cachedChapters;
+  if (!forceRefresh && chaptersInFlight) return chaptersInFlight;
+  const load = (async () => {
+    try {
+      const db = await openOfflineMangaDb();
+      const list = await new Promise<OfflineMangaChapterMeta[]>((resolve, reject) => {
+        const tx = db.transaction(STORE_CHAPTERS, 'readonly');
+        const req = tx.objectStore(STORE_CHAPTERS).getAll();
+        req.onsuccess = () => {
+          const sorted = ((req.result || []) as OfflineMangaChapterMeta[]).sort(
+            (a, b) => b.downloadedAtMs - a.downloadedAtMs
+          );
+          resolve(sorted);
+        };
+        req.onerror = () => reject(req.error || new Error('Failed to read offline manga chapters.'));
+        tx.oncomplete = () => db.close();
+      });
+      cachedChapters = list;
+      return list;
+    } catch {
+      cachedChapters = cachedChapters ?? [];
+      return cachedChapters;
+    } finally {
+      chaptersInFlight = null;
+    }
+  })();
+  chaptersInFlight = load;
+  return load;
 }
 
 export async function getOfflineMangaChapterBlobs(key: string): Promise<Blob[] | null> {
@@ -204,7 +249,7 @@ async function saveOfflineMangaChapter(meta: OfflineMangaChapterMeta, blobs: Blo
       reject(tx.error || new Error('Offline manga save aborted. Browser storage may be full.'));
     };
   });
-  emitOfflineMangaChange();
+  emitOfflineMangaChange(true, true);
 }
 
 export async function deleteOfflineMangaChapter(key: string): Promise<void> {
@@ -222,7 +267,7 @@ export async function deleteOfflineMangaChapter(key: string): Promise<void> {
       reject(tx.error || new Error('Failed removing offline chapter.'));
     };
   });
-  emitOfflineMangaChange();
+  emitOfflineMangaChange(true, true);
 }
 
 export async function deleteOfflineMangaSeries(mangaKey: string): Promise<void> {
@@ -247,7 +292,7 @@ export async function deleteOfflineMangaSeries(mangaKey: string): Promise<void> 
       reject(tx.error || new Error('Failed removing offline series chapters.'));
     };
   });
-  emitOfflineMangaChange();
+  emitOfflineMangaChange(true, true);
 }
 
 export async function clearAllOfflineMangaChapters(): Promise<void> {
@@ -265,7 +310,7 @@ export async function clearAllOfflineMangaChapters(): Promise<void> {
       reject(tx.error || new Error('Failed clearing offline manga storage.'));
     };
   });
-  emitOfflineMangaChange();
+  emitOfflineMangaChange(true, true);
 }
 
 async function fetchPageBlobWithRetry(url: string, signal: AbortSignal): Promise<Blob> {
@@ -383,7 +428,7 @@ export async function startOfflineMangaChapterDownload(
           pageBlobs[idx] = blob;
           task.completedPages += 1;
           task.bytesDownloaded += blob.size;
-          emitOfflineMangaChange();
+          emitOfflineMangaChange(false, false);
         }
       }
     );
@@ -486,7 +531,7 @@ export async function enqueueBatchOfflineMangaDownloads(
 }
 
 export function useOfflineMangaLibrary() {
-  const [chapters, setChapters] = useState<OfflineMangaChapterMeta[]>([]);
+  const [chapters, setChapters] = useState<OfflineMangaChapterMeta[]>(() => cachedChapters ?? []);
   const [tasks, setTasks] = useState<OfflineMangaDownloadTask[]>(() =>
     Array.from(activeDownloads.values())
   );
@@ -499,13 +544,21 @@ export function useOfflineMangaLibrary() {
 
   useEffect(() => {
     let active = true;
-    const refresh = () => {
+    const syncChapters = (forceRefresh: boolean) => {
+      void listOfflineMangaChapters(forceRefresh).then((list) => {
+        if (active) setChapters(list);
+      });
+    };
+    const refresh = (ev?: Event) => {
       setTasks(Array.from(activeDownloads.values()).map((t) => ({ ...t })));
       setQueue(pendingQueue.map((q) => ({ ...q })));
       setDownloadError(lastDownloadError ? { ...lastDownloadError } : null);
-      void listOfflineMangaChapters().then((list) => {
-        if (active) setChapters(list);
-      });
+      const dirty = Boolean((ev as CustomEvent<{ chaptersDirty?: boolean }> | undefined)?.detail?.chaptersDirty);
+      if (dirty || cachedChapters === null) {
+        syncChapters(dirty);
+      } else {
+        setChapters(cachedChapters);
+      }
     };
 
     refresh();

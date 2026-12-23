@@ -57,8 +57,18 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/vendor-media-*.js'],
           navigateFallbackDenylist: [/^\/api\//, /^\/auth\//],
           runtimeCaching: [
+            {
+              urlPattern: /\/assets\/vendor-media-.*\.js$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'media-vendor-cache',
+                expiration: { maxEntries: 4, maxAgeSeconds: 60 * 60 * 24 * 30 },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

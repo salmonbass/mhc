@@ -647,6 +647,8 @@ export function TheaterView({
 
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== 'https://aniembed.se') return;
+      const frameWin = iframeRef.current?.contentWindow;
+      if (frameWin && event.source !== frameWin) return;
       const active = sessionRef.current;
       const msg = event.data as {
         source?: string;

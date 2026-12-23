@@ -226,6 +226,8 @@ export function MangaBrowseView({
     };
   }, [allTags.length, sort, subTab]);
 
+  const suggestedMangaEntriesGate = sort === 'SUGGESTED' ? hasMangaEntries : false;
+
   useEffect(() => {
     if (subTab !== 'discover') return;
     let cancelled = false;
@@ -317,7 +319,7 @@ export function MangaBrowseView({
     return () => {
       cancelled = true;
     };
-  }, [activeQuery, filterPage, filters, hasMangaEntries, malConnected, malUsername, sort, subTab, suggestRefreshNonce]);
+  }, [activeQuery, filterPage, filters, malConnected, malUsername, sort, subTab, suggestRefreshNonce, suggestedMangaEntriesGate]);
 
   const handleLoadMoreDiscover = async () => {
     if (
@@ -480,20 +482,14 @@ export function MangaBrowseView({
     [discoverItems, hideInLibrary, mangaByAnilistMap]
   );
 
-  const hiddenDiscoverCount = useMemo(
-    () => (hideInLibrary ? discoverItems.filter((m) => mangaByAnilistMap.has(m.id)).length : 0),
-    [discoverItems, hideInLibrary, mangaByAnilistMap]
-  );
+  const hiddenDiscoverCount = hideInLibrary ? Math.max(0, discoverItems.length - gridItems.length) : 0;
 
   const displayedSourceItems = useMemo(
     () => (hideInLibrary ? sourceItems.filter((item) => !trackedUrlSet.has(item.sourceUrl)) : sourceItems),
     [hideInLibrary, sourceItems, trackedUrlSet]
   );
 
-  const hiddenSourceCount = useMemo(
-    () => (hideInLibrary ? sourceItems.filter((item) => trackedUrlSet.has(item.sourceUrl)).length : 0),
-    [hideInLibrary, sourceItems, trackedUrlSet]
-  );
+  const hiddenSourceCount = hideInLibrary ? Math.max(0, sourceItems.length - displayedSourceItems.length) : 0;
 
   const allDiscoverHiddenByFilter =
     hideInLibrary && !discoverLoading && discoverItems.length > 0 && gridItems.length === 0;

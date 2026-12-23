@@ -315,10 +315,15 @@ export function WatchlistView({
   const [rouletteLength, setRouletteLength] = useState<'any' | 'short' | 'standard'>('any');
   const [pickedId, setPickedId] = useState<number | null>(null);
   const [layout, setLayout] = useState<ListLayout>(() => appearance.defaultWatchlistLayout);
+  const [renderLimit, setRenderLimit] = useState(120);
 
   useEffect(() => {
     setLayout(appearance.defaultWatchlistLayout);
   }, [appearance.defaultWatchlistLayout]);
+
+  useEffect(() => {
+    setRenderLimit(120);
+  }, [collectionFilter, filter, genreFilter, layout, searchQuery, sortBy]);
 
   const handleSelectLayout = (next: ListLayout) => {
     setLayout(next);
@@ -393,6 +398,11 @@ export function WatchlistView({
         : b.updatedAtMs - a.updatedAtMs
     );
   }, [collectionFilter, entries, filter, genreFilter, searchQuery, sortBy]);
+
+  const visibleEntries = useMemo(
+    () => (filteredEntries.length > renderLimit ? filteredEntries.slice(0, renderLimit) : filteredEntries),
+    [filteredEntries, renderLimit]
+  );
 
   const rouletteCandidates = useMemo(() => {
     return entries.filter((item) => {
@@ -980,7 +990,7 @@ export function WatchlistView({
                   className={`p-3 ${appearance.bgThemePreset === 'default' ? 'bg-white dark:bg-[#0F1722]' : ''}`}
                 >
                   <div className={getCatalogGridClass(appearance.gridDensity, 'boxes')}>
-                    {filteredEntries.map((item) => {
+                    {visibleEntries.map((item) => {
                       const nextEpisode = getNextEpisodeForEntry(item);
                       return (
                         <article
@@ -1043,7 +1053,7 @@ export function WatchlistView({
                         : ''
                     }`}
                   >
-                    {filteredEntries.map((item, idx) => (
+                    {visibleEntries.map((item, idx) => (
                       <WatchlistRow
                         key={item.anilistId}
                         item={item}
@@ -1061,6 +1071,24 @@ export function WatchlistView({
                     ))}
                   </div>
                 </MediaDisplayStage>
+              )}
+              {filteredEntries.length > renderLimit && (
+                <div className="px-4 py-3 bg-[#F4F8FC] dark:bg-[#131E2C] border-t border-[#C6D7E8] dark:border-[#2E4866] flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRenderLimit((n) => n + 120)}
+                    className={`px-3.5 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}
+                  >
+                    Show {Math.min(120, filteredEntries.length - renderLimit)} More ({filteredEntries.length - renderLimit} remaining)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRenderLimit(filteredEntries.length)}
+                    className={`px-3.5 py-1.5 ${TAP_BTN} text-xs font-bold ${BTN_SILVER}`}
+                  >
+                    Show All {filteredEntries.length}
+                  </button>
+                </div>
               )}
             </section>
           )}
