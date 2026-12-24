@@ -7,6 +7,7 @@ import {
   parseMalXmlElements,
   queryAniListGraphQL,
   rankSuggestionCandidates,
+  safeReadJson,
   sampleRandomFromPagedQuery,
   writeMalSessionToken,
 } from './apiShared';
@@ -72,14 +73,14 @@ export async function fetchAniEmbedReleases(page = 1): Promise<AniEmbedReleaseIt
   return cachedRun(`aniembed:releases:${page}`, 60_000, async () => {
     const response = await fetch(`/api/aniembed/releases?page=${page}`);
     if (!response.ok) throw new Error(`AniEmbed releases failed (${response.status})`);
-    const json = (await response.json()) as {
+    const json = await safeReadJson<{
       results?: Array<{
         id: number; idMal?: number | null; episode: number; episodes: number | null;
         titleRomaji: string; titleEnglish: string | null;
         coverImage: { extraLarge?: string | null; large?: string | null; medium?: string | null; color?: string | null };
         format: string | null; meanScore: number | null; genres: string[];
       }>;
-    };
+    }>(response, 'AniEmbed releases');
     return (json.results || []).map((item) => ({
       id: item.id,
       idMal: item.idMal ?? null,
@@ -319,7 +320,7 @@ export async function checkAniEmbedAvailability(anilistId: number, episode: numb
     async () => {
       const response = await fetch(`/api/aniembed/check?id=${encodeURIComponent(anilistId)}&ep=${encodeURIComponent(episode)}`);
       if (!response.ok) throw new Error(`Probe failed (${response.status})`);
-      return (await response.json()) as AniEmbedCheckResult;
+      return safeReadJson<AniEmbedCheckResult>(response, 'AniEmbed check');
     },
     (res) => !res.probeFallback
   );
@@ -332,7 +333,7 @@ export async function fetchEpisodeGuide(anilistId: number): Promise<EpisodeGuide
     async () => {
       const response = await fetch(`/api/episodes/meta?id=${encodeURIComponent(anilistId)}`);
       if (!response.ok) throw new Error(`Episode guide failed (${response.status})`);
-      return (await response.json()) as EpisodeGuideResponse;
+      return safeReadJson<EpisodeGuideResponse>(response, 'Episode guide');
     },
     (res) => Boolean(res && Object.keys(res.episodes || {}).length > 0)
   );
@@ -347,7 +348,7 @@ export interface MalSyncResponse {
 
 export async function fetchMalUserList(username: string): Promise<MalSyncResponse> {
   const response = await fetch(`/api/mal/list?username=${encodeURIComponent(username.trim())}`);
-  const data = (await response.json()) as MalSyncResponse & { error?: string };
+  const data = await safeReadJson<MalSyncResponse & { error?: string }>(response, 'MyAnimeList lookup');
   if (!response.ok) throw new Error(data.error || `MyAnimeList lookup failed (${response.status})`);
   return data;
 }
@@ -384,7 +385,7 @@ export async function parseAndResolveMalXml(xmlText: string): Promise<MalSyncRes
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ items: parsedItems }),
   });
-  const data = (await response.json()) as MalSyncResponse & { error?: string };
+  const data = await safeReadJson<MalSyncResponse & { error?: string }>(response, 'MyAnimeList XML resolve');
   if (!response.ok) throw new Error(data.error || `Failed to resolve MyAnimeList XML (${response.status})`);
   return data;
 }

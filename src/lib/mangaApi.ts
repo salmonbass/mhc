@@ -8,6 +8,7 @@ import {
   parseMalXmlElements,
   queryAniListGraphQL,
   rankSuggestionCandidates,
+  safeReadJson,
   sampleRandomFromPagedQuery,
   writeMalSessionToken,
 } from './apiShared';
@@ -420,7 +421,7 @@ export interface MalMangaSyncResponse {
 
 export async function fetchMalMangaUserList(username: string): Promise<MalMangaSyncResponse> {
   const response = await fetch(`/api/mal/mangalist?username=${encodeURIComponent(username.trim())}`);
-  const data = (await response.json()) as MalMangaSyncResponse & { error?: string };
+  const data = await safeReadJson<MalMangaSyncResponse & { error?: string }>(response, 'MyAnimeList manga lookup');
   if (!response.ok) throw new Error(data.error || `MyAnimeList manga lookup failed (${response.status})`);
   return data;
 }
@@ -457,7 +458,7 @@ export async function parseAndResolveMalMangaXml(xmlText: string): Promise<MalMa
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ items: parsedItems }),
   });
-  const data = (await response.json()) as MalMangaSyncResponse & { error?: string };
+  const data = await safeReadJson<MalMangaSyncResponse & { error?: string }>(response, 'MyAnimeList manga XML resolve');
   if (!response.ok) throw new Error(data.error || `Failed to resolve MyAnimeList Manga XML (${response.status})`);
   return data;
 }
@@ -466,7 +467,7 @@ export async function fetchMangaRepository(repoUrl: string, refresh = false): Pr
   const params = new URLSearchParams({ url: repoUrl.trim() });
   if (refresh) params.set('refresh', '1');
   const res = await fetch(`/api/manga/repo?${params.toString()}`);
-  const data = (await res.json()) as MangaRepoResponse & { error?: string };
+  const data = await safeReadJson<MangaRepoResponse & { error?: string }>(res, 'Repository fetch');
   if (!res.ok) throw new Error(data.error || `Repository fetch failed (${res.status})`);
   return data;
 }
@@ -485,7 +486,7 @@ export async function searchMangaSource(
       const params = new URLSearchParams({ source: sourceId, q: cleanQuery });
       if (baseUrl) params.set('baseUrl', baseUrl);
       const res = await fetch(`/api/manga/search?${params.toString()}`);
-      const data = (await res.json()) as { results?: MangaSearchResult[]; error?: string };
+      const data = await safeReadJson<{ results?: MangaSearchResult[]; error?: string }>(res, 'Manga source search');
       if (!res.ok && !data.results?.length) throw new Error(data.error || `Source search failed (${res.status})`);
       return { results: data.results || [], error: data.error };
     },
@@ -508,7 +509,7 @@ export async function fetchMangaSeriesDetail(
       if (url) params.set('url', url);
       if (baseUrl) params.set('baseUrl', baseUrl);
       const res = await fetch(`/api/manga/series?${params.toString()}`);
-      const data = (await res.json()) as MangaSeriesDetail & { error?: string };
+      const data = await safeReadJson<MangaSeriesDetail & { error?: string }>(res, 'Manga chapter list');
       if (!res.ok) throw new Error(data.error || `Could not load chapters (${res.status})`);
       return data;
     },
@@ -548,13 +549,13 @@ export async function resolveMangaChapterCount(
   if (entry.baseUrl) params.set('baseUrl', entry.baseUrl);
   const res = await fetch(`/api/manga/chapter-count?${params.toString()}`);
   if (!res.ok) return { totalChapters: 0 };
-  const data = (await res.json()) as {
+  const data = await safeReadJson<{
     totalChapters?: number;
     sourceUsed?: string;
     sourceId?: string;
     sourceMangaId?: string;
     sourceUrl?: string;
-  };
+  }>(res, 'Chapter count lookup').catch(() => ({ totalChapters: 0 as number, sourceUsed: undefined, sourceId: undefined, sourceMangaId: undefined, sourceUrl: undefined }));
   return {
     totalChapters: Math.max(0, Math.min(10000, Math.floor(Number(data.totalChapters || 0)))),
     sourceUsed: data.sourceUsed,
@@ -589,7 +590,7 @@ export function fetchMangaChapterPages(
       if (url) params.set('url', url);
       if (baseUrl) params.set('baseUrl', baseUrl);
       const res = await fetch(`/api/manga/pages?${params.toString()}`);
-      const data = (await res.json()) as MangaPagesResult & { error?: string };
+      const data = await safeReadJson<MangaPagesResult & { error?: string }>(res, 'Manga chapter pages');
       if (!res.ok) throw new Error(data.error || `Could not load pages (${res.status})`);
       return data;
     },

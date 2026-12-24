@@ -57,6 +57,28 @@ export async function cachedRun<T>(
   }
 }
 
+export async function safeReadJson<T>(res: Response, fallbackLabel = 'API request'): Promise<T> {
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  const text = await res.text();
+  const trimmed = text.trimStart();
+  const looksHtml = ct.includes('text/html') || /^<!doctype\b|^<html\b/i.test(trimmed);
+  if (looksHtml) {
+    throw new Error(
+      res.status === 404
+        ? `${fallbackLabel} endpoint is unavailable (404). Make sure the backend server is running.`
+        : `${fallbackLabel} received an HTML page instead of JSON (HTTP ${res.status}). The backend or upstream service may be unavailable.`
+    );
+  }
+  if (!trimmed) {
+    throw new Error(`${fallbackLabel} returned an empty response (HTTP ${res.status}).`);
+  }
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    throw new Error(`${fallbackLabel} returned invalid JSON (HTTP ${res.status}).`);
+  }
+}
+
 export async function queryAniListGraphQL<T>(
   query: string,
   variables: Record<string, unknown>,
@@ -70,7 +92,7 @@ export async function queryAniListGraphQL<T>(
       body: JSON.stringify({ query, variables }),
     });
     if (!res.ok) throw new Error(`${errorPrefix} (${res.status})`);
-    const json = (await res.json()) as { data?: T; errors?: Array<{ message: string }> };
+    const json = await safeReadJson<{ data?: T; errors?: Array<{ message: string }> }>(res, errorPrefix);
     if (json.errors?.length) throw new Error(json.errors[0].message || 'AniList query returned an error');
     if (!json.data) throw new Error('AniList returned empty response');
     return json.data;

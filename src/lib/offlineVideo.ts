@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { AudioTrack, StreamChapter, VideoQuality } from '../types/anime';
+import { safeReadJson } from './apiShared';
 import { TsToMp4Builder } from './mp4Muxer';
 
 export interface OfflineEpisodeMeta {
@@ -311,7 +312,7 @@ export async function fetchDirectStreamInfo(opts: {
   if (opts.server && opts.server !== 'auto') query.set('server', opts.server);
   if (opts.quality && opts.quality !== 'auto') query.set('quality', opts.quality);
   const res = await fetch(`/api/stream/sources?${query.toString()}`, { signal: opts.signal });
-  const json = (await res.json()) as StreamSourcesResponse;
+  const json = await safeReadJson<StreamSourcesResponse>(res, 'Direct stream');
   if (!res.ok || !json.hlsUrl) {
     throw new Error(json.error || `Direct stream unavailable (${res.status}).`);
   }
@@ -406,7 +407,7 @@ export async function startOfflineEpisodeDownload(opts: {
     if (opts.quality && opts.quality !== 'auto') query.set('quality', opts.quality);
 
     const srcRes = await fetch(`/api/stream/sources?${query.toString()}`, { signal: controller.signal });
-    const srcJson = (await srcRes.json()) as StreamSourcesResponse;
+    const srcJson = await safeReadJson<StreamSourcesResponse>(srcRes, 'Offline stream lookup');
     if (!srcRes.ok || !srcJson.segments?.length) {
       throw new Error(srcJson.error || `Could not find downloadable stream (${srcRes.status}).`);
     }

@@ -1920,7 +1920,10 @@ app.get('/api/aniembed/releases', async (req, res) => {
       res.status(502).json({ error: `AniEmbed responded with ${response.status}`, results: [] });
       return;
     }
-    const data = parseSvelteKitNodeData((await response.json()) as DevaluePayload, 1);
+    const data = parseSvelteKitNodeData(
+      await safeUpstreamJson<DevaluePayload>(response, 'AniEmbed releases'),
+      1
+    );
     const recent = data?.recent as { page?: number; hasNextPage?: boolean; results?: Array<Record<string, unknown>> } | undefined;
     const results = Array.isArray(recent?.results)
       ? recent.results
@@ -3229,7 +3232,7 @@ async function searchMangaDex(queryText: string) {
     headers: { Accept: 'application/json', 'User-Agent': 'MHC-Manga/1.0' },
   });
   if (!res.ok) throw new Error(`MangaDex returned ${res.status}`);
-  const json = (await res.json()) as {
+  const json = await safeUpstreamJson<{
     data?: Array<{
       id: string;
       attributes?: {
@@ -3240,7 +3243,7 @@ async function searchMangaDex(queryText: string) {
       };
       relationships?: Array<{ type?: string; attributes?: { fileName?: string } }>;
     }>;
-  };
+  }>(res, 'MangaDex search');
 
   return (json.data || []).map((item) => {
     const title =
@@ -3271,7 +3274,7 @@ async function fetchMangaDexSeries(seriesId: string, sourceUrlHint = '') {
     headers: { Accept: 'application/json', 'User-Agent': 'MHC-Manga/1.0' },
   });
   if (!metaRes.ok) throw new Error(`MangaDex returned ${metaRes.status}`);
-  const metaJson = (await metaRes.json()) as {
+  const metaJson = await safeUpstreamJson<{
     data?: {
       id: string;
       attributes?: {
@@ -3283,7 +3286,7 @@ async function fetchMangaDexSeries(seriesId: string, sourceUrlHint = '') {
       };
       relationships?: Array<{ type?: string; attributes?: { fileName?: string } }>;
     };
-  };
+  }>(metaRes, 'MangaDex series');
 
   const info = metaJson.data;
   const title = pickMangaDexText(info?.attributes?.title, info?.attributes?.altTitles) || `MangaDex ${uuid.slice(0, 8)}`;
@@ -3326,7 +3329,7 @@ async function fetchMangaDexSeries(seriesId: string, sourceUrlHint = '') {
       headers: { Accept: 'application/json', 'User-Agent': 'MHC-Manga/1.0' },
     }).catch(() => null);
     if (!feedRes?.ok) break;
-    const feedJson = (await feedRes.json()) as { data?: FeedItem[]; total?: number };
+    const feedJson = await safeUpstreamJson<{ data?: FeedItem[]; total?: number }>(feedRes, 'MangaDex feed').catch(() => ({ data: [] as FeedItem[], total: 0 }));
     const batch = feedJson.data || [];
     allFeed.push(...batch);
     if (batch.length < 500 || allFeed.length >= Number(feedJson.total || 0)) break;
@@ -3733,9 +3736,61 @@ app.get('/api/manga/chapter-count', async (req, res) => {
   res.json(payload);
 });
 
+async function safeUpstreamJson<T>(res: Response, label: string): Promise<T> {
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  const text = await res.text();
+  const trimmed = text.trimStart();
+  if (ct.includes('text/html') || /^<!doctype\b|^<html\b/i.test(trimmed)) {
+    throw new Error(`${label} returned an HTML page instead of JSON (HTTP ${res.status}).`);
+  }
+  if (!trimmed) {
+    throw new Error(`${label} returned an empty response (HTTP ${res.status}).`);
+  }
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    throw new Error(`${label} returned invalid JSON (HTTP ${res.status}).`);
+  }
+}
+
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
   const httpServer = http.createServer(app);
+
+  // Never let unmatched /api/* or /auth/* fall through to SPA HTML or Express's default HTML error page.
+  app.use((req, res, next) => {
+    if (req.path.startsWith('/api/') || req.path.startsWith('/auth/')) {
+      res.status(404).json({ error: `Route not found: ${req.path}` });
+      return;
+    }
+    next();
+  });
+
+  app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (!req.path.startsWith('/api/') && !req.path.startsWith('/auth/')) {
+      next(err);
+      return;
+    }
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const status =
+      typeof (err as { status?: number; statusCode?: number })?.status === 'number'
+        ? (err as { status: number }).status
+        : typeof (err as { statusCode?: number })?.statusCode === 'number'
+          ? (err as { statusCode: number }).statusCode
+          : 500;
+    const message =
+      err instanceof SyntaxError && 'body' in (err as unknown as Record<string, unknown>)
+        ? 'Invalid JSON request body.'
+        : status === 413
+          ? 'Request body is too large.'
+          : err instanceof Error
+            ? err.message
+            : 'Internal server error.';
+    res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
+  });
 
   if (!isProd) {
     const { createServer } = await import('vite');
