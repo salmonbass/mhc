@@ -134,6 +134,9 @@ function MhcLogo() {
 }
 
 export default function App() {
+  const { settings: appearance } = useAppearanceSettings();
+  const mangaEnabled = Boolean(appearance.enableMangaMode);
+
   const {
     user,
     authReady,
@@ -180,12 +183,12 @@ export default function App() {
   const mal = useMalSync({
     entries,
     entryMap,
-    mangaEntries,
-    mangaByMalMap,
-    mangaByAnilistMap,
-    readyForSync: authReady && !loadingCloud && !loadingMangaCloud,
+    mangaEntries: mangaEnabled ? mangaEntries : [],
+    mangaByMalMap: mangaEnabled ? mangaByMalMap : undefined,
+    mangaByAnilistMap: mangaEnabled ? mangaByAnilistMap : undefined,
+    readyForSync: authReady && !loadingCloud && (!mangaEnabled || !loadingMangaCloud),
     onImportEntries: importEntries,
-    onImportMangaEntries: importMangaEntries,
+    onImportMangaEntries: mangaEnabled ? importMangaEntries : undefined,
     onSaveUsername: handleSaveMalUsername,
   });
 
@@ -206,7 +209,6 @@ export default function App() {
     }
   }, [theme]);
 
-  const { settings: appearance } = useAppearanceSettings();
   const bgImageSrc = useResolvedBackgroundSrc(
     appearance.bgImageSource,
     appearance.bgImageAssetId,
@@ -222,9 +224,20 @@ export default function App() {
     syncResolvedThemeImagesToDom(bgImageSrc, headerImageSrc);
   }, [bgImageSrc, headerImageSrc]);
 
-  const [mediaMode, setMediaMode] = useState<AppMediaMode>(() =>
-    appearance.startupMediaMode === 'remember' ? loadMediaMode() : appearance.startupMediaMode
-  );
+  const [mediaMode, setMediaMode] = useState<AppMediaMode>(() => {
+    if (!mangaEnabled) return 'anime';
+    return appearance.startupMediaMode === 'remember' ? loadMediaMode() : appearance.startupMediaMode;
+  });
+  const effectiveMediaMode: AppMediaMode = mangaEnabled ? mediaMode : 'anime';
+
+  useEffect(() => {
+    if (!mangaEnabled && mediaMode !== 'anime') {
+      setMediaMode('anime');
+      setEditingManga(null);
+      setReturnToMangaFromTheater(false);
+    }
+  }, [mangaEnabled, mediaMode]);
+
   const [initialSavedManga] = useState(() => loadSavedMangaSession());
   const [mangaTab, setMangaTab] = useState<MangaNavTab>(() =>
     initialSavedManga?.mangaTab === 'reader' && initialSavedManga.session
@@ -282,7 +295,7 @@ export default function App() {
   const malRef = useRef(mal);
   malRef.current = mal;
 
-  const currentViewKey = mediaMode === 'manga' ? `manga:${mangaTab}` : `anime:${activeTab}`;
+  const currentViewKey = effectiveMediaMode === 'manga' ? `manga:${mangaTab}` : `anime:${activeTab}`;
   const activeViewKeyRef = useRef(currentViewKey);
   const scrollPositionsRef = useRef<Record<string, number>>({});
   const suppressScrollUntilRef = useRef<number>(0);
@@ -379,12 +392,12 @@ export default function App() {
   }, [activeTab, theaterSession]);
 
   useEffect(() => {
-    saveMediaMode(mediaMode);
-  }, [mediaMode]);
+    if (mangaEnabled) saveMediaMode(mediaMode);
+  }, [mangaEnabled, mediaMode]);
 
   useEffect(() => {
-    saveActiveMangaSession(mangaTab, mangaSession);
-  }, [mangaSession, mangaTab]);
+    if (mangaEnabled) saveActiveMangaSession(mangaTab, mangaSession);
+  }, [mangaEnabled, mangaSession, mangaTab]);
 
   useEffect(() => {
     if (mal.malOAuthRedirectEvent) {
@@ -921,18 +934,18 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (mediaMode !== 'manga' || loadingMangaCloud) return;
+    if (!mangaEnabled || effectiveMediaMode !== 'manga' || loadingMangaCloud) return;
     const hasUncheckedMissing = mangaEntries.some(
       (e) => e.totalChapters === 0 && !checkedTotalKeysRef.current.has(e.mangaKey)
     );
     if (hasUncheckedMissing) {
       void syncMangaChapterTotals(false);
     }
-  }, [loadingMangaCloud, mangaEntries, mediaMode, syncMangaChapterTotals]);
+  }, [effectiveMediaMode, loadingMangaCloud, mangaEnabled, mangaEntries, syncMangaChapterTotals]);
 
   const handleExportJson = () => {
-    const payload = mediaMode === 'manga' ? mangaEntries : entries;
-    const prefix = mediaMode === 'manga' ? 'mhc-mangalist' : 'mhc-watchlist';
+    const payload = effectiveMediaMode === 'manga' ? mangaEntries : entries;
+    const prefix = effectiveMediaMode === 'manga' ? 'mhc-mangalist' : 'mhc-watchlist';
     const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
     const link = document.createElement('a');
     link.href = url;
@@ -962,7 +975,7 @@ export default function App() {
         return;
       }
       const looksLikeManga = parsed.some((item) => item && typeof item === 'object' && 'mangaKey' in item);
-      if (mediaMode === 'manga' || looksLikeManga) {
+      if (effectiveMediaMode === 'manga' || looksLikeManga) {
         let count = 0;
         for (const raw of parsed) {
           if (!raw || typeof raw !== 'object') continue;
@@ -1025,7 +1038,7 @@ export default function App() {
   const malLabel = mal.malStatus.connected
     ? `MAL Synced (@${mal.malStatus.username || preferences.malUsername})`
     : 'Link MyAnimeList';
-  const isActiveMangaReader = mediaMode === 'manga' && mangaTab === 'reader' && Boolean(mangaSession);
+  const isActiveMangaReader = effectiveMediaMode === 'manga' && mangaTab === 'reader' && Boolean(mangaSession);
 
   return (
     <div className="relative min-h-screen text-[#1A2430] dark:text-[#E6EEF6] pb-10 mhc-safe-bottom">
@@ -1050,7 +1063,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 captureOutgoingScroll();
-                if (mediaMode === 'manga') {
+                if (effectiveMediaMode === 'manga') {
                   if (mangaTab !== 'library') setMangaTab('library');
                 } else {
                   setReturnToMangaFromTheater(false);
@@ -1069,10 +1082,10 @@ export default function App() {
               <div className="flex items-center gap-1.5 mhc-search-wrap p-1 rounded-xs shadow-inner">
                 <input
                   type="search"
-                  value={mediaMode === 'manga' ? mangaSearch : watchlistSearch}
+                  value={effectiveMediaMode === 'manga' ? mangaSearch : watchlistSearch}
                   onChange={(e) => {
                     const val = e.target.value;
-                    if (mediaMode === 'manga') {
+                    if (effectiveMediaMode === 'manga') {
                       setMangaSearch(val);
                       if (mangaTab !== 'library') {
                         captureOutgoingScroll();
@@ -1087,14 +1100,14 @@ export default function App() {
                       }
                     }
                   }}
-                  placeholder={mediaMode === 'manga' ? 'Filter your manga library...' : 'Filter your anime list...'}
-                  aria-label={mediaMode === 'manga' ? 'Filter your manga library' : 'Filter your anime list'}
+                  placeholder={effectiveMediaMode === 'manga' ? 'Filter your manga library...' : 'Filter your anime list...'}
+                  aria-label={effectiveMediaMode === 'manga' ? 'Filter your manga library' : 'Filter your anime list'}
                   className={`flex-1 min-w-0 px-2.5 py-1.5 sm:py-1 ${TAP_BTN} text-xs ${INPUT_CLS}`}
                 />
                 <button
                   type="button"
                   onClick={() => {
-                    if (mediaMode === 'manga') {
+                    if (effectiveMediaMode === 'manga') {
                       if (mangaSearch) setMangaSearch('');
                       else navigateToMangaTab('browse', 'discover');
                     } else {
@@ -1104,7 +1117,7 @@ export default function App() {
                   }}
                   className={`px-3 py-1.5 sm:py-1 ${TAP_BTN} text-xs font-bold whitespace-nowrap shrink-0 ${BTN_GREEN}`}
                 >
-                  {(mediaMode === 'manga' ? mangaSearch : watchlistSearch) ? 'Clear' : 'Browse All'}
+                  {(effectiveMediaMode === 'manga' ? mangaSearch : watchlistSearch) ? 'Clear' : 'Browse All'}
                 </button>
               </div>
             </div>
@@ -1214,50 +1227,52 @@ export default function App() {
 
           <div className="px-3 sm:px-5 flex flex-wrap items-end justify-between gap-2 sm:gap-3 pt-1">
             <div className="flex flex-wrap sm:flex-nowrap items-end gap-2 sm:gap-3 w-full sm:w-auto min-w-0">
-              <div
-                role="group"
-                aria-label="Switch media mode"
-                className="mb-1 flex items-center p-0.5 rounded-xs bg-[#1E4770]/50 dark:bg-[#0B1624] border border-[#3B6D9E] dark:border-[#2E4F75] shrink-0"
-              >
-                {(
-                  [
-                    { mode: 'anime' as const, label: 'Anime', Icon: Film },
-                    { mode: 'manga' as const, label: 'Manga', Icon: BookOpen },
-                  ] as const
-                ).map(({ mode, label, Icon }) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => {
-                      if (mediaMode !== mode) {
-                        captureOutgoingScroll();
-                        setMediaMode(mode);
-                      }
-                    }}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 sm:py-1 min-h-[38px] sm:min-h-0 text-[11px] font-bold rounded-xs transition-colors whitespace-nowrap shrink-0 ${
-                      mediaMode === mode
-                        ? 'mhc-btn-primary shadow-xs'
-                        : 'text-[#DCE7F2] hover:text-white'
-                    }`}
-                  >
-                    <Icon className="w-3 h-3" />
-                    {label}
-                  </button>
-                ))}
-              </div>
+              {mangaEnabled && (
+                <div
+                  role="group"
+                  aria-label="Switch media mode"
+                  className="mb-1 flex items-center p-0.5 rounded-xs bg-[#1E4770]/50 dark:bg-[#0B1624] border border-[#3B6D9E] dark:border-[#2E4F75] shrink-0"
+                >
+                  {(
+                    [
+                      { mode: 'anime' as const, label: 'Anime', Icon: Film },
+                      { mode: 'manga' as const, label: 'Manga', Icon: BookOpen },
+                    ] as const
+                  ).map(({ mode, label, Icon }) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => {
+                        if (mediaMode !== mode) {
+                          captureOutgoingScroll();
+                          setMediaMode(mode);
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 sm:py-1 min-h-[38px] sm:min-h-0 text-[11px] font-bold rounded-xs transition-colors whitespace-nowrap shrink-0 ${
+                        effectiveMediaMode === mode
+                          ? 'mhc-btn-primary shadow-xs'
+                          : 'text-[#DCE7F2] hover:text-white'
+                      }`}
+                    >
+                      <Icon className="w-3 h-3" />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <nav
                 aria-label="Primary navigation"
                 className="flex items-end gap-1 sm:gap-1.5 text-xs font-bold overflow-x-auto no-scrollbar flex-1 min-w-0"
               >
-                {(mediaMode === 'manga' ? MANGA_NAV_ITEMS : NAV_ITEMS).map((item) => {
-                  const active = mediaMode === 'manga' ? mangaTab === item.id : activeTab === item.id;
+                {(effectiveMediaMode === 'manga' ? MANGA_NAV_ITEMS : NAV_ITEMS).map((item) => {
+                  const active = effectiveMediaMode === 'manga' ? mangaTab === item.id : activeTab === item.id;
                   return (
                     <button
                       key={item.id}
                       type="button"
                       onClick={() =>
-                        mediaMode === 'manga'
+                        effectiveMediaMode === 'manga'
                           ? navigateToMangaTab(item.id as MangaNavTab)
                           : navigateToTab(item.id as NavTab)
                       }
@@ -1274,7 +1289,7 @@ export default function App() {
               </nav>
             </div>
 
-            {mediaMode === 'manga' ? (
+            {effectiveMediaMode === 'manga' ? (
               <div className="hidden sm:flex items-center gap-4 pb-1.5 text-[11px] font-bold">
                 <button
                   type="button"
@@ -1342,7 +1357,7 @@ export default function App() {
 
           <Suspense fallback={<ViewLoadingFallback />}>
             {shouldMountView('anime:watchlist') && (
-              <div className={mediaMode === 'anime' && activeTab === 'watchlist' ? 'block' : 'hidden'}>
+              <div className={effectiveMediaMode === 'anime' && activeTab === 'watchlist' ? 'block' : 'hidden'}>
                 <WatchlistView
                   entries={entries}
                   loading={loadingCloud}
@@ -1466,8 +1481,8 @@ export default function App() {
               />
             )}
 
-            {shouldMountView('manga:library') && (
-              <div className={mediaMode === 'manga' && mangaTab === 'library' ? 'block' : 'hidden'}>
+            {mangaEnabled && shouldMountView('manga:library') && (
+              <div className={effectiveMediaMode === 'manga' && mangaTab === 'library' ? 'block' : 'hidden'}>
                 <MangaLibraryView
                   entries={mangaEntries}
                   loading={loadingMangaCloud}
@@ -1485,8 +1500,8 @@ export default function App() {
               </div>
             )}
 
-            {shouldMountView('manga:updates') && (
-              <div className={mediaMode === 'manga' && mangaTab === 'updates' ? 'block' : 'hidden'}>
+            {mangaEnabled && shouldMountView('manga:updates') && (
+              <div className={effectiveMediaMode === 'manga' && mangaTab === 'updates' ? 'block' : 'hidden'}>
                 <MangaUpdatesView
                   mangaEntries={mangaEntries}
                   installedSources={installedSources}
@@ -1498,8 +1513,8 @@ export default function App() {
               </div>
             )}
 
-            {shouldMountView('manga:browse') && (
-              <div className={mediaMode === 'manga' && mangaTab === 'browse' ? 'block' : 'hidden'}>
+            {mangaEnabled && shouldMountView('manga:browse') && (
+              <div className={effectiveMediaMode === 'manga' && mangaTab === 'browse' ? 'block' : 'hidden'}>
                 <MangaBrowseView
                   initialSubTab={browseInitialSubTab}
                   onSubTabChange={setBrowseInitialSubTab}
@@ -1527,7 +1542,7 @@ export default function App() {
               </div>
             )}
 
-            {mediaMode === 'manga' && mangaTab === 'reader' && (
+            {mangaEnabled && effectiveMediaMode === 'manga' && mangaTab === 'reader' && (
               <MangaReaderView
                 session={mangaSession}
                 entries={mangaEntries}
@@ -1565,7 +1580,7 @@ export default function App() {
               <span>Catalog via AniList</span>
               <span aria-hidden="true">·</span>
               <span>
-                {mediaMode === 'manga'
+                {effectiveMediaMode === 'manga'
                   ? `Manga via ${installedSources.length} active sources`
                   : 'Streams via aniembed.se'}
               </span>
@@ -1575,7 +1590,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleExportJson}
-                disabled={(mediaMode === 'manga' ? mangaEntries.length : entries.length) === 0}
+                disabled={(effectiveMediaMode === 'manga' ? mangaEntries.length : entries.length) === 0}
                 className={`inline-flex items-center gap-1.5 ${TAP_BTN} text-[#004C99] dark:text-[#7CC4FA] font-bold hover:underline disabled:opacity-40 whitespace-nowrap`}
               >
                 <Download className="w-3.5 h-3.5" />
@@ -1613,7 +1628,7 @@ export default function App() {
           />
         )}
 
-        {editingManga && (
+        {mangaEnabled && editingManga && (
           <EditMangaModal
             entry={editingManga}
             onClose={() => setEditingManga(null)}
@@ -1645,7 +1660,8 @@ export default function App() {
             onDisconnectOAuth={mal.disconnectOAuth}
             onReconcileNow={() => mal.reconcileWithMal(false)}
             onImportEntries={importEntries}
-            onImportMangaEntries={importMangaEntries}
+            onImportMangaEntries={mangaEnabled ? importMangaEntries : undefined}
+            mangaEnabled={mangaEnabled}
             onSaveUsername={handleSaveMalUsername}
           />
         )}
@@ -1661,7 +1677,7 @@ export default function App() {
             onOpenMalSync={handleOpenMalSync}
             onExportJson={handleExportJson}
             onTriggerImportJson={() => fileInputRef.current?.click()}
-            canExport={(mediaMode === 'manga' ? mangaEntries.length : entries.length) > 0}
+            canExport={(effectiveMediaMode === 'manga' ? mangaEntries.length : entries.length) > 0}
             malLabel={malLabel}
             onClose={() => setSettingsModalOpen(false)}
           />

@@ -90,6 +90,7 @@ export interface AppearanceSettings {
   showNotesAndShelves: boolean;
 
   // Startup & Defaults
+  enableMangaMode: boolean;
   startupMediaMode: StartupMediaMode;
   defaultAnimeTab: StartupAnimeTab;
   defaultMangaTab: StartupMangaTab;
@@ -145,6 +146,7 @@ export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
   showScoreBadges: true,
   showNotesAndShelves: true,
 
+  enableMangaMode: false,
   startupMediaMode: 'remember',
   defaultAnimeTab: 'watchlist',
   defaultMangaTab: 'library',
@@ -293,6 +295,7 @@ export function sanitizeAppearanceSettings(raw: Partial<AppearanceSettings> | nu
     showScoreBadges: bool('showScoreBadges', DEFAULT_APPEARANCE_SETTINGS.showScoreBadges),
     showNotesAndShelves: bool('showNotesAndShelves', DEFAULT_APPEARANCE_SETTINGS.showNotesAndShelves),
 
+    enableMangaMode: bool('enableMangaMode', DEFAULT_APPEARANCE_SETTINGS.enableMangaMode),
     startupMediaMode: pickValid(obj.startupMediaMode, VALID_STARTUP_MODES, DEFAULT_APPEARANCE_SETTINGS.startupMediaMode),
     defaultAnimeTab: pickValid(obj.defaultAnimeTab, VALID_ANIME_TABS, DEFAULT_APPEARANCE_SETTINGS.defaultAnimeTab),
     defaultMangaTab: pickValid(obj.defaultMangaTab, VALID_MANGA_TABS, DEFAULT_APPEARANCE_SETTINGS.defaultMangaTab),

@@ -296,7 +296,7 @@ export function SettingsModal({
   useEffect(() => {
     if (open) {
       const snap = loadAppearanceSettings();
-      setTab(initialTab);
+      setTab(initialTab === 'reader' && !snap.enableMangaMode ? 'startup' : initialTab);
       setConfirmReset(false);
       setMediaNotice(null);
       setReaderPrefs(loadMangaReaderPrefs());
@@ -552,7 +552,7 @@ export function SettingsModal({
             aria-label="Settings sections"
             className="md:w-48 shrink-0 bg-[#F4F8FC] dark:bg-[#131E2C] border-b md:border-b-0 md:border-r border-[#C5D5E5] dark:border-[#2E4866] p-2 flex md:flex-col gap-1 overflow-x-auto no-scrollbar"
           >
-            {SETTINGS_TABS.map(({ id, label, Icon }) => {
+            {SETTINGS_TABS.filter((t) => t.id !== 'reader' || settings.enableMangaMode).map(({ id, label, Icon }) => {
               const active = tab === id;
               return (
                 <button
@@ -1236,7 +1236,11 @@ export function SettingsModal({
 
                 <SegmentedSettingRow<GridDensity>
                   label="Catalog & Box Grid Density"
-                  hint="Controls cards per row in Discover, Manga Browse, and Box views"
+                  hint={
+                    settings.enableMangaMode
+                      ? 'Controls cards per row in Discover, Manga Browse, and Box views'
+                      : 'Controls cards per row in Discover and Box views'
+                  }
                   value={settings.gridDensity}
                   onChange={(v) => patchSetting('gridDensity', v)}
                   options={[
@@ -1257,16 +1261,18 @@ export function SettingsModal({
                   ]}
                 />
 
-                <SegmentedSettingRow<LibraryListLayout>
-                  label="Default Manga Library Layout"
-                  value={settings.defaultMangaLayout}
-                  onChange={(v) => patchSetting('defaultMangaLayout', v)}
-                  options={[
-                    { value: 'standard', label: 'Standard' },
-                    { value: 'condensed', label: 'Condensed' },
-                    { value: 'boxes', label: 'Grid' },
-                  ]}
-                />
+                {settings.enableMangaMode && (
+                  <SegmentedSettingRow<LibraryListLayout>
+                    label="Default Manga Library Layout"
+                    value={settings.defaultMangaLayout}
+                    onChange={(v) => patchSetting('defaultMangaLayout', v)}
+                    options={[
+                      { value: 'standard', label: 'Standard' },
+                      { value: 'condensed', label: 'Condensed' },
+                      { value: 'boxes', label: 'Grid' },
+                    ]}
+                  />
+                )}
 
                 <SettingToggleRow
                   label="Sticky Top Navigation Header"
@@ -1291,7 +1297,11 @@ export function SettingsModal({
                   />
                   <SettingToggleRow
                     label="Show Desktop Collections & Genre Sidebar"
-                    hint="Hide for a wider single-column Anime Watchlist and Manga Library"
+                    hint={
+                      settings.enableMangaMode
+                        ? 'Hide for a wider single-column Anime Watchlist and Manga Library'
+                        : 'Hide for a wider single-column Anime Watchlist'
+                    }
                     checked={settings.showLibrarySidebar}
                     onToggle={() => patchSetting('showLibrarySidebar', !settings.showLibrarySidebar)}
                   />
@@ -1548,17 +1558,26 @@ export function SettingsModal({
             {tab === 'startup' && (
               <div className="space-y-4">
                 <div className="space-y-2.5">
-                  <SegmentedSettingRow<StartupMediaMode>
-                    label="Startup Media Section"
-                    hint="Choose which section opens when launching fresh"
-                    value={settings.startupMediaMode}
-                    onChange={(v) => patchSetting('startupMediaMode', v)}
-                    options={[
-                      { value: 'remember', label: 'Remember Last' },
-                      { value: 'anime', label: 'Anime' },
-                      { value: 'manga', label: 'Manga' },
-                    ]}
+                  <SettingToggleRow
+                    label="Enable Manga Mode"
+                    hint="Off by default for an Anime-only app. Your saved manga library, reader, and offline chapters are kept safe and can be turned back on anytime."
+                    checked={settings.enableMangaMode}
+                    onToggle={() => patchSetting('enableMangaMode', !settings.enableMangaMode)}
                   />
+
+                  {settings.enableMangaMode && (
+                    <SegmentedSettingRow<StartupMediaMode>
+                      label="Startup Media Section"
+                      hint="Choose which section opens when launching fresh"
+                      value={settings.startupMediaMode}
+                      onChange={(v) => patchSetting('startupMediaMode', v)}
+                      options={[
+                        { value: 'remember', label: 'Remember Last' },
+                        { value: 'anime', label: 'Anime' },
+                        { value: 'manga', label: 'Manga' },
+                      ]}
+                    />
+                  )}
 
                   <SegmentedSettingRow<StartupAnimeTab>
                     label="Default Anime Landing Tab"
@@ -1572,23 +1591,27 @@ export function SettingsModal({
                     ]}
                   />
 
-                  <SegmentedSettingRow<StartupMangaTab>
-                    label="Default Manga Landing Tab"
-                    hint="Used when no active Manga Reader session is resumed"
-                    value={settings.defaultMangaTab}
-                    onChange={(v) => patchSetting('defaultMangaTab', v)}
-                    options={[
-                      { value: 'library', label: 'Library' },
-                      { value: 'browse', label: 'Browse' },
-                      { value: 'updates', label: 'Updates' },
-                    ]}
-                  />
+                  {settings.enableMangaMode && (
+                    <SegmentedSettingRow<StartupMangaTab>
+                      label="Default Manga Landing Tab"
+                      hint="Used when no active Manga Reader session is resumed"
+                      value={settings.defaultMangaTab}
+                      onChange={(v) => patchSetting('defaultMangaTab', v)}
+                      options={[
+                        { value: 'library', label: 'Library' },
+                        { value: 'browse', label: 'Browse' },
+                        { value: 'updates', label: 'Updates' },
+                      ]}
+                    />
+                  )}
 
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2.5 bg-[#F7FAFC] dark:bg-[#131E2C] border border-[#C6D7E8] dark:border-[#2E4866] rounded-xs">
                     <div>
                       <p className="text-xs font-bold">Default List Sort Order</p>
                       <p className="text-[11px] text-[#5D738A] dark:text-[#93ADC7]">
-                        Initial sort order for Anime Watchlist and Manga Library
+                        {settings.enableMangaMode
+                          ? 'Initial sort order for Anime Watchlist and Manga Library'
+                          : 'Initial sort order for your Anime Watchlist'}
                       </p>
                     </div>
                     <select
@@ -1643,7 +1666,7 @@ export function SettingsModal({
                   <div>
                     <p className="text-xs font-bold">Reset Appearance &amp; Layout</p>
                     <p className="text-[11px] text-[#5D738A] dark:text-[#93ADC7]">
-                      Restore classic blue &amp; gold portal defaults (keeps your watchlist and manga library).
+                      Restore classic blue &amp; gold portal defaults (keeps your saved lists).
                     </p>
                   </div>
                   {confirmReset ? (

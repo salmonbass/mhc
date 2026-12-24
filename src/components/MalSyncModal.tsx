@@ -39,6 +39,7 @@ interface MalSyncModalProps {
   onReconcileNow: () => Promise<{ pulled: number; pushed: number; mangaPulled?: number; mangaPushed?: number } | null>;
   onImportEntries: (items: Array<Partial<WatchlistEntry> & { anilistId: number }>, mode: 'merge' | 'overwrite') => Promise<number>;
   onImportMangaEntries?: (items: Array<Partial<MangaEntry> & { mangaKey: string }>, mode: 'merge' | 'overwrite') => Promise<number>;
+  mangaEnabled?: boolean;
   onSaveUsername: (username: string) => Promise<void>;
 }
 
@@ -70,11 +71,12 @@ export function MalSyncModal({
   onReconcileNow,
   onImportEntries,
   onImportMangaEntries,
+  mangaEnabled = Boolean(onImportMangaEntries),
   onSaveUsername,
 }: MalSyncModalProps) {
   const [tab, setTab] = useState<'oauth' | 'username' | 'xml'>('oauth');
   const [usernameInput, setUsernameInput] = useState(linkedUsername);
-  const [publicScope, setPublicScope] = useState<'both' | 'anime' | 'manga'>('both');
+  const [publicScope, setPublicScope] = useState<'both' | 'anime' | 'manga'>(() => (mangaEnabled ? 'both' : 'anime'));
   const [syncMode, setSyncMode] = useState<'merge' | 'overwrite'>('merge');
   const [busy, setBusy] = useState(false);
   const [manualBusy, setManualBusy] = useState(false);
@@ -226,7 +228,9 @@ export function MalSyncModal({
                         Connected as @{malStatus.username || linkedUsername || 'MyAnimeList user'}
                       </p>
                       <p className="text-xs text-[#276749] dark:text-emerald-200/80 mt-0.5">
-                        Anime &amp; Manga updates, scores, status changes, and removals sync automatically in both directions.
+                        {mangaEnabled
+                          ? 'Anime & Manga updates, scores, status changes, and removals sync automatically in both directions.'
+                          : 'Anime updates, scores, status changes, and removals sync automatically in both directions.'}
                       </p>
                     </div>
                     {lastSyncedAt && (
@@ -252,7 +256,9 @@ export function MalSyncModal({
                         const res = await onReconcileNow();
                         if (res) {
                           setResultMsg(
-                            `Two-way sync complete: Anime (${res.pulled} pulled, ${res.pushed} pushed) · Manga (${res.mangaPulled ?? 0} pulled, ${res.mangaPushed ?? 0} pushed).`
+                            mangaEnabled
+                              ? `Two-way sync complete: Anime (${res.pulled} pulled, ${res.pushed} pushed) · Manga (${res.mangaPulled ?? 0} pulled, ${res.mangaPushed ?? 0} pushed).`
+                              : `Two-way sync complete: ${res.pulled} pulled, ${res.pushed} pushed.`
                           );
                         }
                       }}
@@ -549,48 +555,55 @@ export function MalSyncModal({
                   let animeCount = 0;
                   let mangaCount = 0;
 
-                  if (publicScope === 'anime' || publicScope === 'both') {
+                  const effectiveScope = mangaEnabled ? publicScope : 'anime';
+                  if (effectiveScope === 'anime' || effectiveScope === 'both') {
                     const animeData = await fetchMalUserList(usernameInput);
                     animeCount = await onImportEntries(animeData.entries, syncMode);
                     if (animeData.username) resolvedName = animeData.username;
                   }
-                  if ((publicScope === 'manga' || publicScope === 'both') && onImportMangaEntries) {
+                  if (mangaEnabled && (effectiveScope === 'manga' || effectiveScope === 'both') && onImportMangaEntries) {
                     const mangaData = await fetchMalMangaUserList(usernameInput);
                     mangaCount = await onImportMangaEntries(mangaData.entries, syncMode);
                     if (mangaData.username) resolvedName = mangaData.username;
                   }
                   if (resolvedName) await onSaveUsername(resolvedName);
-                  return `Imported ${animeCount} anime and ${mangaCount} manga titles from @${resolvedName}.`;
+                  return mangaEnabled
+                    ? `Imported ${animeCount} anime and ${mangaCount} manga titles from @${resolvedName}.`
+                    : `Imported ${animeCount} anime titles from @${resolvedName}.`;
                 }, 'Failed to sync MyAnimeList.');
               }}
               className="space-y-4"
             >
               <div>
-                <label className="block text-xs font-bold text-[#355A82] dark:text-[#93ADC7] mb-1.5">
-                  Lists to import
-                </label>
-                <div className="grid grid-cols-3 gap-2 mb-3">
-                  {(
-                    [
-                      { id: 'both', label: 'Anime + Manga' },
-                      { id: 'anime', label: 'Anime Only' },
-                      { id: 'manga', label: 'Manga Only' },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setPublicScope(opt.id)}
-                      className={`px-2.5 py-1.5 text-xs font-bold border transition-colors ${
-                        publicScope === opt.id
-                          ? 'bg-[#EEF4FA] dark:bg-[#17283D] border-[#4982B8] text-[#111111] dark:text-white'
-                          : 'bg-white dark:bg-[#090E14] border-[#C2D2E2] dark:border-[#2E4866] text-[#4C5F73] dark:text-[#93ADC7]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
+                {mangaEnabled && (
+                  <>
+                    <label className="block text-xs font-bold text-[#355A82] dark:text-[#93ADC7] mb-1.5">
+                      Lists to import
+                    </label>
+                    <div className="grid grid-cols-3 gap-2 mb-3">
+                      {(
+                        [
+                          { id: 'both', label: 'Anime + Manga' },
+                          { id: 'anime', label: 'Anime Only' },
+                          { id: 'manga', label: 'Manga Only' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setPublicScope(opt.id)}
+                          className={`px-2.5 py-1.5 text-xs font-bold border transition-colors ${
+                            publicScope === opt.id
+                              ? 'bg-[#EEF4FA] dark:bg-[#17283D] border-[#4982B8] text-[#111111] dark:text-white'
+                              : 'bg-white dark:bg-[#090E14] border-[#C2D2E2] dark:border-[#2E4866] text-[#4C5F73] dark:text-[#93ADC7]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
                 <label htmlFor="mal-username-input" className="block text-xs font-bold text-[#355A82] dark:text-[#93ADC7] mb-1.5">
                   MyAnimeList username or profile URL
                 </label>
@@ -633,9 +646,13 @@ export function MalSyncModal({
                     MyAnimeList Export page
                     <ExternalLink className="w-3 h-3" />
                   </a>{' '}
-                  and export your Anime List or Manga List.
+                  {mangaEnabled ? 'and export your Anime List or Manga List.' : 'and export your Anime List.'}
                 </p>
-                <p>2. Unzip the `.xml.gz` archive and choose the `.xml` file below (auto-detects anime or manga XML).</p>
+                <p>
+                  {mangaEnabled
+                    ? '2. Unzip the `.xml.gz` archive and choose the `.xml` file below (auto-detects anime or manga XML).'
+                    : '2. Unzip the `.xml.gz` archive and choose the `.xml` file below.'}
+                </p>
               </div>
 
               <input
